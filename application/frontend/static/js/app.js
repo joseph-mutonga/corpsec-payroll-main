@@ -410,20 +410,12 @@ async function handleUnifiedLogin(e) {
   const timeoutId = setTimeout(() => abortCtrl.abort(), 35000);
 
   try {
-    let res = await fetch(`${API_BASE}/auth/login/management`, {
+    const res = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: loginId, password: password, portal: 'management' }),
       signal: abortCtrl.signal
     });
-    if (res.status === 404) {
-      res = await fetch(`${API_BASE}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: loginId, password: password, portal: 'management' }),
-        signal: abortCtrl.signal
-      });
-    }
     clearTimeout(timeoutId);
 
     const data = await res.json().catch(() => ({}));

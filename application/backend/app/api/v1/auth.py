@@ -101,9 +101,14 @@ def _dispatch_otp_or_503(
             ip_address=ip_addr
         ))
         db.commit()
+        hint = (
+            " (SMTP blocked/unreachable on host — configure RESEND_API_KEY for HTTPS email delivery)."
+            if err_msg and any(k in err_msg.lower() for k in ("timed out", "unreachable", "blocked"))
+            else "."
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Unable to send verification code email to {masked_email}. Please try again or contact your administrator."
+            detail=f"Unable to send verification code email to {masked_email}{hint} Please try again or contact your administrator."
         )
 
     db.add(AuditLog(

@@ -23,8 +23,12 @@ from application.backend.app.models.user import User, UserRole
 
 logger = logging.getLogger(__name__)
 
+import time as _time
 # Process-local cache remembering the working SMTP port (e.g. 465 when 587 is blocked)
 _PREFERRED_SMTP_PORT_CACHE: dict[tuple[str, int], int] = {}
+# Cache unreachable/firewalled SMTP hosts briefly so logins don't stall waiting for dead TCP ports
+_BLOCKED_SMTP_CACHE: dict[str, float] = {}
+_BLOCKED_SMTP_TTL_SECONDS = 300.0
 
 
 def requiresOTPVerification(role: Optional[str]) -> bool:
@@ -183,7 +187,7 @@ def _send_via_port(
 
 
 def _send_smtp_sync(smtp_cfg: dict, target_recipients: list[str], msg_str: str) -> Tuple[bool, Optional[str]]:
-    """Send a pre-built MIME email synchronously via configured SMTP server with port 587/465 resilience."""
+    """Send a pre-built MIME email synchronously via configured SMTP server with fast-fail resilience."""
     smtp_host = smtp_cfg["host"]
     smtp_port = smtp_cfg["port"]
     smtp_user = smtp_cfg["user"]
@@ -191,47 +195,52 @@ def _send_smtp_sync(smtp_cfg: dict, target_recipients: list[str], msg_str: str) 
     envelope_from = smtp_cfg.get("envelope_from") or parseaddr(smtp_cfg["from_addr"])[1] or smtp_user
     use_tls = smtp_cfg.get("use_tls", True)
 
+    host_key = smtp_host.lower()
+    blocked_until = _BLOCKED_SMTP_CACHE.get(host_key, 0.0)
+    if _time.monotonic() < blocked_until:
+        return False, f"SMTP host {smtp_host} outbound ports (465/587) are unreachable/blocked by host firewall."
+
     attempts = [(smtp_port, smtp_port == 465, use_tls and smtp_port != 465)]
     if smtp_port == 587:
         attempts.append((465, True, False))
     elif smtp_port == 465:
         attempts.append((587, False, True))
 
-    cache_key = (smtp_host.lower(), int(smtp_port))
+    cache_key = (host_key, int(smtp_port))
     cached_port = _PREFERRED_SMTP_PORT_CACHE.get(cache_key)
     if cached_port is not None:
         attempts.sort(key=lambda item: 0 if item[0] == cached_port else 1)
 
     last_err = None
     for port, is_ssl, is_starttls in attempts:
-        # Fail fast (6s) on non-cached STARTTLS 587 in case outbound 587 is blocked; allow 20s on SSL 465
-        port_timeout = 20 if is_ssl else (15 if port == cached_port else 6)
-        max_tries = 2 if is_ssl else 1
-        for attempt_idx in range(max_tries):
-            try:
-                _send_via_port(
-                    smtp_host=smtp_host,
-                    port=port,
-                    use_ssl=is_ssl,
-                    use_starttls=is_starttls,
-                    smtp_user=smtp_user,
-                    smtp_pass=smtp_pass,
-                    envelope_from=envelope_from,
-                    target_recipients=target_recipients,
-                    msg_str=msg_str,
-                    timeout=port_timeout,
-                )
-                _PREFERRED_SMTP_PORT_CACHE[cache_key] = port
-                return True, None
-            except smtplib.SMTPAuthenticationError as auth_exc:
-                logger.error("SMTP authentication failed for host=%s port=%s: %s", smtp_host, port, auth_exc)
-                return False, f"SMTP authentication failed: {auth_exc.smtp_error.decode('utf-8', 'ignore') if isinstance(auth_exc.smtp_error, bytes) else auth_exc.smtp_error}"
-            except Exception as exc:
-                last_err = str(exc)
-                logger.warning("SMTP transport attempt failed on %s:%s (%s).", smtp_host, port, exc)
-                if cached_port == port and attempt_idx == max_tries - 1:
-                    _PREFERRED_SMTP_PORT_CACHE.pop(cache_key, None)
+        # Keep per-port timeout tight (5s) so blocked cloud SMTP ports fail fast before client HTTP timeouts
+        port_timeout = 5
+        try:
+            _send_via_port(
+                smtp_host=smtp_host,
+                port=port,
+                use_ssl=is_ssl,
+                use_starttls=is_starttls,
+                smtp_user=smtp_user,
+                smtp_pass=smtp_pass,
+                envelope_from=envelope_from,
+                target_recipients=target_recipients,
+                msg_str=msg_str,
+                timeout=port_timeout,
+            )
+            _PREFERRED_SMTP_PORT_CACHE[cache_key] = port
+            _BLOCKED_SMTP_CACHE.pop(host_key, None)
+            return True, None
+        except smtplib.SMTPAuthenticationError as auth_exc:
+            logger.error("SMTP authentication failed for host=%s port=%s: %s", smtp_host, port, auth_exc)
+            return False, f"SMTP authentication failed: {auth_exc.smtp_error.decode('utf-8', 'ignore') if isinstance(auth_exc.smtp_error, bytes) else auth_exc.smtp_error}"
+        except Exception as exc:
+            last_err = str(exc)
+            logger.warning("SMTP transport attempt failed on %s:%s (%s).", smtp_host, port, exc)
+            if cached_port == port:
+                _PREFERRED_SMTP_PORT_CACHE.pop(cache_key, None)
 
+    _BLOCKED_SMTP_CACHE[host_key] = _time.monotonic() + _BLOCKED_SMTP_TTL_SECONDS
     return False, last_err or "SMTP transport failure"
 
 
