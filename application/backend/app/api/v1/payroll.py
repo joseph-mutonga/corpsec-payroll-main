@@ -154,6 +154,9 @@ def execute_payroll_calculation(
             detail=f"Payroll period is Closed ({period.status}) and cannot be recalculated."
         )
 
+    from application.backend.app.services.attendance_service import process_expired_shifts_with_grace
+    process_expired_shifts_with_grace(db, grace_minutes=10)
+
     # Determine cutoff date for month-to-date calculation
     now = datetime.now()
     today_date = now.date()
@@ -347,7 +350,7 @@ def execute_payroll_calculation(
         ).first()
         allowed_off_days = allowance_entry.days_allowed if allowance_entry else 4
 
-        # Dynamic Month-to-Date Guard Pay Calculation
+        # Dynamic Month-to-Date Guard Pay Calculation (12-hour standard workday pro-rata)
         mtd_calc = calculate_month_to_date_guard_pay(
             monthly_salary=effective_basic_salary,
             days_worked=days_worked,
@@ -356,7 +359,8 @@ def execute_payroll_calculation(
             period_start=period.start_date,
             period_end=period.end_date,
             as_of_date=eval_end_date,
-            monthly_off_days_allowance=allowed_off_days
+            monthly_off_days_allowance=allowed_off_days,
+            hours_worked=reg_hours if attendances else None
         )
 
         if is_month_to_date:

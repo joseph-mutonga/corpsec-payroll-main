@@ -419,6 +419,19 @@ def test_hr_can_be_assigned_guards_and_sites(client, db):
     assert site_assign_resp.status_code == 200
     assert site_assign_resp.json()["assigned_sites"] == 1
 
+    # 6. Assignable guards list for another supervisor hides guards already assigned to HR
+    other_sup = next((s for s in sups if s["id"] != hr_user.id), None)
+    if other_sup:
+        avail_other = client.get(f"/api/v1/supervisors/{other_sup['id']}/assignable-guards", headers=headers)
+        assert avail_other.status_code == 200
+        avail_other_ids = {g["id"] for g in avail_other.json()}
+        assert active_guard["id"] not in avail_other_ids
+
+        avail_hr = client.get(f"/api/v1/supervisors/{hr_user.id}/assignable-guards", headers=headers)
+        assert avail_hr.status_code == 200
+        avail_hr_ids = {g["id"] for g in avail_hr.json()}
+        assert active_guard["id"] in avail_hr_ids
+
 
 def test_amend_guard_persists_all_fields_for_admin_and_hr(client, db):
     """Verify amending guard information as HR or Admin persists all changes to DB and syncs User credentials."""

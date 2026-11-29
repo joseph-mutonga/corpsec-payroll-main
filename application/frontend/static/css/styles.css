@@ -437,6 +437,42 @@ img, video, svg {
   max-width: 100%;
 }
 
+.table-container.roster-matrix-wrap {
+  overflow-x: auto !important;
+  overflow-y: auto !important;
+  max-height: calc(100vh - 220px);
+  position: relative;
+}
+
+.table-container.geofence-audit-scroll {
+  overflow-x: auto !important;
+  overflow-y: auto !important;
+  max-height: 320px;
+  position: relative;
+}
+
+.table-container.geofence-audit-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: #F8FAFC;
+}
+
+.roster-matrix-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+}
+
+.roster-matrix-wrap thead th:first-child {
+  position: sticky;
+  left: 0;
+  top: 0;
+  z-index: 25 !important;
+  background-color: #F8FAFC !important;
+  border-right: 1px solid #CBD5E1;
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;

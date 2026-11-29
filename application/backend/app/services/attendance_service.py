@@ -1,9 +1,43 @@
-from datetime import datetime, date
+from datetime import datetime, date, time, timedelta
+import math
 from typing import Tuple, List, Dict, Any, Optional
 from sqlalchemy.orm import Session
 
+from application.backend.app.core.timezone import now_eat, to_eat_naive
 from application.backend.app.models.attendance import Attendance, OvertimeClaim
+from application.backend.app.models.audit import AuditLog
 from application.backend.app.models.guard import Guard
+from application.backend.app.models.guard_location import GuardLocationLog
+from application.backend.app.models.notification import SystemNotification
+from application.backend.app.models.shift import Shift
+from application.backend.app.models.site import Site
+
+SITE_GEOFENCE_AUDIT_METERS = 500.0
+
+
+def calculate_haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Compute great-circle distance in meters between two WGS84 lat/lon points."""
+    earth_radius_m = 6371000.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
+    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+    return earth_radius_m * c
+
+
+def evaluate_site_geofence(
+    latitude: float,
+    longitude: float,
+    site: Optional[Site],
+    threshold_meters: float = SITE_GEOFENCE_AUDIT_METERS,
+) -> Tuple[Optional[float], str]:
+    """Compare a GPS fix against the assigned site's coordinates using 500m threshold."""
+    if not site or site.latitude is None or site.longitude is None:
+        return None, "NO_SITE_COORDS"
+    dist = round(calculate_haversine_meters(latitude, longitude, site.latitude, site.longitude), 1)
+    return dist, ("OUT_OF_SITE" if dist > threshold_meters else "WITHIN_SITE")
 
 
 def calculate_shift_hours(clock_in: datetime, clock_out: datetime, scheduled_duration_hours: float = 12.0) -> Tuple[float, float]:
@@ -68,9 +102,10 @@ def sync_overtime_claim(db: Session, att: Attendance) -> Optional[OvertimeClaim]
 
 def scan_pre_payroll_anomalies(db: Session, start_date: date, end_date: date, guard_ids: Optional[List[int]] = None) -> List[Dict[str, Any]]:
     """
-    Scans attendance records for anomalies prior to payroll processing:
+    Scans attendance and GPS location records for anomalies prior to payroll processing:
     1. Missing clock-out (Clocked in but never clocked out)
     2. Excessive hours (> 16 hours in a single shift)
+    3. Out-of-site GPS geofence alerts (> 500m away from assigned site)
     """
     query = db.query(Attendance).filter(
         Attendance.shift_date >= start_date,
@@ -105,7 +140,185 @@ def scan_pre_payroll_anomalies(db: Session, start_date: date, end_date: date, gu
                 "description": f"Guard {gname} logged {att.regular_hours + att.overtime_hours} hours on {att.shift_date}."
             })
 
+    # Scan out-of-site (>500m) GPS location alerts in period (excluding HR-approved entries)
+    range_start = datetime.combine(start_date, time.min)
+    range_end = datetime.combine(end_date, time.max)
+    loc_query = db.query(GuardLocationLog).filter(
+        GuardLocationLog.recorded_at >= range_start,
+        GuardLocationLog.recorded_at <= range_end,
+        GuardLocationLog.geofence_status == "OUT_OF_SITE",
+        GuardLocationLog.audit_status != "APPROVED",
+    )
+    if guard_ids is not None:
+        loc_query = loc_query.filter(GuardLocationLog.guard_id.in_(guard_ids))
+
+    out_pings = loc_query.all()
+    grouped_out: Dict[tuple, Dict[str, Any]] = {}
+    for ping in out_pings:
+        pdate = ping.recorded_at.date()
+        key = (ping.guard_id, ping.attendance_id or pdate)
+        bucket = grouped_out.get(key)
+        if not bucket:
+            bucket = {
+                "guard_id": ping.guard_id,
+                "site_id": ping.site_id,
+                "shift_date": pdate,
+                "ping_count": 0,
+                "max_distance": 0.0,
+                "flagged": False,
+            }
+            grouped_out[key] = bucket
+        bucket["ping_count"] += 1
+        bucket["max_distance"] = max(bucket["max_distance"], float(ping.distance_meters or 0.0))
+        if ping.audit_status == "FLAGGED":
+            bucket["flagged"] = True
+
+    for bucket in grouped_out.values():
+        guard = db.query(Guard).filter(Guard.id == bucket["guard_id"]).first()
+        gname = guard.full_name if guard else f"Guard #{bucket['guard_id']}"
+        site = db.query(Site).filter(Site.id == bucket["site_id"]).first() if bucket["site_id"] else (guard.site if guard else None)
+        sname = site.site_name if site else "Assigned Site"
+        mins = bucket["ping_count"] * 2
+        max_m = int(round(bucket["max_distance"]))
+        anomalies.append({
+            "guard_id": bucket["guard_id"],
+            "guard_name": gname,
+            "shift_date": bucket["shift_date"],
+            "anomaly_type": "OUT_OF_SITE_GEOFENCE",
+            "severity": "CRITICAL" if (bucket["flagged"] or max_m > 1000 or mins >= 10) else "WARNING",
+            "description": (
+                f"Guard {gname} logged {bucket['ping_count']} out-of-site GPS ping(s) "
+                f"(~{mins} min) up to {max_m}m away from '{sname}' (>500m geofence)."
+            ),
+        })
+
     return anomalies
+
+
+def compute_shift_end_datetime(
+    shift_date: date,
+    shift_obj: Optional[Shift],
+    actual_clock_in: Optional[datetime] = None,
+    fallback_hours: float = 12.0,
+) -> Tuple[datetime, float]:
+    """
+    Compute the expected end datetime of a shift in Kenya EAT (handling overnight shifts).
+    Returns (shift_end_dt, scheduled_duration_hours).
+    """
+    duration = float(shift_obj.duration_hours) if (shift_obj and shift_obj.duration_hours) else float(fallback_hours)
+    clock_in_naive = to_eat_naive(actual_clock_in) if actual_clock_in else None
+
+    if shift_obj and getattr(shift_obj, "start_time", None) and getattr(shift_obj, "end_time", None):
+        try:
+            s_parts = [int(p) for p in shift_obj.start_time.strip().split(":")]
+            e_parts = [int(p) for p in shift_obj.end_time.strip().split(":")]
+            start_dt = datetime.combine(shift_date, time(s_parts[0], s_parts[1]))
+            end_dt = datetime.combine(shift_date, time(e_parts[0], e_parts[1]))
+            if end_dt <= start_dt:
+                end_dt += timedelta(days=1)
+            if clock_in_naive and end_dt <= clock_in_naive:
+                end_dt = clock_in_naive + timedelta(hours=duration)
+            return end_dt, duration
+        except Exception:
+            pass
+
+    if clock_in_naive:
+        return clock_in_naive + timedelta(hours=duration), duration
+    return datetime.combine(shift_date, time(18, 0)), duration
+
+
+def process_expired_shifts_with_grace(
+    db: Session,
+    grace_minutes: int = 10,
+    guard_id: Optional[int] = None,
+    now_override: Optional[datetime] = None,
+) -> List[Attendance]:
+    """
+    Automatically clock out any guard who remains clocked in more than `grace_minutes`
+    after their scheduled shift end, calculate regular hours, and notify Supervisor & HR.
+    """
+    now = to_eat_naive(now_override) if now_override else now_eat()
+
+    query = db.query(Attendance).filter(
+        Attendance.actual_clock_in.isnot(None),
+        Attendance.actual_clock_out.is_(None),
+    )
+    if guard_id is not None:
+        query = query.filter(Attendance.guard_id == guard_id)
+
+    open_records = query.all()
+    closed_records: List[Attendance] = []
+
+    for att in open_records:
+        guard = db.query(Guard).filter(Guard.id == att.guard_id).first()
+        shift_obj = None
+        if att.shift_id:
+            shift_obj = db.query(Shift).filter(Shift.id == att.shift_id).first()
+        elif guard and guard.shift_id:
+            shift_obj = db.query(Shift).filter(Shift.id == guard.shift_id).first()
+
+        shift_end_dt, shift_duration = compute_shift_end_datetime(
+            shift_date=att.shift_date,
+            shift_obj=shift_obj,
+            actual_clock_in=att.actual_clock_in,
+        )
+        grace_deadline = shift_end_dt + timedelta(minutes=grace_minutes)
+
+        if now < grace_deadline:
+            continue
+
+        att.actual_clock_out = shift_end_dt
+        reg_hrs, ot_hrs = calculate_shift_hours(to_eat_naive(att.actual_clock_in), shift_end_dt, shift_duration)
+        att.regular_hours = reg_hrs
+        att.overtime_hours = ot_hrs
+        auto_note = f"Auto clocked out after {grace_minutes}-min grace period (shift ended {shift_end_dt.strftime('%Y-%m-%d %H:%M')} EAT)"
+        att.notes = f"{att.notes} | {auto_note}".strip(" |") if att.notes else auto_note
+
+        sync_overtime_claim(db, att)
+
+        site = db.query(Site).filter(Site.id == att.site_id).first() if att.site_id else None
+        sup_id = (guard.supervisor_id if guard and guard.supervisor_id else (site.supervisor_id if site else None))
+        guard_label = f"{guard.full_name} ({guard.employee_number})" if guard else f"Guard #{att.guard_id}"
+        site_label = site.site_name if site else "Assigned Site"
+
+        existing_notif = db.query(SystemNotification).filter(
+            SystemNotification.attendance_id == att.id,
+            SystemNotification.notification_type == "AUTO_CLOCK_OUT",
+        ).first()
+        if not existing_notif:
+            notif = SystemNotification(
+                notification_type="AUTO_CLOCK_OUT",
+                title=f"Missed Clock-Out: {guard.full_name if guard else f'Guard #{att.guard_id}'}",
+                message=(
+                    f"{guard_label} at {site_label} did not clock out within {grace_minutes} minutes "
+                    f"after shift ended at {shift_end_dt.strftime('%H:%M')} EAT and was automatically logged out."
+                ),
+                guard_id=att.guard_id,
+                attendance_id=att.id,
+                site_id=att.site_id,
+                supervisor_id=sup_id,
+                target_roles="ADMIN,HR,SUPERVISOR",
+                created_at=now,
+            )
+            db.add(notif)
+
+        db.add(AuditLog(
+            user_id=None,
+            user_name="System Auto-Clockout",
+            role="SYSTEM",
+            action="AUTO_CLOCK_OUT_GRACE_EXPIRED",
+            target_entity="Attendance",
+            target_id=str(att.id),
+            reason=f"{guard_label} auto-logged out at {shift_end_dt.strftime('%Y-%m-%d %H:%M')} EAT after {grace_minutes}m grace period",
+        ))
+        closed_records.append(att)
+
+    if closed_records:
+        db.commit()
+        for att in closed_records:
+            db.refresh(att)
+
+    return closed_records
 
 
 detect_attendance_anomalies = scan_pre_payroll_anomalies

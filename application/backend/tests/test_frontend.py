@@ -137,6 +137,57 @@ def test_guards_directory_download_application_section(client):
     p_html = portal_resp.text
     assert "Download &amp; Install Guard App" in p_html
     assert "triggerPortalPwaInstall()" in p_html
+    assert 'href="/admin"' in p_html
+
+
+def test_root_defaults_to_guard_login_with_admin_link(client):
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    html = root_resp.text
+
+    # Guard Login section appears first by default; Administration login is linked at bottom
+    guard_pos = html.find('id="guard-root-login-container"')
+    admin_form_pos = html.find('id="unified-login-form"')
+    admin_link_pos = html.find('id="link-open-admin-login"')
+    assert guard_pos != -1 and admin_form_pos != -1 and admin_link_pos != -1
+    assert guard_pos < admin_link_pos < admin_form_pos
+    assert '<form id="unified-login-form" onsubmit="handleUnifiedLogin(event)" style="display:none;">' in html
+
+    # Dedicated /admin and /management routes serve cleanly
+    for route in ("/admin", "/management"):
+        r = client.get(route)
+        assert r.status_code == 200
+        assert 'id="unified-login-form"' in r.text
+
+    js_resp = client.get("/static/js/app.js")
+    assert js_resp.status_code == 200
+    assert "handleGuardRootLogin" in js_resp.text
+    assert "switchRootLoginMode" in js_resp.text
+
+
+def test_geofence_audit_replaces_overtime_queue_ui(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    html = response.text
+
+    assert "Geofence &amp; Out-of-Site Location Alerts" in html
+    assert 'id="geofence-audit-scroll-wrap"' in html
+    assert 'id="geofence-audit-table-body"' in html
+    assert 'id="geo-filter-month"' in html
+    assert 'id="geo-filter-date"' in html
+    assert 'id="modal-gps-trail"' in html
+    assert 'id="overtime-claims-table-body"' not in html
+
+    js_resp = client.get("/static/js/app.js")
+    assert js_resp.status_code == 200
+    assert "renderGeofenceAuditQueue" in js_resp.text
+    assert "loadGeofenceAudit" in js_resp.text
+    assert "selectGeofencePresetMonth" in js_resp.text
+    assert "openGpsTrailModal" in js_resp.text
+    assert "submitGeofenceDecision" in js_resp.text
+    assert "OUT_OF_SITE_GEOFENCE" in js_resp.text
+
+
 
 
 

@@ -11,10 +11,10 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CorpSec ERP">
-  <link rel="stylesheet" href="/static/css/styles.css?v=20261128_v2">
+  <link rel="stylesheet" href="/static/css/styles.css?v=20261129_v2">
   <link rel="stylesheet" href="/static/css/call-center.css?v=20261128_v2">
   <link rel="stylesheet" href="/static/css/ai-assistant.css?v=20261128_v2">
-  <script src="/static/js/app.js?v=20261128_v7" defer></script>
+  <script src="/static/js/app.js?v=20261129_v5" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -30,18 +30,64 @@
 
         <!-- Brand & Header -->
         <div class="login-brand-header">
-          <div style="font-size:11px; font-weight:700; color:#64748B; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px;">
-            Management Portal
+          <div id="login-brand-portal-label" style="display:inline-block; font-size:11px; font-weight:700; color:#1D4ED8; background:#EFF6FF; padding:4px 10px; border-radius:999px; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:8px;">
+            Guards Only
           </div>
-          <h1 class="login-title">Log in to your account</h1>
-          <p class="login-tagline">System Admin, HR, Staff &amp; Supervisors</p>
+          <h1 class="login-title" id="login-brand-title">Log in to your account</h1>
+          <p class="login-tagline" id="login-brand-subtitle">Sign in with your registered phone number.</p>
         </div>
 
         <!-- Dynamic Alert Banner -->
         <div id="unified-login-alert" class="login-alert-banner" style="display:none;"></div>
 
-        <!-- Management Sign-In Form -->
-        <form id="unified-login-form" onsubmit="handleUnifiedLogin(event)">
+        <!-- DEFAULT GUARD LOGIN SECTION (Displayed first on corpsec.store) -->
+        <div id="guard-root-login-container">
+          <div id="guard-root-session-resume" style="display:none; margin-bottom:14px; padding:10px 12px; border-radius:10px; background:#ECFDF5; border:1px solid #A7F3D0; font-size:12.5px; color:#065F46;">
+            Already signed in as <strong id="guard-root-resume-name">Guard</strong>.
+            <a href="/portal" style="color:#047857; font-weight:700; text-decoration:underline; margin-left:6px;">Open Guard Dashboard →</a>
+          </div>
+
+          <form id="guard-root-login-form" onsubmit="handleGuardRootLogin(event)">
+            <div class="login-field-group">
+              <div class="login-field-label">
+                <label for="guard-root-phone">Phone number</label>
+              </div>
+              <div class="login-input-wrapper">
+                <input type="tel" id="guard-root-phone" class="login-text-input" inputmode="tel"
+                  placeholder="Enter your phone (0712345678)" required autocomplete="username">
+              </div>
+            </div>
+
+            <div class="login-field-group">
+              <div class="login-field-label">
+                <label for="guard-root-password">Password</label>
+              </div>
+              <div class="login-input-wrapper">
+                <input type="password" id="guard-root-password" class="login-text-input"
+                  placeholder="Enter password" required autocomplete="current-password">
+                <button type="button" class="btn-toggle-password" onclick="toggleInputPassword('guard-root-password', this)"
+                  aria-label="Toggle guard password visibility">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <button type="submit" id="guard-root-login-btn" class="btn-login-submit">
+              <span id="btn-guard-login-text">Sign in</span>
+              <span id="btn-guard-login-spinner" class="login-spinner" style="display:none;"></span>
+            </button>
+
+            <div class="login-switch-footer" style="margin-top:16px; text-align:center;">
+              <div style="font-size:12px; color:#64748B; margin-bottom:10px;">Forgot password? Contact HR or System Admin for assistance.</div>
+              <div style="padding-top:10px; border-top:1px solid #E2E8F0;">
+                Management staff? <a href="/admin" id="link-open-admin-login" onclick="switchRootLoginMode('admin', event)" style="color:#2563EB; font-weight:700; text-decoration:underline;">Administration Sign In</a>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <!-- Management Sign-In Form (Hidden by default until Administration link clicked or /admin visited) -->
+        <form id="unified-login-form" onsubmit="handleUnifiedLogin(event)" style="display:none;">
           <div class="login-field-group">
             <div class="login-field-label">
               <label for="unified-login-id">Email</label>
@@ -75,7 +121,7 @@
           </button>
 
           <div class="login-switch-footer">
-            <div>Security guard? <a href="/portal">Guard Portal Sign In</a></div>
+            <div>Security guard? <a href="/" id="link-open-guard-login" onclick="switchRootLoginMode('guard', event)" style="color:#2563EB; font-weight:700; text-decoration:underline;">Guard Portal Sign In</a></div>
             <div style="margin-top:8px;">
               <button type="button" id="btn-forgot-password-link" onclick="openForgotPasswordView()"
                 style="background:none; border:none; color:#64748B; font-size:12.5px; font-weight:600; cursor:pointer; padding:4px 8px;">
@@ -1538,8 +1584,7 @@
           </div>
           <div style="padding:20px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-              <p style="font-size:13px; color:#475569; margin:0;">Check guards to allocate them to this supervisor.
-                Uncheck to remove assignment.</p>
+              <p style="font-size:13px; color:#475569; margin:0;">Only unassigned guards (and guards currently assigned to this supervisor/HR) appear below. Uncheck to remove assignment.</p>
               <div style="display:flex; gap:8px;">
                 <button type="button" class="btn btn-secondary" style="font-size:12px; padding:4px 10px;"
                   onclick="selectAllSupervisorGuards(true)">Select All</button>
@@ -1796,32 +1841,41 @@
           </div>
         </div>
 
-        <!-- Legend Bar -->
+        <!-- Legend Bar (sticky at top of Shift Roster section) -->
         <div
-          style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:10px 16px; margin-bottom:16px; display:flex; gap:20px; align-items:center; font-size:12px; color:#475569; flex-wrap:wrap;">
+          id="roster-legend-bar"
+          style="position:sticky; top:0; z-index:35; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:10px 16px; margin-bottom:12px; display:flex; gap:18px; align-items:center; font-size:12px; color:#475569; flex-wrap:wrap; box-shadow:0 2px 8px rgba(15,23,42,0.06);">
+          <div><span
+              style="display:inline-block; width:12px; height:12px; background:#DCFCE7; border:1px solid #4ADE80; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
+            <strong>PRESENT</strong>
+          </div>
+          <div><span
+              style="display:inline-block; width:12px; height:12px; background:#FEE2E2; border:1px solid #EF4444; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
+            <strong>ABSENT</strong>
+          </div>
+          <div><span
+              style="display:inline-block; width:12px; height:12px; background:#F1F5F9; border:1px solid #CBD5E1; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
+            <strong>OFF (Day Off)</strong>
+          </div>
+          <div><span
+              style="display:inline-block; width:12px; height:12px; background:#FCE7F3; border:1px solid #F472B6; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
+            <strong>LEAVE</strong>
+          </div>
           <div><span
               style="display:inline-block; width:12px; height:12px; background:#EFF6FF; border:1px solid #93C5FD; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
-            <strong>Day Shift (Pattern)</strong>
+            <strong>Scheduled Day Shift</strong>
           </div>
           <div><span
               style="display:inline-block; width:12px; height:12px; background:#F3E8FF; border:1px solid #C084FC; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
-            <strong>Night Shift (Pattern)</strong>
+            <strong>Scheduled Night Shift</strong>
           </div>
           <div><span
               style="display:inline-block; width:12px; height:12px; background:#FEF3C7; border:1px solid #F59E0B; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
             <strong>⚡ Manual Override</strong>
           </div>
-          <div><span
-              style="display:inline-block; width:12px; height:12px; background:#FEE2E2; border:1px solid #FCA5A5; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
-            <strong>🏖️ Approved Leave</strong>
-          </div>
-          <div><span
-              style="display:inline-block; width:12px; height:12px; background:#F1F5F9; border:1px solid #CBD5E1; border-radius:3px; vertical-align:middle; margin-right:4px;"></span>
-            <strong>Off (Day Off)</strong>
-          </div>
         </div>
 
-        <div class="table-container roster-matrix-wrap" style="overflow-x:auto;">
+        <div class="table-container roster-matrix-wrap">
           <table class="data-table" style="font-size:12px; text-align:center; min-width:1000px;">
             <thead id="roster-grid-thead">
               <!-- Dynamically populated header -->
@@ -1833,13 +1887,12 @@
         </div>
       </section>
 
-      <!-- Tab Panel 5: Attendance & Overtime -->
+      <!-- Tab Panel 5: Attendance & Shift Location Audit -->
       <section id="panel-attendance" style="display:none;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
           <div>
-            <h2 style="font-size:16px; font-weight:700;">Daily Attendance Logs & Overtime Claims Queue</h2>
-            <div style="font-size:12px; color:#64748B;">Monitor shift logs, approve/reject overtime claims (1.5x /
-              2.0x), and manage manual corrections.</div>
+            <h2 style="font-size:16px; font-weight:700;">Daily Attendance Logs &amp; Shift Location Audit</h2>
+            <div style="font-size:12px; color:#64748B;">Monitor shift logs, audit 2-minute GPS tracking against 500m site geofences, and run pre-payroll anomaly checks.</div>
           </div>
           <div style="display:flex; gap:10px;">
             <button class="btn btn-primary" style="font-size:13px;" onclick="openManualAttendanceModal()">➕ Log Manual
@@ -1849,31 +1902,55 @@
           </div>
         </div>
 
-        <!-- Overtime Claims Queue Card -->
+        <!-- Shift Location & Geofence Audit Queue Card -->
         <div
           style="background:#FFF; border:1px solid #CBD5E1; border-radius:12px; padding:16px 20px; margin-bottom:24px;">
-          <h3
-            style="font-size:14px; font-weight:700; color:#1E293B; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center;">
-            <span>⏱️ Overtime Claims Approval Queue</span>
-            <span
-              style="font-size:11px; font-weight:600; background:#EEF2FF; color:#4338CA; padding:2px 8px; border-radius:12px;">Requires
-              Admin Approval for Payroll</span>
-          </h3>
-          <div class="table-container" style="box-shadow:none; border:1px solid #E2E8F0;">
+          <div
+            style="font-size:14px; font-weight:700; color:#1E293B; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span>📍 Geofence &amp; Out-of-Site Location Alerts</span>
+              <span
+                style="font-size:11px; font-weight:600; background:#FEF2F2; color:#B91C1C; border:1px solid #FECACA; padding:2px 8px; border-radius:12px;">500m Site Perimeter • 2-Min GPS Audit</span>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <button type="button" id="geo-filter-all" class="btn btn-primary" style="padding:4px 10px; font-size:11.5px;" onclick="setGeofenceAuditFilter('ALL')">All Shifts</button>
+              <button type="button" id="geo-filter-out" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px; color:#B91C1C;" onclick="setGeofenceAuditFilter('OUT_OF_SITE')">🚨 Out of Site (&gt;500m)</button>
+              <button type="button" id="geo-filter-within" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px; color:#15803D;" onclick="setGeofenceAuditFilter('WITHIN_SITE')">✅ Within 500m</button>
+            </div>
+          </div>
+
+          <!-- Historical Month / Date / Guard Filter Bar -->
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:10px 14px; margin-bottom:14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:12px;">
+            <div style="display:flex; align-items:center; gap:6px;">
+              <label for="geo-filter-month" style="font-weight:700; color:#475569;">Month:</label>
+              <input type="month" id="geo-filter-month" class="form-input" style="padding:5px 10px; font-size:12px; width:auto;" onchange="onGeofenceMonthChanged()">
+            </div>
+            <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:11.5px;" onclick="selectGeofencePresetMonth('last')">Last Month</button>
+            <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:11.5px;" onclick="selectGeofencePresetMonth('current')">This Month</button>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <label for="geo-filter-date" style="font-weight:700; color:#475569;">Date:</label>
+              <input type="date" id="geo-filter-date" class="form-input" style="padding:5px 10px; font-size:12px; width:auto;" onchange="onGeofenceDateChanged()">
+            </div>
+            <select id="geo-filter-site" class="form-input" style="padding:5px 10px; font-size:12px; width:auto; min-width:155px;" onchange="loadGeofenceAudit()">
+              <option value="">🏢 All Client Sites</option>
+            </select>
+            <input type="text" id="geo-filter-search" class="form-input" style="padding:5px 10px; font-size:12px; min-width:180px; flex:1;" placeholder="Search guard name, ID, or site..." oninput="debounceGeofenceAuditLoad()">
+            <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:11.5px;" onclick="resetGeofenceAuditFilters()">↺ All History</button>
+          </div>
+          <div id="geofence-audit-scroll-wrap" class="table-container geofence-audit-scroll" style="box-shadow:none; border:1px solid #E2E8F0; margin-bottom:0;">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Claim ID</th>
+                  <th>Alert / Log ID</th>
                   <th>Guard Name</th>
                   <th>Site Name</th>
-                  <th>Shift Date</th>
-                  <th>OT Hours</th>
-                  <th>Multiplier</th>
-                  <th>Status</th>
+                  <th>Shift Date &amp; Time</th>
+                  <th>Status / Distance</th>
+                  <th>Out-of-Site Duration / Ping Count</th>
                   <th>Actions</th>
                 </tr>
               </thead>
-              <tbody id="overtime-claims-table-body">
+              <tbody id="geofence-audit-table-body">
                 <!-- Dynamically populated -->
               </tbody>
             </table>
@@ -7855,6 +7932,41 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" onclick="closeAnomaliesModal()">Close Scan Results</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 16B: Guard GPS Location Trail & Geofence Audit Modal -->
+  <div id="modal-gps-trail" class="modal-overlay" style="display:none;"
+    onclick="if(event.target === this) closeGpsTrailModal()">
+    <div class="modal-content" style="max-width: 780px;">
+      <div class="modal-header">
+        <div>
+          <h3 id="gps-trail-modal-title" style="font-size:17px; font-weight:800; margin:0;">📍 Shift GPS Trail</h3>
+          <div id="gps-trail-modal-subtitle" style="font-size:12px; color:#64748B; margin-top:2px;"></div>
+        </div>
+        <button onclick="closeGpsTrailModal()"
+          style="background:none; border:none; font-size:18px; cursor:pointer;">✕</button>
+      </div>
+      <div id="gps-trail-modal-summary" style="padding:10px 14px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; margin-bottom:12px; font-size:12px;"></div>
+      <div style="max-height:360px; overflow-y:auto; border:1px solid #E2E8F0; border-radius:10px;">
+        <table class="data-table" style="font-size:12px;">
+          <thead>
+            <tr>
+              <th>Time (EAT)</th>
+              <th>Coordinates</th>
+              <th>Accuracy</th>
+              <th>Distance from Site</th>
+              <th>Status</th>
+              <th>Source / Sync</th>
+            </tr>
+          </thead>
+          <tbody id="gps-trail-table-body"></tbody>
+        </table>
+      </div>
+      <div class="modal-footer" style="margin-top:14px; display:flex; justify-content:space-between; align-items:center;">
+        <div id="gps-trail-audit-actions" style="display:flex; gap:8px;"></div>
+        <button type="button" class="btn btn-secondary" onclick="closeGpsTrailModal()">Close</button>
       </div>
     </div>
   </div>

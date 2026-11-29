@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import asynccontextmanager
 import os
 import sys
 
@@ -18,9 +20,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from application.backend.app.core.config import settings
-from application.backend.app.core.database import engine, Base, sync_db_schema
+from application.backend.app.core.database import engine, Base, SessionLocal, sync_db_schema
 from application.backend.app.core.limiter import limiter, _rate_limit_exceeded_handler
 from application.backend.app.core.login_security import LoginSecurityMiddleware, login_security_store
+from application.backend.app.services.attendance_service import process_expired_shifts_with_grace
 from slowapi.errors import RateLimitExceeded
 from application.backend.app.models import *
 from application.backend.app.api.v1 import (
@@ -39,10 +42,41 @@ else:
     print("[MAILER WARNING] No SMTP or HTTPS email provider configured! OTP & password-reset emails will fail until SMTP_HOST/SMTP_USER/SMTP_PASSWORD or RESEND_API_KEY are set.")
 
 
+async def _shift_grace_monitor_loop():
+    """Periodically auto-clocks out guards who miss clock-out >10m after shift end."""
+    while True:
+        try:
+            db = SessionLocal()
+            try:
+                process_expired_shifts_with_grace(db, grace_minutes=10)
+            finally:
+                db.close()
+        except Exception as err:
+            print(f"[SHIFT MONITOR WARNING] Auto clock-out check error: {err}")
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def app_lifespan(fastapi_app: FastAPI):
+    monitor_task = None
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        monitor_task = asyncio.create_task(_shift_grace_monitor_loop())
+    try:
+        yield
+    finally:
+        if monitor_task:
+            monitor_task.cancel()
+            try:
+                await monitor_task
+            except asyncio.CancelledError:
+                pass
+
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
-    openapi_url=f"{settings.API_V1_STR}/openapi.json"
+    openapi_url=f"{settings.API_V1_STR}/openapi.json",
+    lifespan=app_lifespan
 )
 
 app.state.limiter = limiter
@@ -149,6 +183,8 @@ if os.path.exists(static_dir):
 
 
 @app.get("/")
+@app.get("/admin")
+@app.get("/management")
 def read_root():
     index_file = os.path.join(frontend_dir, "index.html")
     if os.path.exists(index_file):

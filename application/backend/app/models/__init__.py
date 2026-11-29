@@ -50,6 +50,8 @@ from application.backend.app.models.anonymous_message import AnonymousMessage
 from application.backend.app.models.team_message import TeamMessage, TeamChatRead
 from application.backend.app.models.staff_document import StaffDocument
 from application.backend.app.models.supervisor_report import SupervisorReport
+from application.backend.app.models.notification import SystemNotification
+from application.backend.app.models.guard_location import GuardLocationLog
 from application.backend.app.models.call_center import (
     PhoneNumber,
     CallQueue,
@@ -136,4 +138,6 @@ __all__ = [
     "SalaryAdvance",
     "AssetDamageDeduction",
     "StaffDocument",
+    "SystemNotification",
+    "GuardLocationLog",
 ]

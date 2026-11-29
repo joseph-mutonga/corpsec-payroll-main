@@ -320,6 +320,47 @@ def get_supervisor_sites(
 
 # ── Admin: Assign guards to a supervisor ─────────────────────────────────────
 
+@router.get("/{supervisor_id}/assignable-guards", response_model=List[SupervisorGuardResponse])
+def list_assignable_guards_for_manager(
+    supervisor_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin_or_hr)
+):
+    """
+    Return only active guards who do not have another supervisor/HR assigned
+    (i.e. unassigned guards, plus guards already assigned to this supervisor/HR so
+    existing assignments can be preserved or unchecked cleanly).
+    """
+    sup = _get_assignable_manager(db, supervisor_id)
+    if not sup:
+        raise HTTPException(status_code=404, detail="Supervisor or HR personnel not found.")
+
+    guards = (
+        db.query(Guard)
+        .filter(
+            Guard.status == "ACTIVE",
+            or_(Guard.supervisor_id.is_(None), Guard.supervisor_id == supervisor_id),
+        )
+        .order_by(Guard.full_name.asc())
+        .all()
+    )
+    return [
+        SupervisorGuardResponse(
+            id=g.id,
+            employee_number=g.employee_number,
+            full_name=g.full_name,
+            phone=g.phone,
+            site_id=g.primary_site_id,
+            site_name=g.site.site_name if g.site else None,
+            shift_id=g.shift_id,
+            shift_name=g.shift.name if g.shift else None,
+            status=g.status,
+            supervisor_id=g.supervisor_id,
+        )
+        for g in guards
+    ]
+
+
 @router.post("/{supervisor_id}/assign-guards", status_code=status.HTTP_200_OK)
 def assign_guards_to_supervisor(
     supervisor_id: int,
@@ -453,6 +494,8 @@ def get_supervisor_guards_attendance(
     - If user is ADMIN: returns all guards, or guards filtered by supervisor_id if specified.
     """
     target_date = shift_date or today_eat()
+    from application.backend.app.services.attendance_service import process_expired_shifts_with_grace
+    process_expired_shifts_with_grace(db, grace_minutes=10)
     query = db.query(Guard).filter(Guard.status == "ACTIVE")
 
     target_sup_id = current_user.id if current_user.role == UserRole.SUPERVISOR.value else supervisor_id

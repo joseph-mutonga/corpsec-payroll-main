@@ -1,9 +1,10 @@
 import calendar
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import List, Dict, Any, Optional
 from sqlalchemy.orm import Session, joinedload
 from fastapi import HTTPException, status
 
+from application.backend.app.core.timezone import now_eat, today_eat
 from application.backend.app.models.roster import RosterPattern, RosterAssignment
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
@@ -230,9 +231,25 @@ def check_roster_conflict(db: Session, guard_id: int, site_id: int, shift_id: in
         )
 
 
+def _parse_shift_start_dt(curr_date: date, shift_obj: Optional[Shift]) -> Optional[datetime]:
+    """Parse shift start HH:MM on curr_date, returning None if shift is unavailable."""
+    if not shift_obj or not getattr(shift_obj, "start_time", None):
+        return None
+    try:
+        parts = [int(p) for p in shift_obj.start_time.strip().split(":")]
+        return datetime.combine(curr_date, time(parts[0], parts[1]))
+    except Exception:
+        return None
+
+
 def get_roster_grid(db: Session, year: int, month: int) -> RosterGridResponse:
-    """Generates the full monthly roster matrix grid for admin UI."""
+    """
+    Generates the full monthly roster matrix grid for admin UI.
+    Precedence: Clock-In Attendance (PRESENT) > Approved Leave > Off Day > Missed Duty (ABSENT) > Future Scheduled / Off.
+    """
     start_date, end_date, days_in_month = get_month_date_range(year, month)
+    now = now_eat()
+    today = today_eat()
 
     # Make sure active patterns have generated assignments for this month
     active_patterns = db.query(RosterPattern).filter(RosterPattern.is_active == True).all()
@@ -240,7 +257,10 @@ def get_roster_grid(db: Session, year: int, month: int) -> RosterGridResponse:
         generate_assignments_for_pattern(db, p, start_date, end_date)
     db.commit()
 
-    guards = db.query(Guard).filter(Guard.status == "ACTIVE").order_by(Guard.id).all()
+    guards = db.query(Guard).options(
+        joinedload(Guard.shift),
+        joinedload(Guard.site)
+    ).filter(Guard.status == "ACTIVE").order_by(Guard.id).all()
     assignments = db.query(RosterAssignment).options(
         joinedload(RosterAssignment.site),
         joinedload(RosterAssignment.shift)
@@ -298,15 +318,21 @@ def get_roster_grid(db: Session, year: int, month: int) -> RosterGridResponse:
     for r in reliever_asgns:
         reliever_map[(r.reliever_guard_id, r.shift_date)] = r
 
-    # Fetch attendance records for attendance status precedence
-    attendances = db.query(Attendance).filter(
+    # Fetch attendance records for attendance status precedence (PRESENT/LATE/OVERTIME take precedence over ABSENT/OFF)
+    attendances = db.query(Attendance).options(
+        joinedload(Attendance.site),
+        joinedload(Attendance.shift)
+    ).filter(
         Attendance.shift_date >= start_date,
-        Attendance.shift_date <= end_date,
-        Attendance.status.in_(["PRESENT", "LATE", "OVERTIME"])
+        Attendance.shift_date <= end_date
     ).all()
     attendance_map: Dict[tuple, Attendance] = {}
     for att in attendances:
-        attendance_map[(att.guard_id, att.shift_date)] = att
+        key = (att.guard_id, att.shift_date)
+        existing = attendance_map.get(key)
+        is_att_present = att.status in ("PRESENT", "LATE", "OVERTIME") or att.actual_clock_in is not None
+        if not existing or is_att_present:
+            attendance_map[key] = att
 
     # Map (guard_id, shift_date) -> RosterAssignment
     assignment_map: Dict[tuple, RosterAssignment] = {}
@@ -326,23 +352,34 @@ def get_roster_grid(db: Session, year: int, month: int) -> RosterGridResponse:
             reliever_asgn = reliever_map.get((guard.id, curr_date))
             att_rec = attendance_map.get((guard.id, curr_date))
 
-            # Priority 1: Real Clock-In Attendance (Guard returned & attended)
-            if att_rec:
+            is_att_present = bool(
+                att_rec and (att_rec.status in ("PRESENT", "LATE", "OVERTIME") or att_rec.actual_clock_in is not None)
+            )
+            is_att_absent = bool(att_rec and att_rec.status == "ABSENT")
+            is_att_off = bool(att_rec and att_rec.status == "OFF")
+
+            # Priority 1: Real Clock-In / Present Attendance
+            if is_att_present:
+                att_shift = att_rec.shift or (asgn.shift if asgn else guard.shift)
+                att_site = att_rec.site or (asgn.site if asgn else guard.site)
                 cells[date_str] = RosterGridCell(
                     date=date_str,
                     assignment_id=asgn.id if asgn else None,
-                    site_id=asgn.site_id if asgn else guard.primary_site_id,
-                    site_name=asgn.site.site_name if (asgn and asgn.site) else (guard.site.site_name if guard.site else "Attended"),
-                    shift_id=asgn.shift_id if asgn else None,
+                    site_id=att_rec.site_id or (asgn.site_id if asgn else guard.primary_site_id),
+                    site_name=att_site.site_name if att_site else "Attended",
+                    shift_id=att_rec.shift_id or (asgn.shift_id if asgn else guard.shift_id),
                     shift_name=att_rec.status,
-                    is_night_shift=asgn.shift.is_night_shift if (asgn and asgn.shift) else False,
+                    is_night_shift=att_shift.is_night_shift if att_shift else False,
                     is_override=False,
                     is_off=False,
                     is_leave=False,
-                    duration_hours=None
+                    is_present=True,
+                    is_absent=False,
+                    attendance_status="PRESENT",
+                    duration_hours=att_rec.regular_hours if att_rec.regular_hours else (att_shift.duration_hours if att_shift else 12.0)
                 )
             elif l_req:
-                # Approved leave takes visual precedence
+                # Approved leave takes visual precedence over absence
                 cells[date_str] = RosterGridCell(
                     date=date_str,
                     assignment_id=asgn.id if asgn else None,
@@ -354,11 +391,14 @@ def get_roster_grid(db: Session, year: int, month: int) -> RosterGridResponse:
                     is_override=asgn.is_override if asgn else False,
                     is_off=True,
                     is_leave=True,
+                    is_present=False,
+                    is_absent=False,
+                    attendance_status="LEAVE",
                     duration_hours=None
                 )
-            elif off_req or (guard.id, curr_date) in scheduled_off_map:
+            elif off_req or (guard.id, curr_date) in scheduled_off_map or is_att_off or (asgn and asgn.is_override and asgn.site_id is None):
                 sched_entry = scheduled_off_map.get((guard.id, curr_date))
-                label = "OFF (Scheduled Off Day)" if sched_entry else "OFF (Off Day)"
+                label = "OFF (Scheduled Off Day)" if sched_entry else ("OFF (Day Off Override)" if (asgn and asgn.is_override and asgn.site_id is None) else "OFF (Off Day)")
                 cells[date_str] = RosterGridCell(
                     date=date_str,
                     assignment_id=asgn.id if asgn else None,
@@ -367,72 +407,116 @@ def get_roster_grid(db: Session, year: int, month: int) -> RosterGridResponse:
                     shift_id=None,
                     shift_name="Off",
                     is_night_shift=False,
-                    is_override=True,
+                    is_override=bool((asgn and asgn.is_override) or off_req or sched_entry),
                     is_off=True,
                     is_leave=False,
+                    is_present=False,
+                    is_absent=False,
+                    attendance_status="OFF",
                     duration_hours=None
                 )
-            elif reliever_asgn:
-                # Reliever covering assignment
-                cov_name = reliever_asgn.covering_for_guard.full_name if reliever_asgn.covering_for_guard else f"Guard #{reliever_asgn.covering_for_guard_id}"
-                site_lbl = reliever_asgn.site.site_name if reliever_asgn.site else f"Site #{reliever_asgn.site_id}"
+            elif is_att_absent:
+                att_shift = att_rec.shift or (asgn.shift if asgn else guard.shift)
+                att_site = att_rec.site or (asgn.site if asgn else guard.site)
                 cells[date_str] = RosterGridCell(
                     date=date_str,
-                    assignment_id=None,
-                    site_id=reliever_asgn.site_id,
-                    site_name=f"RELIEVER ({site_lbl})",
-                    shift_id=reliever_asgn.shift_id,
-                    shift_name=f"Covering {cov_name}",
-                    is_night_shift=False,
-                    is_override=True,
+                    assignment_id=asgn.id if asgn else None,
+                    site_id=att_rec.site_id or (asgn.site_id if asgn else guard.primary_site_id),
+                    site_name=att_site.site_name if att_site else "Absent",
+                    shift_id=att_rec.shift_id or (asgn.shift_id if asgn else guard.shift_id),
+                    shift_name="ABSENT",
+                    is_night_shift=att_shift.is_night_shift if att_shift else False,
+                    is_override=False,
                     is_off=False,
                     is_leave=False,
-                    duration_hours=None
-                )
-            elif asgn and asgn.site_id and asgn.shift_id:
-                cells[date_str] = RosterGridCell(
-                    date=date_str,
-                    assignment_id=asgn.id,
-                    site_id=asgn.site_id,
-                    site_name=asgn.site.site_name if asgn.site else f"Site #{asgn.site_id}",
-                    shift_id=asgn.shift_id,
-                    shift_name=asgn.shift.name if asgn.shift else f"Shift #{asgn.shift_id}",
-                    is_night_shift=asgn.shift.is_night_shift if asgn.shift else False,
-                    is_override=asgn.is_override,
-                    is_off=False,
-                    is_leave=False,
-                    duration_hours=asgn.shift.duration_hours if asgn.shift else None
-                )
-            elif asgn and asgn.is_override and asgn.site_id is None:
-                # Explicit Day Off override
-                cells[date_str] = RosterGridCell(
-                    date=date_str,
-                    assignment_id=asgn.id,
-                    site_id=None,
-                    site_name="Day Off",
-                    shift_id=None,
-                    shift_name="Off",
-                    is_night_shift=False,
-                    is_override=True,
-                    is_off=True,
-                    is_leave=False,
-                    duration_hours=None
+                    is_present=False,
+                    is_absent=True,
+                    attendance_status="ABSENT",
+                    duration_hours=0.0
                 )
             else:
-                # Unassigned / Day Off
-                cells[date_str] = RosterGridCell(
-                    date=date_str,
-                    assignment_id=None,
-                    site_id=None,
-                    site_name="Off",
-                    shift_id=None,
-                    shift_name="Off",
-                    is_night_shift=False,
-                    is_override=False,
-                    is_off=True,
-                    is_leave=False,
-                    duration_hours=None
-                )
+                # Guard did NOT clock in and is NOT on off-day or approved leave.
+                # Future dates (> today) and pre-hire dates keep scheduled/off status;
+                # past days (< today) and today once shift start has arrived become ABSENT.
+                active_shift = (asgn.shift if asgn and asgn.shift else guard.shift)
+                shift_start_dt = _parse_shift_start_dt(curr_date, active_shift)
+                is_before_hire = bool(guard.hire_date and curr_date < guard.hire_date)
+                is_future_shift_today = bool(curr_date == today and shift_start_dt and now < shift_start_dt)
+
+                if curr_date <= today and not is_before_hire and not is_future_shift_today:
+                    expected_site = (
+                        reliever_asgn.site if (reliever_asgn and reliever_asgn.site)
+                        else (asgn.site if (asgn and asgn.site) else guard.site)
+                    )
+                    cells[date_str] = RosterGridCell(
+                        date=date_str,
+                        assignment_id=asgn.id if asgn else None,
+                        site_id=expected_site.id if expected_site else None,
+                        site_name=expected_site.site_name if expected_site else "No Clock-In",
+                        shift_id=active_shift.id if active_shift else None,
+                        shift_name=active_shift.name if active_shift else "Absent",
+                        is_night_shift=active_shift.is_night_shift if active_shift else False,
+                        is_override=asgn.is_override if asgn else False,
+                        is_off=False,
+                        is_leave=False,
+                        is_present=False,
+                        is_absent=True,
+                        attendance_status="ABSENT",
+                        duration_hours=0.0
+                    )
+                elif reliever_asgn:
+                    cov_name = reliever_asgn.covering_for_guard.full_name if reliever_asgn.covering_for_guard else f"Guard #{reliever_asgn.covering_for_guard_id}"
+                    site_lbl = reliever_asgn.site.site_name if reliever_asgn.site else f"Site #{reliever_asgn.site_id}"
+                    cells[date_str] = RosterGridCell(
+                        date=date_str,
+                        assignment_id=None,
+                        site_id=reliever_asgn.site_id,
+                        site_name=f"RELIEVER ({site_lbl})",
+                        shift_id=reliever_asgn.shift_id,
+                        shift_name=f"Covering {cov_name}",
+                        is_night_shift=False,
+                        is_override=True,
+                        is_off=False,
+                        is_leave=False,
+                        is_present=False,
+                        is_absent=False,
+                        attendance_status="SCHEDULED",
+                        duration_hours=None
+                    )
+                elif asgn and asgn.site_id and asgn.shift_id:
+                    cells[date_str] = RosterGridCell(
+                        date=date_str,
+                        assignment_id=asgn.id,
+                        site_id=asgn.site_id,
+                        site_name=asgn.site.site_name if asgn.site else f"Site #{asgn.site_id}",
+                        shift_id=asgn.shift_id,
+                        shift_name=asgn.shift.name if asgn.shift else f"Shift #{asgn.shift_id}",
+                        is_night_shift=asgn.shift.is_night_shift if asgn.shift else False,
+                        is_override=asgn.is_override,
+                        is_off=False,
+                        is_leave=False,
+                        is_present=False,
+                        is_absent=False,
+                        attendance_status="SCHEDULED",
+                        duration_hours=asgn.shift.duration_hours if asgn.shift else None
+                    )
+                else:
+                    cells[date_str] = RosterGridCell(
+                        date=date_str,
+                        assignment_id=None,
+                        site_id=None,
+                        site_name="Off",
+                        shift_id=None,
+                        shift_name="Off",
+                        is_night_shift=False,
+                        is_override=False,
+                        is_off=True,
+                        is_leave=False,
+                        is_present=False,
+                        is_absent=False,
+                        attendance_status="OFF",
+                        duration_hours=None
+                    )
 
         rows.append(RosterGridRow(
             guard_id=guard.id,

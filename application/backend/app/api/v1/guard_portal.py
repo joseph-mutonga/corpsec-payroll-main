@@ -8,6 +8,7 @@ from application.backend.app.api.v1.payslips import build_payslip_dict
 
 from application.backend.app.api.deps import get_db, require_guard
 from application.backend.app.core.timezone import now_eat, today_eat
+from application.backend.app.services.attendance_service import process_expired_shifts_with_grace
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
 from application.backend.app.models.shift import Shift
@@ -44,6 +45,9 @@ def get_guard_portal_dashboard(
     guard = db.query(Guard).filter(Guard.id == guard_user.guard_id).first()
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard profile not found")
+
+    # Auto-close if guard stayed clocked in beyond 10m grace period after shift end
+    process_expired_shifts_with_grace(db, grace_minutes=10, guard_id=guard.id)
 
     today = today_eat()
 

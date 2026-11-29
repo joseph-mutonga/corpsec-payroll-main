@@ -50,6 +50,420 @@ function getCachedShiftSnapshot(userId) {
   }
 }
 
+const LOCATION_PING_INTERVAL_MS = 120000; // 2 minutes
+let clockSyncInFlight = null;
+let locationSyncInFlight = null;
+let locationTrackingTimer = null;
+let lastServerClockedInState = false;
+
+function toKenyaISOString(dateObj = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(dateObj);
+  const map = {};
+  parts.forEach((p) => { map[p.type] = p.value; });
+  const hh = map.hour === '24' ? '00' : map.hour;
+  return `${map.year}-${map.month}-${map.day}T${hh}:${map.minute}:${map.second}+03:00`;
+}
+
+function formatKenyaTimeLabel(dateObj = new Date()) {
+  return dateObj.toLocaleTimeString('en-KE', {
+    timeZone: 'Africa/Nairobi',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getOfflineQueueKey() {
+  const user = getStoredUser();
+  if (!user || !user.user_id) return null;
+  return `guard_offline_clock_queue_v1_${user.user_id}`;
+}
+
+function getOfflineClockQueue() {
+  const key = getOfflineQueueKey();
+  if (!key) return [];
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveOfflineClockQueue(items) {
+  const key = getOfflineQueueKey();
+  if (!key) return;
+  try {
+    if (!items || items.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(items));
+    }
+  } catch (e) {}
+}
+
+function enqueueOfflineClockAction(item) {
+  const queue = getOfflineClockQueue();
+  queue.push(item);
+  saveOfflineClockQueue(queue);
+  renderOfflineClockQueueBanner();
+}
+
+function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
+  const el = document.getElementById('dash-offline-sync-banner');
+  if (!el) return;
+  const queue = getOfflineClockQueue();
+  if (syncNote) {
+    el.style.display = 'block';
+    if (tone === 'success') {
+      el.style.background = '#ECFDF5';
+      el.style.borderColor = '#A7F3D0';
+      el.style.color = '#065F46';
+    } else if (tone === 'danger') {
+      el.style.background = '#FEF2F2';
+      el.style.borderColor = '#FECACA';
+      el.style.color = '#991B1B';
+    } else {
+      el.style.background = '#FFFBEB';
+      el.style.borderColor = '#FDE68A';
+      el.style.color = '#92400E';
+    }
+    el.textContent = syncNote;
+    return;
+  }
+  if (queue.length > 0) {
+    const latest = queue[queue.length - 1];
+    const label = latest.action === 'clock_in' ? 'Clock-In' : 'Clock-Out';
+    const gpsInfo = (latest.latitude != null && latest.longitude != null)
+      ? `GPS ±${latest.accuracy || 0}m`
+      : 'No GPS';
+    el.style.display = 'block';
+    el.style.background = '#FFFBEB';
+    el.style.borderColor = '#FDE68A';
+    el.style.color = '#92400E';
+    el.textContent = `📡 ${queue.length} offline record(s) queued (${label} at ${latest.captured_display}, ${gpsInfo}). Will sync automatically once signal returns.`;
+    return;
+  }
+  el.style.display = 'none';
+  el.textContent = '';
+}
+
+function applyOfflineQueueUiState() {
+  const queue = getOfflineClockQueue();
+  const clockStatus = document.getElementById('dash-clock-status');
+  const clockBtn = document.getElementById('btn-clock-action');
+  renderOfflineClockQueueBanner();
+  if (!queue.length) return false;
+
+  const latest = queue[queue.length - 1];
+  if (latest.action === 'clock_in') {
+    if (clockStatus) {
+      clockStatus.className = 'status-badge active';
+      clockStatus.innerText = `🟡 Clocked In Offline (${latest.captured_display})`;
+    }
+    if (clockBtn) {
+      clockBtn.disabled = false;
+      clockBtn.className = 'btn-clock clock-out';
+      clockBtn.innerHTML = '🛑 Clock Out Now';
+      clockBtn.onclick = handleClockOut;
+    }
+    return true;
+  }
+  if (latest.action === 'clock_out') {
+    if (clockStatus) {
+      clockStatus.className = 'status-badge warning';
+      clockStatus.innerText = `🟡 Clocked Out Offline (${latest.captured_display})`;
+    }
+    if (clockBtn) {
+      clockBtn.disabled = false;
+      clockBtn.className = 'btn-clock clock-in';
+      clockBtn.innerHTML = '▶ Clock In Now';
+      clockBtn.onclick = () => handleClockIn(currentShiftId);
+    }
+    return true;
+  }
+  return false;
+}
+
+async function syncOfflineClockQueue() {
+  if (clockSyncInFlight) return clockSyncInFlight;
+  const token = getToken();
+  const queue = getOfflineClockQueue();
+  if (!token || !navigator.onLine || queue.length === 0) return { synced: 0 };
+
+  clockSyncInFlight = (async () => {
+    let syncedCount = 0;
+    let remaining = [...getOfflineClockQueue()];
+    let lastError = null;
+
+    while (remaining.length > 0 && navigator.onLine) {
+      const item = remaining[0];
+      const endpointBase = item.action === 'clock_in' ? '/attendance/clock-in' : '/attendance/clock-out';
+      const params = new URLSearchParams();
+      if (item.latitude != null && item.longitude != null) {
+        params.set('latitude', String(item.latitude));
+        params.set('longitude', String(item.longitude));
+      }
+      if (item.accuracy != null) params.set('accuracy', String(item.accuracy));
+      if (item.shift_id) params.set('shift_id', String(item.shift_id));
+      if (item.captured_at_iso) params.set('recorded_at', item.captured_at_iso);
+      params.set('offline_queued', 'true');
+
+      try {
+        const res = await apiFetch(`${endpointBase}?${params.toString()}`, { method: 'POST' });
+        if (res.ok) {
+          remaining.shift();
+          saveOfflineClockQueue(remaining);
+          syncedCount += 1;
+          continue;
+        }
+        const errData = await res.json().catch(() => ({}));
+        lastError = errData.detail || `Server rejected queued ${item.action}`;
+        // Server validation/geofence rejection: drop rejected item so queue never stalls indefinitely
+        if (res.status >= 400 && res.status < 500) {
+          remaining.shift();
+          saveOfflineClockQueue(remaining);
+        }
+        break;
+      } catch (e) {
+        // Network still unstable or session expired: keep item queued for next reconnect
+        break;
+      }
+    }
+
+  if (syncedCount > 0) {
+      renderOfflineClockQueueBanner(`✅ Synced ${syncedCount} offline clock record(s) with captured GPS location and time.`, 'success');
+      updateOfflineBanner();
+      syncOfflineLocationQueue();
+      if (!dashboardInFlight) {
+        loadDashboard();
+      }
+    } else if (lastError) {
+      renderOfflineClockQueueBanner(`❌ Offline sync rejected: ${lastError}`, 'danger');
+    } else {
+      renderOfflineClockQueueBanner();
+    }
+    return { synced: syncedCount, error: lastError };
+  })().finally(() => {
+    clockSyncInFlight = null;
+  });
+
+  return clockSyncInFlight;
+}
+
+// -------------------------------------------------------------
+// 2-MINUTE BACKGROUND GPS LOCATION TRACKING + OFFLINE QUEUE
+// -------------------------------------------------------------
+function getOfflineLocationQueueKey() {
+  const user = getStoredUser();
+  if (!user || !user.user_id) return null;
+  return `guard_offline_location_queue_v1_${user.user_id}`;
+}
+
+function getOfflineLocationQueue() {
+  const key = getOfflineLocationQueueKey();
+  if (!key) return [];
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveOfflineLocationQueue(items) {
+  const key = getOfflineLocationQueueKey();
+  if (!key) return;
+  try {
+    if (!items || items.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      // Cap at 1000 recent points (~33 hours of 2-min pings) to protect device storage
+      const trimmed = items.length > 1000 ? items.slice(-1000) : items;
+      localStorage.setItem(key, JSON.stringify(trimmed));
+    }
+  } catch (e) {}
+}
+
+function enqueueOfflineLocationPing(pingItem) {
+  const queue = getOfflineLocationQueue();
+  queue.push(pingItem);
+  saveOfflineLocationQueue(queue);
+  updateOfflineBanner();
+}
+
+function isGuardCurrentlyClockedIn() {
+  const clockQueue = getOfflineClockQueue();
+  if (clockQueue.length > 0) {
+    const latest = clockQueue[clockQueue.length - 1];
+    return latest.action === 'clock_in';
+  }
+  if (lastServerClockedInState) return true;
+  const user = getStoredUser();
+  const snap = user && user.user_id ? getCachedShiftSnapshot(user.user_id) : null;
+  return Boolean(snap && snap.today_shift && snap.today_shift.is_clocked_in);
+}
+
+function readCurrentSatellitePosition(timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: Math.round(pos.coords.accuracy || 0),
+        recorded_at: toKenyaISOString(new Date()),
+      }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 }
+    );
+  });
+}
+
+async function captureAndSendLocationPing() {
+  if (!getToken() || !isGuardCurrentlyClockedIn()) {
+    return { captured: false, reason: 'not_clocked_in' };
+  }
+  const gps = await readCurrentSatellitePosition(15000);
+  if (!gps) return { captured: false, reason: 'gps_unavailable' };
+
+  const pingItem = {
+    latitude: gps.latitude,
+    longitude: gps.longitude,
+    accuracy: gps.accuracy,
+    recorded_at: gps.recorded_at,
+    offline_queued: !navigator.onLine || getOfflineClockQueue().length > 0,
+    source: 'AUTO_2MIN',
+  };
+
+  if (!navigator.onLine || getOfflineClockQueue().length > 0) {
+    enqueueOfflineLocationPing(pingItem);
+    return { captured: true, queued: true, ping: pingItem };
+  }
+
+  try {
+    const res = await apiFetch('/attendance/location-ping', {
+      method: 'POST',
+      body: JSON.stringify(pingItem),
+    });
+    if (res.ok) {
+      return { captured: true, queued: false, ping: pingItem };
+    }
+    if (res.status >= 500) {
+      pingItem.offline_queued = true;
+      enqueueOfflineLocationPing(pingItem);
+      return { captured: true, queued: true, ping: pingItem };
+    }
+    return { captured: true, queued: false, rejected: true };
+  } catch (err) {
+    pingItem.offline_queued = true;
+    enqueueOfflineLocationPing(pingItem);
+    return { captured: true, queued: true, ping: pingItem };
+  }
+}
+
+async function syncOfflineLocationQueue() {
+  if (locationSyncInFlight) return locationSyncInFlight;
+  const token = getToken();
+  const initialQueue = getOfflineLocationQueue();
+  if (!token || !navigator.onLine || initialQueue.length === 0) return { synced: 0 };
+
+  if (getOfflineClockQueue().length > 0) {
+    await syncOfflineClockQueue();
+  }
+
+  locationSyncInFlight = (async () => {
+    let syncedCount = 0;
+    let outOfSiteSynced = 0;
+    while (navigator.onLine) {
+      const currentQueue = getOfflineLocationQueue();
+      if (!currentQueue.length) break;
+
+      const batch = currentQueue.slice(0, 50);
+      try {
+        const res = await apiFetch('/attendance/location-ping', {
+          method: 'POST',
+          body: JSON.stringify({ pings: batch }),
+        });
+        if (res.ok) {
+          const syncData = await res.json().catch(() => ({}));
+          outOfSiteSynced += Number(syncData.out_of_site_count || 0);
+          const latestQueue = getOfflineLocationQueue();
+          latestQueue.splice(0, batch.length);
+          saveOfflineLocationQueue(latestQueue);
+          syncedCount += batch.length;
+          continue;
+        }
+        if (res.status >= 400 && res.status < 500) {
+          const latestQueue = getOfflineLocationQueue();
+          latestQueue.splice(0, batch.length);
+          saveOfflineLocationQueue(latestQueue);
+        }
+        break;
+      } catch (err) {
+        break;
+      }
+    }
+
+    if (syncedCount > 0) {
+      updateOfflineBanner();
+      if (getOfflineClockQueue().length === 0) {
+        const alertNote = outOfSiteSynced > 0
+          ? `📍 Uploaded ${syncedCount} offline GPS ping(s) (${outOfSiteSynced} outside 500m site perimeter logged for review).`
+          : `📍 Uploaded ${syncedCount} offline GPS location ping(s) chronologically.`;
+        renderOfflineClockQueueBanner(alertNote, outOfSiteSynced > 0 ? 'warning' : 'success');
+      }
+    }
+    return { synced: syncedCount, out_of_site_count: outOfSiteSynced };
+  })().finally(() => {
+    locationSyncInFlight = null;
+  });
+
+  return locationSyncInFlight;
+}
+
+function startLocationTrackingLoop({ captureImmediately = false } = {}) {
+  if (!getToken() || !isGuardCurrentlyClockedIn()) return;
+  if (!locationTrackingTimer) {
+    locationTrackingTimer = setInterval(() => {
+      if (!getToken() || !isGuardCurrentlyClockedIn()) {
+        stopLocationTrackingLoop();
+        return;
+      }
+      captureAndSendLocationPing();
+    }, LOCATION_PING_INTERVAL_MS);
+  }
+  if (captureImmediately) {
+    captureAndSendLocationPing();
+  }
+}
+
+function stopLocationTrackingLoop() {
+  if (locationTrackingTimer) {
+    clearInterval(locationTrackingTimer);
+    locationTrackingTimer = null;
+  }
+}
+
+window.__corpsecLocationTracker = {
+  intervalMs: LOCATION_PING_INTERVAL_MS,
+  captureAndSendLocationPing,
+  syncOfflineLocationQueue,
+  getOfflineLocationQueue,
+  startLocationTrackingLoop,
+  stopLocationTrackingLoop,
+};
+
 function saveCachedShiftSnapshot(userId, data) {
   if (!userId || !data || !data.today_shift) return;
   try {
@@ -59,11 +473,14 @@ function saveCachedShiftSnapshot(userId, data) {
       full_name: data.full_name || '',
       is_today_off: !!data.is_today_off,
       today_shift: {
+        shift_id: data.today_shift.shift_id || null,
+        site_id: data.today_shift.site_id || null,
         site_name: data.today_shift.site_name || '',
         shift_name: data.today_shift.shift_name || '',
         start_time: data.today_shift.start_time || '',
         end_time: data.today_shift.end_time || '',
         is_scheduled: data.today_shift.is_scheduled,
+        is_clocked_in: !!data.today_shift.is_clocked_in,
       },
     };
     localStorage.setItem(`guard_home_shift_v1_${userId}`, JSON.stringify(minimal));
@@ -71,6 +488,8 @@ function saveCachedShiftSnapshot(userId, data) {
 }
 
 function clearToken() {
+  stopLocationTrackingLoop();
+  lastServerClockedInState = false;
   sessionStorage.removeItem('guard_auth_token');
   sessionStorage.removeItem('guard_user');
   localStorage.removeItem('guard_auth_token');
@@ -96,8 +515,14 @@ function getStoredUser() {
 function updateOfflineBanner(customText = null) {
   const banner = document.getElementById('portal-offline-banner');
   if (!banner) return;
+  const queued = getOfflineClockQueue();
+  const locQueued = getOfflineLocationQueue();
   if (!navigator.onLine) {
-    banner.textContent = customText || 'You are offline. Connect to mobile data or Wi-Fi to sign in or sync attendance.';
+    const notes = [];
+    if (queued.length > 0) notes.push(`${queued.length} clock action(s)`);
+    if (locQueued.length > 0) notes.push(`${locQueued.length} GPS ping(s)`);
+    const queueNote = notes.length > 0 ? ` (${notes.join(', ')} queued for upload)` : '';
+    banner.textContent = customText || `You are offline. Phone GPS captures satellites directly and uploads automatically when signal returns.${queueNote}`;
     banner.hidden = false;
   } else {
     banner.hidden = true;
@@ -159,12 +584,11 @@ async function apiFetch(endpoint, options = {}) {
 function registerPortalServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
 
-  // Register immediately so Chromium beforeinstallprompt is ready before user taps Download
+  // Register/refresh Guard SW immediately so Chromium beforeinstallprompt is active
   navigator.serviceWorker.register('/guard-sw.js', { scope: '/portal', updateViaCache: 'none' })
     .then((reg) => {
       if (reg && reg.update) {
-        // Non-blocking background SW check; does not delay login or dashboard use
-        setTimeout(() => reg.update().catch(() => {}), 5000);
+        setTimeout(() => reg.update().catch(() => {}), 3000);
       }
     })
     .catch((err) => {
@@ -172,16 +596,33 @@ function registerPortalServiceWorker() {
     });
 }
 
+function getCapturedInstallPrompt() {
+  if (!deferredInstallPrompt && window.__deferredInstallPrompt) {
+    deferredInstallPrompt = window.__deferredInstallPrompt;
+  }
+  return deferredInstallPrompt;
+}
+
 function isPortalStandalone() {
   return window.matchMedia('(display-mode: standalone)').matches
     || window.matchMedia('(display-mode: fullscreen)').matches
     || window.matchMedia('(display-mode: minimal-ui)').matches
-    || window.navigator.standalone === true;
+    || window.navigator.standalone === true
+    || window.__portalAppInstalled === true;
 }
 
 function isIosDevice() {
   return /iphone|ipad|ipod/i.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function isAndroidDevice() {
+  return /android/i.test(navigator.userAgent || '');
+}
+
+function isChromeAndroidBrowser() {
+  const ua = navigator.userAgent || '';
+  return isAndroidDevice() && /Chrome\//i.test(ua) && !/EdgA|OPR|SamsungBrowser|DuckDuckGo|Firefox/i.test(ua);
 }
 
 function hideInstallBanner(rememberChoice = false) {
@@ -192,7 +633,7 @@ function hideInstallBanner(rememberChoice = false) {
   }
 }
 
-function setPortalInstallStatus(message, tone = 'info') {
+function setPortalInstallStatus(message, tone = 'info', allowHtml = false) {
   ['portal-install-status', 'profile-install-status'].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -203,7 +644,11 @@ function setPortalInstallStatus(message, tone = 'info') {
       return;
     }
     el.hidden = false;
-    el.textContent = message;
+    if (allowHtml) {
+      el.innerHTML = message;
+    } else {
+      el.textContent = message;
+    }
     el.className = `portal-install-status ${tone === 'success' ? 'is-success' : ''}`;
   });
 }
@@ -228,15 +673,21 @@ function syncInstallUiState(installedNow = false) {
   }
 }
 
-function waitForInstallPrompt(timeoutMs = 1800) {
-  if (deferredInstallPrompt) return Promise.resolve(deferredInstallPrompt);
+function waitForInstallPrompt(timeoutMs = 4000) {
+  const existing = getCapturedInstallPrompt();
+  if (existing) return Promise.resolve(existing);
   if (isIosDevice() || isPortalStandalone()) return Promise.resolve(null);
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.ready.catch(() => {});
+  }
+
   return new Promise((resolve) => {
     let settled = false;
     const finish = (ev) => {
       if (settled) return;
       settled = true;
-      resolve(ev || null);
+      resolve(ev || getCapturedInstallPrompt() || null);
     };
     installPromptWaiters.push(finish);
     setTimeout(() => finish(null), timeoutMs);
@@ -245,10 +696,20 @@ function waitForInstallPrompt(timeoutMs = 1800) {
 
 function showManualInstallHint() {
   if (isIosDevice()) {
-    setPortalInstallStatus('On iPhone: tap Share, then "Add to Home Screen". You can sign in normally.');
+    setPortalInstallStatus('On iPhone Safari: tap the Share button, then "Add to Home Screen".');
     return;
   }
-  setPortalInstallStatus('Tap browser menu (⋮) → "Install app" or "Add to Home screen". You can sign in normally.');
+  if (isAndroidDevice() && !isChromeAndroidBrowser()) {
+    const hostPath = `${window.location.host}${window.location.pathname || '/portal'}`;
+    const chromeIntent = `intent://${hostPath}#Intent;scheme=https;package=com.android.chrome;end`;
+    setPortalInstallStatus(
+      `This browser does not allow 1-tap direct install. <a href="${chromeIntent}" style="color:#1D4ED8; font-weight:700; text-decoration:underline;">Open in Chrome to Install Directly</a> or tap menu (⋮) → "Install app".`,
+      'info',
+      true
+    );
+    return;
+  }
+  setPortalInstallStatus('Tap browser menu (⋮) → "Install app" or "Add to Home screen" (or open from your Home Screen if already installed).');
 }
 
 window.triggerPortalPwaInstall = async function () {
@@ -264,14 +725,14 @@ window.triggerPortalPwaInstall = async function () {
     [loginBtn, profileBtn].forEach((b) => {
       if (!b) return;
       b.disabled = busy;
-      b.textContent = busy ? 'Preparing App Download...' : 'Download App to Phone';
+      b.textContent = busy ? 'Installing to Phone...' : 'Download App to Phone';
     });
   };
 
-  let promptEvent = deferredInstallPrompt;
+  let promptEvent = getCapturedInstallPrompt();
   if (!promptEvent) {
     setBusy(true);
-    promptEvent = await waitForInstallPrompt(1800);
+    promptEvent = await waitForInstallPrompt(4000);
     setBusy(false);
   }
 
@@ -280,16 +741,19 @@ window.triggerPortalPwaInstall = async function () {
       await promptEvent.prompt();
       const choice = await promptEvent.userChoice;
       deferredInstallPrompt = null;
+      window.__deferredInstallPrompt = null;
       hideInstallBanner(true);
       if (choice && choice.outcome === 'accepted') {
+        window.__portalAppInstalled = true;
         syncInstallUiState(true);
-        setPortalInstallStatus('App downloaded to your phone. Continue signing in above.', 'success');
+        setPortalInstallStatus('✅ Guard App is installing directly to your phone Home Screen!', 'success');
         return;
       }
-      setPortalInstallStatus('Download cancelled. You can continue signing in above.');
+      setPortalInstallStatus('Install prompt cancelled. Tap "Download App to Phone" anytime to install.');
       return;
     } catch (e) {
       deferredInstallPrompt = null;
+      window.__deferredInstallPrompt = null;
     }
   }
 
@@ -298,23 +762,24 @@ window.triggerPortalPwaInstall = async function () {
 
 function setupInstallPrompt() {
   hideInstallBanner(false);
-  syncInstallUiState(false);
+  getCapturedInstallPrompt();
+  syncInstallUiState(window.__portalAppInstalled);
 
-  window.addEventListener('beforeinstallprompt', (event) => {
-    event.preventDefault();
+  window.__onPortalInstallPromptCaptured = (event) => {
     deferredInstallPrompt = event;
     const waiters = installPromptWaiters.splice(0, installPromptWaiters.length);
     waiters.forEach((fn) => fn(event));
-    // Quietly keep inline Download button available without popping a floating banner over login
     syncInstallUiState(false);
-  });
+  };
 
-  window.addEventListener('appinstalled', () => {
+  window.__onPortalAppInstalled = () => {
     deferredInstallPrompt = null;
+    window.__deferredInstallPrompt = null;
+    window.__portalAppInstalled = true;
     hideInstallBanner(true);
     syncInstallUiState(true);
-    setPortalInstallStatus('App downloaded to your phone. Continue signing in above.', 'success');
-  });
+    setPortalInstallStatus('✅ Guard App installed directly to your phone Home Screen!', 'success');
+  };
 
   const installButton = document.getElementById('install-app-button');
   const dismissButton = document.getElementById('dismiss-install-button');
@@ -333,8 +798,25 @@ function setupInstallPrompt() {
 // App Initialization
 document.addEventListener('DOMContentLoaded', () => {
   updateOfflineBanner();
-  window.addEventListener('online', () => updateOfflineBanner());
+  window.addEventListener('online', () => {
+    updateOfflineBanner();
+    syncOfflineClockQueue().then(() => syncOfflineLocationQueue());
+  });
   window.addEventListener('offline', () => updateOfflineBanner());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && navigator.onLine && getToken()) {
+      syncOfflineClockQueue().then(() => syncOfflineLocationQueue());
+    }
+  });
+  setInterval(() => {
+    if (navigator.onLine && getToken()) {
+      if (getOfflineClockQueue().length > 0) {
+        syncOfflineClockQueue().then(() => syncOfflineLocationQueue());
+      } else if (getOfflineLocationQueue().length > 0) {
+        syncOfflineLocationQueue();
+      }
+    }
+  }, 30000);
 
   registerPortalServiceWorker();
   setupInstallPrompt();
@@ -347,6 +829,12 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       showPortalView();
       switchPortalTab('home');
+      if (isGuardCurrentlyClockedIn()) {
+        startLocationTrackingLoop();
+      }
+      if (navigator.onLine) {
+        syncOfflineClockQueue().then(() => syncOfflineLocationQueue());
+      }
     }
   } else {
     showLoginView();
@@ -733,6 +1221,12 @@ async function loadDashboard() {
     document.getElementById('dash-emp-num').innerText = data.employee_number || '--';
     
     const shift = data.today_shift || {};
+    lastServerClockedInState = Boolean(shift.is_clocked_in);
+    if (isGuardCurrentlyClockedIn()) {
+      startLocationTrackingLoop();
+    } else {
+      stopLocationTrackingLoop();
+    }
     
     // Store shift ID for clock in
     currentShiftId = shift.shift_id || null;
@@ -848,19 +1342,47 @@ async function loadDashboard() {
 
     // Render Scheduled Off Days in Dashboard
     renderScheduledOffDays(data);
+    if (getOfflineClockQueue().length > 0) {
+      applyOfflineQueueUiState();
+    }
 
   } catch (err) {
     if (err.message === 'Unauthorized' || err.message === 'Password change required') return;
     console.error('Dashboard load error:', err);
+    dismissGuardSplash();
+    if (cachedSnap && cachedSnap.today_shift && !currentShiftId) {
+      currentShiftId = cachedSnap.today_shift.shift_id || null;
+    }
+    const handledByQueue = applyOfflineQueueUiState();
     const clockStatus = document.getElementById('dash-clock-status');
-    if (clockStatus) {
-      clockStatus.className = 'status-badge danger';
-      clockStatus.innerText = navigator.onLine ? '⚠️ Unable to load shift details' : '⚠️ Offline — Reconnect to load';
+    const clockBtn = document.getElementById('btn-clock-action');
+    if (!handledByQueue) {
+      if (clockStatus) {
+        clockStatus.className = 'status-badge danger';
+        clockStatus.innerText = navigator.onLine ? '⚠️ Unable to load shift details' : '⚠️ Offline Mode (GPS Ready)';
+      }
+      if (clockBtn) {
+        clockBtn.disabled = false;
+        const isIn = Boolean(cachedSnap && cachedSnap.today_shift && cachedSnap.today_shift.is_clocked_in);
+        if (isIn) {
+          clockBtn.className = 'btn-clock clock-out';
+          clockBtn.innerHTML = '🛑 Clock Out Now';
+          clockBtn.onclick = handleClockOut;
+        } else {
+          clockBtn.className = 'btn-clock clock-in';
+          clockBtn.innerHTML = '▶ Clock In Now';
+          clockBtn.onclick = () => handleClockIn(currentShiftId);
+        }
+      }
     }
   } finally {
     dashboardInFlight = null;
   }
   })();
+
+  if (navigator.onLine && getOfflineClockQueue().length > 0) {
+    syncOfflineClockQueue();
+  }
 
   return dashboardInFlight;
 }
@@ -868,6 +1390,9 @@ async function loadDashboard() {
 async function handleClockIn(shiftId) {
   const clockBtn = document.getElementById('btn-clock-action');
   const originalText = clockBtn ? clockBtn.innerHTML : 'Clock In';
+  const tappedAt = new Date();
+  const tappedAtIso = toKenyaISOString(tappedAt);
+  const tappedDisplay = formatKenyaTimeLabel(tappedAt);
 
   if (!navigator.geolocation) {
     alert('📍 Geolocation is not supported by your device browser.\n\nGuards without GPS-capable smartphones must be signed in by the Site Super Guard.');
@@ -876,28 +1401,55 @@ async function handleClockIn(shiftId) {
 
   if (clockBtn) {
     clockBtn.disabled = true;
-    clockBtn.innerHTML = '📡 Acquiring GPS Location...';
+    clockBtn.innerHTML = '📡 Reading GPS Satellites...';
   }
 
   const geoOptions = {
     enableHighAccuracy: true,
-    timeout: 12000,
+    timeout: 15000,
     maximumAge: 0
   };
 
   navigator.geolocation.getCurrentPosition(
     async (position) => {
-      try {
-        const lat = position.coords.latitude;
-        const lng = position.coords.longitude;
-        const accuracy = Math.round(position.coords.accuracy || 0);
+      const lat = position.coords.latitude;
+      const lng = position.coords.longitude;
+      const accuracy = Math.round(position.coords.accuracy || 0);
 
+      const queueCurrentClockIn = () => {
+        enqueueOfflineClockAction({
+          id: `clk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          action: 'clock_in',
+          shift_id: shiftId || currentShiftId || null,
+          latitude: lat,
+          longitude: lng,
+          accuracy: accuracy,
+          captured_at_iso: tappedAtIso,
+          captured_display: tappedDisplay,
+        });
+        applyOfflineQueueUiState();
+        updateOfflineBanner();
+        startLocationTrackingLoop({ captureImmediately: true });
+      };
+
+      if (!navigator.onLine) {
+        queueCurrentClockIn();
+        alert(`✅ Offline Clock-In Saved!\n\nTime: ${tappedDisplay}\nGPS captured (±${accuracy}m) at your current position.\nIt will automatically sync when your internet returns.`);
+        return;
+      }
+
+      try {
         if (clockBtn) clockBtn.innerHTML = '⏳ Verifying Site Geofence...';
 
-        let url = `/attendance/clock-in?latitude=${lat}&longitude=${lng}`;
-        if (shiftId) url += `&shift_id=${shiftId}`;
+        const params = new URLSearchParams({
+          latitude: String(lat),
+          longitude: String(lng),
+          accuracy: String(accuracy),
+          recorded_at: tappedAtIso,
+        });
+        if (shiftId) params.set('shift_id', String(shiftId));
 
-        const res = await apiFetch(url, { method: 'POST' });
+        const res = await apiFetch(`/attendance/clock-in?${params.toString()}`, { method: 'POST' });
         const data = await res.json();
 
         if (!res.ok) {
@@ -908,17 +1460,27 @@ async function handleClockIn(shiftId) {
           } else {
             alert(`❌ Clock-In Failed:\n\n${errMsg}`);
           }
+          if (clockBtn) {
+            clockBtn.disabled = false;
+            clockBtn.innerHTML = originalText;
+          }
           return;
         }
 
+        lastServerClockedInState = true;
+        startLocationTrackingLoop({ captureImmediately: true });
         alert(`✅ Clocked In Successfully!\n\nDevice GPS verified within site perimeter (Accuracy: ±${accuracy}m). Have a safe shift!`);
         loadDashboard();
       } catch (err) {
-        alert('Network or clock-in error: ' + err.message);
-      } finally {
-        if (clockBtn) {
-          clockBtn.disabled = false;
-          clockBtn.innerHTML = originalText;
+        if (err.message && (err.message.includes('Network error') || err.message.includes('Failed to fetch'))) {
+          queueCurrentClockIn();
+          alert(`✅ Offline Clock-In Saved!\n\nTime: ${tappedDisplay}\nGPS captured (±${accuracy}m) at your current position.\nIt will automatically sync when your connection returns.`);
+        } else {
+          alert('Clock-in error: ' + err.message);
+          if (clockBtn) {
+            clockBtn.disabled = false;
+            clockBtn.innerHTML = originalText;
+          }
         }
       }
     },
@@ -929,8 +1491,8 @@ async function handleClockIn(shiftId) {
       }
       let explanation = 'Could not acquire GPS position.';
       if (err.code === 1) explanation = 'GPS location permission was denied. Please allow location access in your browser settings to verify you are within 200m of the site.';
-      else if (err.code === 2) explanation = 'GPS position unavailable. Please ensure your device location/GPS is switched ON.';
-      else if (err.code === 3) explanation = 'GPS request timed out. Please try again with clear sky or Wi-Fi visibility.';
+      else if (err.code === 2) explanation = 'GPS satellite fix unavailable. Ensure device Location/GPS is ON and step outdoors if indoors.';
+      else if (err.code === 3) explanation = 'GPS satellite request timed out. Ensure device Location/GPS is switched ON and retry.';
 
       alert(`📍 GPS Verification Required:\n\n${explanation}\n\nGuards stationed at this site without a smartphone can be clocked in directly by their Site Super Guard.`);
     },
@@ -939,17 +1501,70 @@ async function handleClockIn(shiftId) {
 }
 
 async function handleClockOut() {
+  const tappedAt = new Date();
+  const tappedAtIso = toKenyaISOString(tappedAt);
+  const tappedDisplay = formatKenyaTimeLabel(tappedAt);
+
+  const readOptionalGps = () => new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: Math.round(pos.coords.accuracy || 0),
+      }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 0 }
+    );
+  });
+
+  const gps = await readOptionalGps();
+  const queueCurrentClockOut = () => {
+    enqueueOfflineClockAction({
+      id: `clk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      action: 'clock_out',
+      shift_id: currentShiftId || null,
+      latitude: gps ? gps.latitude : null,
+      longitude: gps ? gps.longitude : null,
+      accuracy: gps ? gps.accuracy : null,
+      captured_at_iso: tappedAtIso,
+      captured_display: tappedDisplay,
+    });
+    applyOfflineQueueUiState();
+    updateOfflineBanner();
+    stopLocationTrackingLoop();
+  };
+
+  if (!navigator.onLine) {
+    queueCurrentClockOut();
+    alert(`✅ Offline Clock-Out Saved!\n\nTime: ${tappedDisplay}\nIt will automatically sync once internet connection returns.`);
+    return;
+  }
+
   try {
-    const res = await apiFetch('/attendance/clock-out', { method: 'POST' });
+    const params = new URLSearchParams({ recorded_at: tappedAtIso });
+    if (gps) {
+      params.set('latitude', String(gps.latitude));
+      params.set('longitude', String(gps.longitude));
+      params.set('accuracy', String(gps.accuracy));
+    }
+    const res = await apiFetch(`/attendance/clock-out?${params.toString()}`, { method: 'POST' });
     const data = await res.json();
     if (!res.ok) {
       alert(data.detail || 'Clock-out failed');
       return;
     }
+    lastServerClockedInState = false;
+    stopLocationTrackingLoop();
     alert(`✅ Clocked out successfully! (Hours: ${data.regular_hours} hrs, OT: ${data.overtime_hours} hrs)`);
     loadDashboard();
   } catch (err) {
-    alert('Clock-out error: ' + err.message);
+    if (err.message && (err.message.includes('Network error') || err.message.includes('Failed to fetch'))) {
+      queueCurrentClockOut();
+      alert(`✅ Offline Clock-Out Saved!\n\nTime: ${tappedDisplay}\nIt will automatically sync once internet connection returns.`);
+    } else {
+      alert('Clock-out error: ' + err.message);
+    }
   }
 }
 

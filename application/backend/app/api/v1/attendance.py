@@ -1,15 +1,19 @@
+import calendar
 from datetime import datetime, date, timedelta
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session, joinedload
 
 from application.backend.app.api.deps import (
     get_db, require_admin, require_guard, get_current_user,
     require_admin_or_supervisor
 )
-from application.backend.app.core.timezone import now_eat, today_eat
+from application.backend.app.core.timezone import now_eat, today_eat, to_eat_naive
 from application.backend.app.models.attendance import Attendance
 from application.backend.app.models.guard import Guard
+from application.backend.app.models.guard_location import GuardLocationLog
+from application.backend.app.models.notification import SystemNotification
 from application.backend.app.models.shift import Shift
 from application.backend.app.models.site import Site
 from application.backend.app.models.audit import AuditLog
@@ -18,7 +22,12 @@ from application.backend.app.schemas.attendance import (
     AttendanceLogRequest, AttendanceCorrectionRequest, AttendanceResponse, AnomalyResponse
 )
 from application.backend.app.services.attendance_service import (
-    calculate_shift_hours, scan_pre_payroll_anomalies, sync_overtime_claim
+    calculate_haversine_meters,
+    calculate_shift_hours,
+    evaluate_site_geofence,
+    scan_pre_payroll_anomalies,
+    sync_overtime_claim,
+    process_expired_shifts_with_grace,
 )
 
 from application.backend.app.models.roster import RosterAssignment
@@ -56,16 +65,68 @@ def is_guard_under_supervisor(db: Session, guard_id: int, supervisor_user_id: in
 router = APIRouter(prefix="/attendance", tags=["Attendance Management"])
 
 
-def calculate_haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    import math
-    R = 6371000.0
-    p1 = math.radians(lat1)
-    p2 = math.radians(lat2)
-    dp = math.radians(lat2 - lat1)
-    dl = math.radians(lon2 - lon1)
-    a = math.sin(dp / 2.0)**2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0)**2
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-    return R * c
+def _record_gps_log(
+    db: Session,
+    guard: Guard,
+    attendance_id: Optional[int],
+    site_id: Optional[int],
+    latitude: float,
+    longitude: float,
+    accuracy: Optional[float],
+    rec_at: datetime,
+    server_now: datetime,
+    offline_queued: bool,
+    source: str,
+) -> Optional[GuardLocationLog]:
+    """Persist a GPS coordinate with Haversine 500m site geofence evaluation (idempotent per guard+timestamp)."""
+    existing = db.query(GuardLocationLog).filter(
+        GuardLocationLog.guard_id == guard.id,
+        GuardLocationLog.recorded_at == rec_at,
+    ).first()
+    if existing:
+        return None
+
+    matched_att = None
+    resolved_att_id = attendance_id
+    if not resolved_att_id:
+        matched_att = db.query(Attendance).filter(
+            Attendance.guard_id == guard.id,
+            Attendance.shift_date == rec_at.date(),
+            Attendance.actual_clock_in.isnot(None),
+        ).order_by(Attendance.id.desc()).first()
+        if not matched_att:
+            matched_att = db.query(Attendance).filter(
+                Attendance.guard_id == guard.id,
+                Attendance.actual_clock_in.isnot(None),
+                Attendance.actual_clock_out.is_(None),
+            ).order_by(Attendance.id.desc()).first()
+        if matched_att:
+            resolved_att_id = matched_att.id
+    else:
+        matched_att = db.query(Attendance).filter(Attendance.id == resolved_att_id).first()
+
+    resolved_site_id = site_id or (matched_att.site_id if matched_att else None) or guard.primary_site_id
+    site_obj = db.query(Site).filter(Site.id == resolved_site_id).first() if resolved_site_id else None
+    dist_m, geo_status = evaluate_site_geofence(latitude, longitude, site_obj)
+    audit_status = "PENDING_REVIEW" if geo_status == "OUT_OF_SITE" else "AUTO_OK"
+
+    log_entry = GuardLocationLog(
+        guard_id=guard.id,
+        attendance_id=resolved_att_id,
+        site_id=resolved_site_id,
+        latitude=latitude,
+        longitude=longitude,
+        accuracy=accuracy,
+        distance_meters=dist_m,
+        geofence_status=geo_status,
+        audit_status=audit_status,
+        recorded_at=rec_at,
+        synced_at=server_now,
+        offline_queued=bool(offline_queued),
+        source=(source or "AUTO_2MIN")[:32],
+    )
+    db.add(log_entry)
+    return log_entry
 
 
 def auto_close_past_unclosed_shifts(db: Session, guard_id: int, current_date: date):
@@ -94,8 +155,55 @@ def auto_close_past_unclosed_shifts(db: Session, guard_id: int, current_date: da
         prev_note = past_att.notes or ""
         past_att.notes = f"{prev_note} | Auto-closed: previous unclosed shift upon next shift clock-in".strip(" |")
 
+        existing_notif = db.query(SystemNotification).filter(
+            SystemNotification.attendance_id == past_att.id,
+            SystemNotification.notification_type == "AUTO_CLOCK_OUT",
+        ).first()
+        if not existing_notif:
+            g_obj = db.query(Guard).filter(Guard.id == past_att.guard_id).first()
+            site_obj = db.query(Site).filter(Site.id == past_att.site_id).first() if past_att.site_id else None
+            sup_id = (g_obj.supervisor_id if g_obj and g_obj.supervisor_id else (site_obj.supervisor_id if site_obj else None))
+            db.add(SystemNotification(
+                notification_type="AUTO_CLOCK_OUT",
+                title=f"Missed Clock-Out: {g_obj.full_name if g_obj else f'Guard #{past_att.guard_id}'}",
+                message=(
+                    f"{g_obj.full_name if g_obj else f'Guard #{past_att.guard_id}'} did not clock out for shift "
+                    f"on {past_att.shift_date} and was automatically closed upon next clock-in."
+                ),
+                guard_id=past_att.guard_id,
+                attendance_id=past_att.id,
+                site_id=past_att.site_id,
+                supervisor_id=sup_id,
+                target_roles="ADMIN,HR,SUPERVISOR",
+                created_at=now_eat(),
+            ))
+
     if past_unclosed:
         db.commit()
+
+
+def _resolve_event_timestamp(recorded_at: Optional[datetime], label: str = "clock-in") -> tuple[datetime, date, bool]:
+    """
+    Resolve authoritative Kenya EAT timestamp for clock-in/out.
+    When an offline device queued a punch with its satellite GPS fix, accept its captured
+    recorded_at timestamp (normalized to EAT) within a reasonable drift window.
+    """
+    server_now = now_eat()
+    if recorded_at is None:
+        return server_now, server_now.date(), False
+
+    event_now = to_eat_naive(recorded_at)
+    if event_now > server_now + timedelta(minutes=10):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {label} time: device clock is ahead of server time."
+        )
+    if event_now < server_now - timedelta(days=7):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Offline {label} record is older than 7 days and must be logged by a supervisor."
+        )
+    return event_now, event_now.date(), True
 
 
 @router.post("/clock-in", response_model=AttendanceResponse)
@@ -103,21 +211,26 @@ def clock_in(
     shift_id: Optional[int] = Query(None),
     latitude: Optional[float] = Query(None),
     longitude: Optional[float] = Query(None),
+    accuracy: Optional[float] = Query(None),
+    recorded_at: Optional[datetime] = Query(None),
+    offline_queued: bool = Query(False),
     db: Session = Depends(get_db),
     guard_user: User = Depends(require_guard)
 ):
-    """Guard Mobile Clock-In Endpoint matching Screen 19."""
+    """Guard Mobile Clock-In Endpoint matching Screen 19 (supports offline-captured GPS & timestamp sync)."""
     guard = db.query(Guard).filter(Guard.id == guard_user.guard_id).first()
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard profile not found")
 
-    today = today_eat()
-    now = now_eat()
+    now, today, was_timestamp_supplied = _resolve_event_timestamp(recorded_at, "clock-in")
+    is_offline_sync = offline_queued or was_timestamp_supplied
 
     check_period_not_locked(db, today)
 
-    # 1. Automatically close any stale unclosed shifts from previous days
+    # 1. Close prior-date forgotten shifts first, then check current-day 10m grace period expiration
     auto_close_past_unclosed_shifts(db, guard.id, today)
+    if not is_offline_sync:
+        process_expired_shifts_with_grace(db, grace_minutes=10, guard_id=guard.id)
 
     # 2. Check if guard already has an active clock-in for TODAY
     today_active = db.query(Attendance).filter(
@@ -127,6 +240,9 @@ def clock_in(
         Attendance.actual_clock_out.is_(None)
     ).first()
     if today_active:
+        # Idempotent retry safety for queued offline syncs matching the same punch time
+        if is_offline_sync and today_active.actual_clock_in and abs((today_active.actual_clock_in - now).total_seconds()) < 120:
+            return today_active
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Guard is already clocked in for today's shift (Clocked in at {today_active.actual_clock_in.strftime('%H:%M')}). Please clock out first before starting a new shift."
@@ -172,7 +288,7 @@ def clock_in(
 
     notes_val = "Roster-driven clock in" if is_rostered else "Unrostered clock in"
 
-    # 200m Geofence verification within site perimeter
+    # 200m Geofence verification against captured tap-time satellite GPS coordinates
     target_site = db.query(Site).filter(Site.id == resolved_site_id).first() if resolved_site_id else None
     if target_site and target_site.latitude is not None and target_site.longitude is not None:
         radius = float(target_site.geofence_radius) if target_site.geofence_radius else 200.0
@@ -183,7 +299,11 @@ def clock_in(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Clock-in rejected: You are {int(dist)} metres away from '{target_site.site_name}'. You must be within {int(radius)} metres radius to sign in."
                 )
-            notes_val += f" | GPS verified: {int(dist)}m from site perimeter"
+            acc_str = f" (±{int(round(accuracy))}m)" if accuracy is not None else ""
+            notes_val += f" | GPS verified: {int(dist)}m from site perimeter{acc_str}"
+
+    if offline_queued:
+        notes_val += f" | Queued offline at {now.strftime('%H:%M')} EAT, synced at {now_eat().strftime('%H:%M')} EAT"
 
     if not existing:
         existing = Attendance(
@@ -208,17 +328,28 @@ def clock_in(
 
     db.commit()
     db.refresh(existing)
+    if latitude is not None and longitude is not None:
+        if _record_gps_log(
+            db, guard, existing.id, existing.site_id,
+            latitude, longitude, accuracy, now, now_eat(),
+            bool(offline_queued or was_timestamp_supplied), "CLOCK_IN",
+        ):
+            db.commit()
     return existing
 
 
 @router.post("/clock-out", response_model=AttendanceResponse)
 def clock_out(
+    latitude: Optional[float] = Query(None),
+    longitude: Optional[float] = Query(None),
+    accuracy: Optional[float] = Query(None),
+    recorded_at: Optional[datetime] = Query(None),
+    offline_queued: bool = Query(False),
     db: Session = Depends(get_db),
     guard_user: User = Depends(require_guard)
 ):
-    """Guard Mobile Clock-Out Endpoint matching Screen 19."""
-    today = today_eat()
-    now = now_eat()
+    """Guard Mobile Clock-Out Endpoint matching Screen 19 (supports offline-captured timestamp sync)."""
+    now, today, _ = _resolve_event_timestamp(recorded_at, "clock-out")
 
     check_period_not_locked(db, today)
 
@@ -234,8 +365,13 @@ def clock_out(
             Attendance.shift_date == today
         ).first()
         if today_att and today_att.actual_clock_out:
+            if offline_queued and abs((today_att.actual_clock_out - now).total_seconds()) < 120:
+                return today_att
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Already clocked out for today")
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No active clock-in record found for today")
+
+    if now < att.actual_clock_in:
+        now = att.actual_clock_in
 
     att.actual_clock_out = now
 
@@ -248,11 +384,21 @@ def clock_out(
     reg_hrs, ot_hrs = calculate_shift_hours(att.actual_clock_in, att.actual_clock_out, shift_duration)
     att.regular_hours = reg_hrs
     att.overtime_hours = ot_hrs
+    if offline_queued:
+        att.notes = f"{att.notes or ''} | Clock-out queued offline at {now.strftime('%H:%M')} EAT, synced at {now_eat().strftime('%H:%M')} EAT".strip(" |")
     
     sync_overtime_claim(db, att)
 
     db.commit()
     db.refresh(att)
+    if latitude is not None and longitude is not None:
+        guard_obj = db.query(Guard).filter(Guard.id == att.guard_id).first()
+        if guard_obj and _record_gps_log(
+            db, guard_obj, att.id, att.site_id,
+            latitude, longitude, accuracy, now, now_eat(),
+            bool(offline_queued), "CLOCK_OUT",
+        ):
+            db.commit()
     return att
 
 
@@ -368,6 +514,601 @@ def get_attendance_anomalies(
     return anomalies
 
 
+class SystemNotificationResponse(BaseModel):
+    id: int
+    notification_type: str
+    title: str
+    message: str
+    guard_id: Optional[int] = None
+    attendance_id: Optional[int] = None
+    site_id: Optional[int] = None
+    supervisor_id: Optional[int] = None
+    target_roles: str
+    is_read: bool
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class LocationPingItem(BaseModel):
+    latitude: float
+    longitude: float
+    accuracy: Optional[float] = None
+    recorded_at: Optional[datetime] = None
+    offline_queued: bool = False
+    attendance_id: Optional[int] = None
+    source: str = "AUTO_2MIN"
+
+
+class LocationPingRequest(BaseModel):
+    pings: Optional[List[LocationPingItem]] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy: Optional[float] = None
+    recorded_at: Optional[datetime] = None
+    offline_queued: bool = False
+    attendance_id: Optional[int] = None
+    source: str = "AUTO_2MIN"
+
+
+class GuardLocationLogResponse(BaseModel):
+    id: int
+    guard_id: int
+    guard_name: Optional[str] = None
+    employee_number: Optional[str] = None
+    site_id: Optional[int] = None
+    site_name: Optional[str] = None
+    attendance_id: Optional[int] = None
+    latitude: float
+    longitude: float
+    accuracy: Optional[float] = None
+    distance_meters: Optional[float] = None
+    geofence_status: str = "WITHIN_SITE"
+    audit_status: str = "AUTO_OK"
+    audit_notes: Optional[str] = None
+    recorded_at: datetime
+    synced_at: datetime
+    offline_queued: bool
+    source: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class GeofenceAuditEntryResponse(BaseModel):
+    alert_id: str
+    representative_log_id: int
+    guard_id: int
+    guard_name: str
+    employee_number: Optional[str] = None
+    site_id: Optional[int] = None
+    site_name: str
+    site_latitude: Optional[float] = None
+    site_longitude: Optional[float] = None
+    attendance_id: Optional[int] = None
+    shift_date: str
+    shift_time: str
+    geofence_status: str  # OUT_OF_SITE | WITHIN_SITE | NO_SITE_COORDS
+    max_distance_meters: Optional[float] = None
+    latest_distance_meters: Optional[float] = None
+    out_of_site_pings: int
+    out_of_site_duration_minutes: int
+    total_pings: int
+    offline_queued_pings: int
+    audit_status: str  # PENDING_REVIEW | APPROVED | FLAGGED | AUTO_OK
+    audit_notes: Optional[str] = None
+    logs: List[GuardLocationLogResponse] = []
+
+
+class GeofenceAuditDecisionRequest(BaseModel):
+    guard_id: int
+    shift_date: date
+    attendance_id: Optional[int] = None
+    decision: str  # APPROVED | FLAGGED
+    notes: Optional[str] = None
+
+
+def _get_supervisor_guard_ids(db: Session, supervisor_user_id: int) -> List[int]:
+    sup_site_ids = [s[0] for s in db.query(Site.id).filter(Site.supervisor_id == supervisor_user_id).all()]
+    if sup_site_ids:
+        return [g[0] for g in db.query(Guard.id).filter(
+            (Guard.supervisor_id == supervisor_user_id) | (Guard.primary_site_id.in_(sup_site_ids))
+        ).all()]
+    return [g[0] for g in db.query(Guard.id).filter(Guard.supervisor_id == supervisor_user_id).all()]
+
+
+@router.get("/notifications", response_model=List[SystemNotificationResponse])
+def list_attendance_notifications(
+    unread_only: bool = Query(False),
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor)
+):
+    """
+    Evaluate any shifts past their 10-minute grace period and return operational notifications
+    scoped to Admin, HR, or the responsible Supervisor.
+    """
+    process_expired_shifts_with_grace(db, grace_minutes=10)
+
+    query = db.query(SystemNotification)
+    if unread_only:
+        query = query.filter(SystemNotification.is_read.is_(False))
+
+    role_upper = (current_user.role or "").upper()
+    if role_upper == UserRole.SUPERVISOR.value:
+        assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if assigned_gids:
+            query = query.filter(
+                (SystemNotification.supervisor_id == current_user.id) |
+                (SystemNotification.guard_id.in_(assigned_gids))
+            )
+        else:
+            query = query.filter(SystemNotification.supervisor_id == current_user.id)
+
+    return query.order_by(SystemNotification.created_at.desc(), SystemNotification.id.desc()).limit(limit).all()
+
+
+@router.post("/notifications/read-all")
+def mark_all_attendance_notifications_read(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor)
+):
+    """Mark visible notifications as read for Admin, HR, or Supervisor."""
+    query = db.query(SystemNotification).filter(SystemNotification.is_read.is_(False))
+    role_upper = (current_user.role or "").upper()
+    if role_upper == UserRole.SUPERVISOR.value:
+        assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if assigned_gids:
+            query = query.filter(
+                (SystemNotification.supervisor_id == current_user.id) |
+                (SystemNotification.guard_id.in_(assigned_gids))
+            )
+        else:
+            query = query.filter(SystemNotification.supervisor_id == current_user.id)
+
+    now = now_eat()
+    updated = 0
+    for notif in query.all():
+        notif.is_read = True
+        notif.read_by_user_id = current_user.id
+        notif.read_at = now
+        updated += 1
+    if updated:
+        db.commit()
+    return {"marked_read": updated}
+
+
+@router.post("/notifications/{notification_id}/read")
+def mark_attendance_notification_read(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor)
+):
+    """Mark a specific notification as read."""
+    notif = db.query(SystemNotification).filter(SystemNotification.id == notification_id).first()
+    if not notif:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    notif.is_read = True
+    notif.read_by_user_id = current_user.id
+    notif.read_at = now_eat()
+    db.commit()
+    return {"id": notif.id, "is_read": True}
+
+
+@router.post("/location-ping")
+def record_guard_location_pings(
+    payload: LocationPingRequest,
+    db: Session = Depends(get_db),
+    guard_user: User = Depends(require_guard)
+):
+    """
+    Record periodic (2-minute) guard GPS location pings — supports single online pings
+    and chronological batch uploads queued while the guard's phone was offline.
+    """
+    guard = db.query(Guard).filter(Guard.id == guard_user.guard_id).first()
+    if not guard:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard profile not found")
+
+    items: List[LocationPingItem] = []
+    if payload.pings:
+        items = payload.pings
+    elif payload.latitude is not None and payload.longitude is not None:
+        items = [LocationPingItem(
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            accuracy=payload.accuracy,
+            recorded_at=payload.recorded_at,
+            offline_queued=payload.offline_queued,
+            attendance_id=payload.attendance_id,
+            source=payload.source,
+        )]
+    else:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No GPS coordinates supplied.")
+
+    server_now = now_eat()
+    saved_count = 0
+    skipped_count = 0
+    out_of_site_count = 0
+    max_distance_meters: Optional[float] = None
+    latest_ts: Optional[datetime] = None
+
+    for item in items:
+        if not (-90.0 <= item.latitude <= 90.0) or not (-180.0 <= item.longitude <= 180.0):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GPS coordinates.")
+
+        rec_at = to_eat_naive(item.recorded_at) if item.recorded_at else server_now
+        if rec_at > server_now + timedelta(minutes=10):
+            rec_at = server_now
+
+        log_entry = _record_gps_log(
+            db=db,
+            guard=guard,
+            attendance_id=item.attendance_id,
+            site_id=None,
+            latitude=item.latitude,
+            longitude=item.longitude,
+            accuracy=item.accuracy,
+            rec_at=rec_at,
+            server_now=server_now,
+            offline_queued=bool(item.offline_queued),
+            source=(item.source or "AUTO_2MIN"),
+        )
+        if not log_entry:
+            skipped_count += 1
+            continue
+
+        saved_count += 1
+        if log_entry.geofence_status == "OUT_OF_SITE":
+            out_of_site_count += 1
+        if log_entry.distance_meters is not None:
+            max_distance_meters = (
+                log_entry.distance_meters
+                if max_distance_meters is None
+                else max(max_distance_meters, log_entry.distance_meters)
+            )
+        if latest_ts is None or rec_at > latest_ts:
+            latest_ts = rec_at
+
+    if saved_count:
+        db.commit()
+
+    return {
+        "saved": saved_count,
+        "duplicates_skipped": skipped_count,
+        "out_of_site_count": out_of_site_count,
+        "max_distance_meters": max_distance_meters,
+        "latest_recorded_at": latest_ts.isoformat() if latest_ts else None,
+    }
+
+
+def _to_location_log_response(l: GuardLocationLog) -> GuardLocationLogResponse:
+    return GuardLocationLogResponse(
+        id=l.id,
+        guard_id=l.guard_id,
+        guard_name=l.guard.full_name if l.guard else None,
+        employee_number=l.guard.employee_number if l.guard else None,
+        site_id=l.site_id,
+        site_name=l.site.site_name if l.site else None,
+        attendance_id=l.attendance_id,
+        latitude=l.latitude,
+        longitude=l.longitude,
+        accuracy=l.accuracy,
+        distance_meters=l.distance_meters,
+        geofence_status=l.geofence_status or "WITHIN_SITE",
+        audit_status=l.audit_status or "AUTO_OK",
+        audit_notes=l.audit_notes,
+        recorded_at=l.recorded_at,
+        synced_at=l.synced_at,
+        offline_queued=l.offline_queued,
+        source=l.source,
+    )
+
+
+def _apply_location_filters(
+    query,
+    guard_id: Optional[int] = None,
+    site_id: Optional[int] = None,
+    shift_date: Optional[date] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+    search: Optional[str] = None,
+):
+    """Apply consistent guard, site, search, and calendar date/month filters for historical retrieval."""
+    if guard_id:
+        query = query.filter(GuardLocationLog.guard_id == guard_id)
+    if site_id:
+        query = query.filter(GuardLocationLog.site_id == site_id)
+
+    if year and month and 1 <= month <= 12:
+        _, last_day = calendar.monthrange(year, month)
+        m_start = date(year, month, 1)
+        m_end = date(year, month, last_day)
+        start_date = max(start_date, m_start) if start_date else m_start
+        end_date = min(end_date, m_end) if end_date else m_end
+    elif year and not month:
+        y_start = date(year, 1, 1)
+        y_end = date(year, 12, 31)
+        start_date = max(start_date, y_start) if start_date else y_start
+        end_date = min(end_date, y_end) if end_date else y_end
+
+    if shift_date:
+        day_start = datetime.combine(shift_date, datetime.min.time())
+        day_end = day_start + timedelta(days=1)
+        query = query.filter(
+            GuardLocationLog.recorded_at >= day_start,
+            GuardLocationLog.recorded_at < day_end,
+        )
+    else:
+        if start_date:
+            query = query.filter(GuardLocationLog.recorded_at >= datetime.combine(start_date, datetime.min.time()))
+        if end_date:
+            query = query.filter(GuardLocationLog.recorded_at < datetime.combine(end_date + timedelta(days=1), datetime.min.time()))
+
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        query = query.join(GuardLocationLog.guard).outerjoin(GuardLocationLog.site).filter(
+            (Guard.full_name.ilike(term)) |
+            (Guard.employee_number.ilike(term)) |
+            (Site.site_name.ilike(term))
+        )
+    return query
+
+
+@router.get("/location-logs", response_model=List[GuardLocationLogResponse])
+def list_guard_location_logs(
+    guard_id: Optional[int] = Query(None),
+    attendance_id: Optional[int] = Query(None),
+    site_id: Optional[int] = Query(None),
+    shift_date: Optional[date] = Query(None),
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor)
+):
+    """List recorded GPS tracking pings for Admin, HR, or Supervisor across any historical month or date."""
+    query = db.query(GuardLocationLog).options(
+        joinedload(GuardLocationLog.guard),
+        joinedload(GuardLocationLog.site),
+    )
+    role_upper = (current_user.role or "").upper()
+    if role_upper == UserRole.SUPERVISOR.value:
+        assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if not assigned_gids:
+            return []
+        query = query.filter(GuardLocationLog.guard_id.in_(assigned_gids))
+
+    if attendance_id:
+        query = query.filter(GuardLocationLog.attendance_id == attendance_id)
+    query = _apply_location_filters(
+        query,
+        guard_id=guard_id,
+        site_id=site_id,
+        shift_date=shift_date,
+        start_date=start_date,
+        end_date=end_date,
+        year=year,
+        month=month,
+        search=search,
+    )
+
+    logs = query.order_by(GuardLocationLog.recorded_at.desc(), GuardLocationLog.id.desc()).limit(limit).all()
+    return [_to_location_log_response(l) for l in logs]
+
+
+@router.get("/geofence-audit", response_model=List[GeofenceAuditEntryResponse])
+def get_geofence_audit_queue(
+    guard_id: Optional[int] = Query(None),
+    shift_date: Optional[date] = Query(None),
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    site_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None),  # ALL, OUT_OF_SITE, WITHIN_SITE
+    limit: int = Query(200, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor)
+):
+    """
+    Shift Location & Geofence Audit queue evaluating 2-minute GPS pings against
+    assigned site coordinates using the 500m Haversine perimeter rule for any historical month or date.
+    """
+    query = db.query(GuardLocationLog).options(
+        joinedload(GuardLocationLog.guard).joinedload(Guard.site),
+        joinedload(GuardLocationLog.site),
+        joinedload(GuardLocationLog.attendance),
+    )
+    role_upper = (current_user.role or "").upper()
+    if role_upper == UserRole.SUPERVISOR.value:
+        assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if not assigned_gids:
+            return []
+        query = query.filter(GuardLocationLog.guard_id.in_(assigned_gids))
+
+    query = _apply_location_filters(
+        query,
+        guard_id=guard_id,
+        site_id=site_id,
+        shift_date=shift_date,
+        start_date=start_date,
+        end_date=end_date,
+        year=year,
+        month=month,
+        search=search,
+    )
+
+    # Fetch newest matching pings first (higher ceiling when filtered by month/date) so recent or queried history is never truncated
+    fetch_cap = 10000 if (shift_date or start_date or end_date or (year and month)) else 3000
+    raw_logs_desc = query.order_by(GuardLocationLog.recorded_at.desc(), GuardLocationLog.id.desc()).limit(fetch_cap).all()
+    raw_logs = list(reversed(raw_logs_desc))
+    grouped: Dict[tuple, List[GuardLocationLog]] = {}
+    for entry in raw_logs:
+        sdate = entry.attendance.shift_date if entry.attendance else entry.recorded_at.date()
+        key = (entry.guard_id, sdate, entry.attendance_id)
+        grouped.setdefault(key, []).append(entry)
+
+    results: List[GeofenceAuditEntryResponse] = []
+    for (gid, sdate, att_id), bucket in grouped.items():
+        first_log = bucket[0]
+        last_log = bucket[-1]
+        guard = first_log.guard
+        att = first_log.attendance
+        site = first_log.site or (guard.site if guard else None)
+
+        # Evaluate fallback Haversine distance cleanly if historical row had no precomputed distance
+        dists: List[float] = []
+        out_pings: List[GuardLocationLog] = []
+        for p in bucket:
+            if p.distance_meters is None and site and site.latitude is not None and site.longitude is not None:
+                d_val, g_stat = evaluate_site_geofence(p.latitude, p.longitude, site)
+                p.distance_meters = d_val
+                p.geofence_status = g_stat
+            if p.distance_meters is not None:
+                dists.append(float(p.distance_meters))
+            if p.geofence_status == "OUT_OF_SITE":
+                out_pings.append(p)
+
+        max_dist = round(max(dists), 1) if dists else None
+        latest_dist = round(float(last_log.distance_meters), 1) if last_log.distance_meters is not None else max_dist
+
+        out_count = len(out_pings)
+        out_mins = out_count * 2
+        if out_count > 0:
+            geo_status = "OUT_OF_SITE"
+        elif dists:
+            geo_status = "WITHIN_SITE"
+        else:
+            geo_status = last_log.geofence_status or ("NO_SITE_COORDS" if (not site or site.latitude is None) else "WITHIN_SITE")
+
+        statuses = {p.audit_status for p in bucket if p.audit_status}
+        if "FLAGGED" in statuses:
+            audit_status = "FLAGGED"
+        elif out_count > 0 and "PENDING_REVIEW" in statuses:
+            audit_status = "PENDING_REVIEW"
+        elif "APPROVED" in statuses:
+            audit_status = "APPROVED"
+        elif out_count > 0:
+            audit_status = "PENDING_REVIEW"
+        else:
+            audit_status = "AUTO_OK"
+
+        notes_vals = [p.audit_notes for p in bucket if p.audit_notes]
+        rep_id = out_pings[-1].id if out_pings else last_log.id
+        prefix = "GEO" if out_count > 0 else "LOC"
+
+        if att and att.actual_clock_in:
+            in_lbl = att.actual_clock_in.strftime("%H:%M")
+            out_lbl = att.actual_clock_out.strftime("%H:%M") if att.actual_clock_out else "Active"
+            shift_time = f"{in_lbl} - {out_lbl} EAT"
+        else:
+            t1 = first_log.recorded_at.strftime("%H:%M")
+            t2 = last_log.recorded_at.strftime("%H:%M")
+            shift_time = f"{t1} - {t2} EAT" if t1 != t2 else f"{t1} EAT"
+
+        if status_filter:
+            sf = status_filter.strip().upper()
+            if sf == "OUT_OF_SITE" and geo_status != "OUT_OF_SITE":
+                continue
+            if sf == "WITHIN_SITE" and geo_status != "WITHIN_SITE":
+                continue
+
+        results.append(GeofenceAuditEntryResponse(
+            alert_id=f"{prefix}-{rep_id}",
+            representative_log_id=rep_id,
+            guard_id=gid,
+            guard_name=f"{guard.full_name} ({guard.employee_number})" if guard else f"Guard #{gid}",
+            employee_number=guard.employee_number if guard else None,
+            site_id=site.id if site else None,
+            site_name=site.site_name if site else "Assigned Site",
+            site_latitude=site.latitude if site else None,
+            site_longitude=site.longitude if site else None,
+            attendance_id=att_id,
+            shift_date=sdate.strftime("%Y-%m-%d"),
+            shift_time=shift_time,
+            geofence_status=geo_status,
+            max_distance_meters=max_dist,
+            latest_distance_meters=latest_dist,
+            out_of_site_pings=out_count,
+            out_of_site_duration_minutes=out_mins,
+            total_pings=len(bucket),
+            offline_queued_pings=sum(1 for p in bucket if p.offline_queued),
+            audit_status=audit_status,
+            audit_notes=notes_vals[-1] if notes_vals else None,
+            logs=[_to_location_log_response(p) for p in bucket],
+        ))
+
+    # Prioritize OUT_OF_SITE / PENDING_REVIEW entries first, then newest shift_date
+    results.sort(
+        key=lambda r: (
+            1 if r.geofence_status == "OUT_OF_SITE" else 0,
+            1 if r.audit_status in ("PENDING_REVIEW", "FLAGGED") else 0,
+            r.shift_date,
+            r.representative_log_id,
+        ),
+        reverse=True,
+    )
+    return results[:limit]
+
+
+@router.post("/geofence-audit/decision")
+def decide_geofence_audit(
+    payload: GeofenceAuditDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor)
+):
+    """Approve/Acknowledge or Flag a guard's shift location logs during geofence auditing."""
+    decision = (payload.decision or "").strip().upper()
+    if decision not in ("APPROVED", "FLAGGED"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Decision must be APPROVED or FLAGGED.")
+
+    role_upper = (current_user.role or "").upper()
+    if role_upper == UserRole.SUPERVISOR.value:
+        if not is_guard_under_supervisor(db, payload.guard_id, current_user.id):
+            raise HTTPException(status_code=403, detail="Not authorized to audit this guard.")
+
+    day_start = datetime.combine(payload.shift_date, datetime.min.time())
+    day_end = day_start + timedelta(days=1)
+
+    query = db.query(GuardLocationLog).filter(GuardLocationLog.guard_id == payload.guard_id)
+    if payload.attendance_id:
+        query = query.filter(GuardLocationLog.attendance_id == payload.attendance_id)
+    else:
+        query = query.filter(
+            GuardLocationLog.recorded_at >= day_start,
+            GuardLocationLog.recorded_at < day_end,
+        )
+
+    rows = query.all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="No location tracking records found for this shift.")
+
+    now = now_eat()
+    for row in rows:
+        row.audit_status = decision
+        if payload.notes:
+            row.audit_notes = payload.notes[:500]
+        row.reviewed_by_user_id = current_user.id
+        row.reviewed_at = now
+
+    db.add(AuditLog(
+        user_id=current_user.id,
+        user_name=current_user.email,
+        role=current_user.role,
+        action=f"GEOFENCE_AUDIT_{decision}",
+        target_entity="GuardLocationLog",
+        target_id=f"guard:{payload.guard_id}:{payload.shift_date}",
+        reason=f"Geofence location audit set to {decision} for Guard #{payload.guard_id} on {payload.shift_date}: {payload.notes or ''}".strip(),
+    ))
+    db.commit()
+    return {"updated_pings": len(rows), "audit_status": decision}
+
+
 @router.put("/{attendance_id}/correct", response_model=AttendanceResponse)
 def correct_attendance_record(
     attendance_id: int,
@@ -450,6 +1191,7 @@ def list_attendance_records(
     current_user: User = Depends(get_current_user)
 ):
     """Fetch attendance records matching Screen 9 with site and shift type filtering."""
+    process_expired_shifts_with_grace(db, grace_minutes=10)
     query = db.query(Attendance).options(
         joinedload(Attendance.guard),
         joinedload(Attendance.site),

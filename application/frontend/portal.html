@@ -20,11 +20,34 @@
 
   <title>CorpSec Guard Mobile Portal</title>
 
-  <link rel="icon" type="image/png" href="/static/images/guard_pwa_192.png?v=20261128_v6">
+  <link rel="icon" type="image/png" href="/static/images/guard_pwa_192.png?v=20261129_v4">
 
-  <link rel="apple-touch-icon" href="/static/images/guard_apple_touch_icon.png?v=20261128_v6">
+  <link rel="apple-touch-icon" href="/static/images/guard_apple_touch_icon.png?v=20261129_v4">
 
   <link rel="manifest" href="/portal-manifest.json">
+
+  <script>
+    // Capture beforeinstallprompt and register Guard SW as early as possible so direct phone install works immediately
+    window.__deferredInstallPrompt = null;
+    window.__portalAppInstalled = false;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window.__deferredInstallPrompt = e;
+      if (typeof window.__onPortalInstallPromptCaptured === 'function') {
+        window.__onPortalInstallPromptCaptured(e);
+      }
+    });
+    window.addEventListener('appinstalled', function () {
+      window.__deferredInstallPrompt = null;
+      window.__portalAppInstalled = true;
+      if (typeof window.__onPortalAppInstalled === 'function') {
+        window.__onPortalAppInstalled();
+      }
+    });
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/guard-sw.js', { scope: '/portal', updateViaCache: 'none' }).catch(function () {});
+    }
+  </script>
 
   <style>
     /* Critical inline splash styles — paints black aperture logo at FCP before external CSS/JS */
@@ -73,7 +96,7 @@
     } catch (e) {}
   </script>
 
-  <link rel="stylesheet" href="/static/css/portal.css?v=20261128_v6">
+  <link rel="stylesheet" href="/static/css/portal.css?v=20261129_v1">
 
 </head>
 
@@ -153,7 +176,7 @@
       </form>
 
       <div class="login-helper-links">
-        <div>Management staff? <a href="/">Management Sign In</a></div>
+        <div>Management staff? <a href="/admin">Administration Sign In</a></div>
         <div style="font-size:12px; color:#64748B;">Forgot password? Contact HR or System Admin for assistance.</div>
       </div>
 
@@ -320,6 +343,9 @@
             ⏳ Loading clock status...
           </button>
         </div>
+
+        <!-- Offline GPS Queue & Sync Banner -->
+        <div id="dash-offline-sync-banner" style="display:none; margin-top:12px; padding:10px 14px; border-radius:10px; font-size:12px; font-weight:600; line-height:1.45; border:1px solid #FDE68A; background:#FFFBEB; color:#92400E;"></div>
 
         <!-- 200m Geofence Perimeter Verification Notice -->
         <div id="site-geofence-banner" style="margin-top:14px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:10px 14px; display:flex; align-items:flex-start; gap:10px;">
@@ -888,7 +914,7 @@
 
 
 
-  <script src="/static/js/portal.js?v=20261128_v6" defer></script>
+  <script src="/static/js/portal.js?v=20261129_v4" defer></script>
 
 </body>
 

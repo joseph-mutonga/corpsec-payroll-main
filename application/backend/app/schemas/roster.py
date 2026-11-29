@@ -61,6 +61,9 @@ class RosterGridCell(BaseModel):
     is_override: bool = False
     is_off: bool = True
     is_leave: bool = False
+    is_present: bool = False
+    is_absent: bool = False
+    attendance_status: Optional[str] = None  # PRESENT, ABSENT, OFF, LEAVE, SCHEDULED
     duration_hours: Optional[float] = None
 
 

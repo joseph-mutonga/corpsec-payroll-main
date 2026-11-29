@@ -27,3 +27,10 @@ def now_eat() -> datetime:
 def today_eat() -> date:
     """Return today's Kenya calendar date (Africa/Nairobi, UTC+3)."""
     return now_eat().date()
+
+
+def to_eat_naive(dt: datetime) -> datetime:
+    """Normalize an aware or naive datetime to naive Kenya local wall-clock time (EAT, UTC+3)."""
+    if dt.tzinfo is not None:
+        return dt.astimezone(EAT_TZ).replace(tzinfo=None)
+    return dt

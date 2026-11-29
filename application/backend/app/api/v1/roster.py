@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr
+from application.backend.app.core.timezone import today_eat
 from application.backend.app.models.roster import RosterPattern, RosterAssignment
 from application.backend.app.models.user import User
 from application.backend.app.models.audit import AuditLog
@@ -27,7 +28,7 @@ def get_roster_grid_matrix(
     admin: User = Depends(require_admin_or_hr)
 ):
     """Retrieve monthly shift roster grid matrix for Admin UI."""
-    today = date.today()
+    today = today_eat()
     target_year = year or today.year
     target_month = month or today.month
 

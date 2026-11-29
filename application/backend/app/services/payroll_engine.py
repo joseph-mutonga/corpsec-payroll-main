@@ -253,6 +253,13 @@ def calculate_paye(
     return details["net_paye"]
 
 
+def calculate_prorata_daily_pay(daily_rate: float, hours_worked: float, standard_hours: float = 12.0) -> float:
+    """Calculate pro-rata pay for a shift based on a 12-hour standard workday."""
+    if daily_rate <= 0 or hours_worked <= 0 or standard_hours <= 0:
+        return 0.0
+    return round(float(daily_rate) * (float(hours_worked) / float(standard_hours)), 2)
+
+
 def calculate_guard_payroll(
     daily_rate: float = 1200.0,
     regular_hours: float = 0.0,
@@ -274,7 +281,8 @@ def calculate_guard_payroll(
     housing_levy_rate: float = 0.015,
     personal_relief: float = 2400.0,
     db: Optional[Session] = None,
-    target_date: Optional[datetime.date] = None
+    target_date: Optional[datetime.date] = None,
+    standard_shift_hours: float = 8.0
 ) -> Dict[str, Any]:
     """
     Computes complete gross-to-net pay breakdown for a guard in a pay period,
@@ -287,7 +295,8 @@ def calculate_guard_payroll(
         hourly_rate = basic_salary / 26.0 / 12.0
         daily_rate_val = basic_salary / 26.0
     else:
-        hourly_rate = daily_rate / 8.0 if daily_rate > 0 else 0.0
+        denom = standard_shift_hours if standard_shift_hours > 0 else 12.0
+        hourly_rate = daily_rate / denom if daily_rate > 0 else 0.0
         daily_rate_val = daily_rate
     
     if basic_salary > 0:
@@ -416,20 +425,20 @@ def calculate_month_to_date_guard_pay(
     as_of_date: Optional[datetime.date] = None,
     monthly_off_days_allowance: int = 4,
     total_days_in_month: Optional[int] = None,
-    elapsed_calendar_days: Optional[int] = None
+    elapsed_calendar_days: Optional[int] = None,
+    hours_worked: Optional[float] = None
 ) -> Dict[str, Any]:
     """
     Dynamically calculates prorated Month-to-Date (MTD) guard pay strictly up to today's date
-    accounting for 4 paid off-days per month.
+    accounting for 4 paid off-days per month and a 12-hour standard workday.
 
     Business Rules:
     1. Date Range: Evaluates days strictly from Day 1 of the month up to Today's date (inclusive).
-    2. Off-Days: Every guard is entitled to 4 paid off-days per month.
-       - Count actual days worked between Day 1 and Today (days_worked).
+    2. 12-Hour Standard Workday Pro-Rata: When hours_worked is provided, worked day-equivalents equal
+       hours_worked / 12.0 (e.g. 12h = 1.0 day = full daily rate; 10h = 10/12 of daily rate).
+    3. Off-Days: Every guard is entitled to 4 paid off-days per month.
        - Count approved/scheduled off-days taken between Day 1 and Today (off_days_taken, capped at max 4).
-       - Total Payable Days = days_worked + valid_off_days_taken (capped at elapsed calendar days up to today).
-       - If off-days are not explicitly logged in DB: Daily Rate = Monthly Salary / (Total Days - 4),
-         and Payable Amount = Daily Rate * days_worked.
+       - Total Payable Days = worked_day_equivalents + valid_off_days_taken (capped at elapsed calendar days).
     """
     if period_start and period_end:
         days_in_month = (period_end - period_start).days + 1
@@ -450,14 +459,17 @@ def calculate_month_to_date_guard_pay(
         elapsed = days_in_month
 
     elapsed = max(0, min(days_in_month, elapsed))
-    actual_days_worked = max(0, min(elapsed, int(days_worked)))
+    if hours_worked is not None:
+        actual_days_worked = min(float(elapsed), max(0.0, float(hours_worked) / 12.0))
+    else:
+        actual_days_worked = float(max(0, min(elapsed, int(days_worked))))
 
     if has_explicit_off_days or off_days_taken > 0:
         valid_off_days = min(monthly_off_days_allowance, max(0, int(off_days_taken)))
         off_days_remaining = max(0, monthly_off_days_allowance - valid_off_days)
 
         raw_payable_days = actual_days_worked + valid_off_days
-        total_payable_days = min(elapsed, raw_payable_days)
+        total_payable_days = min(float(elapsed), raw_payable_days)
 
         daily_rate = monthly_salary / float(days_in_month) if days_in_month > 0 else 0.0
         accrued_amount = round(daily_rate * total_payable_days, 2)
@@ -467,21 +479,24 @@ def calculate_month_to_date_guard_pay(
         off_days_remaining = monthly_off_days_allowance
         expected_working_days = max(1, days_in_month - monthly_off_days_allowance)
 
-        total_payable_days = min(actual_days_worked, expected_working_days)
+        total_payable_days = min(actual_days_worked, float(expected_working_days))
         daily_rate = monthly_salary / float(expected_working_days)
         accrued_amount = round(daily_rate * total_payable_days, 2)
         calculation_method = "IMPLICIT_WORKING_DAYS"
 
     return {
         "monthly_salary": monthly_salary,
-        "days_worked": actual_days_worked,
+        "days_worked": int(actual_days_worked) if hours_worked is None else round(actual_days_worked, 4),
+        "hours_worked": round(float(hours_worked), 2) if hours_worked is not None else round(actual_days_worked * 12.0, 2),
+        "standard_shift_hours": 12.0,
         "off_days_used": valid_off_days,
         "off_days_remaining": off_days_remaining,
         "off_days_display": f"{valid_off_days} used / {off_days_remaining} remaining",
-        "total_payable_days": total_payable_days,
+        "total_payable_days": round(total_payable_days, 4) if hours_worked is not None else int(total_payable_days),
         "elapsed_calendar_days": elapsed,
         "total_days_in_month": days_in_month,
         "daily_rate": round(daily_rate, 2),
+        "hourly_rate": round(daily_rate / 12.0, 2),
         "accrued_amount": accrued_amount,
         "calculation_method": calculation_method
     }

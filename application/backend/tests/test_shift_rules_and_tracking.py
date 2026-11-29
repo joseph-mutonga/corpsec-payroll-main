@@ -1,0 +1,592 @@
+import os
+import uuid
+import pytest
+from datetime import date, datetime, timedelta
+
+from application.backend.app.core.security import create_access_token, get_password_hash
+from application.backend.app.core.timezone import now_eat, today_eat
+from application.backend.app.models.attendance import Attendance
+from application.backend.app.models.guard import Guard
+from application.backend.app.models.guard_location import GuardLocationLog
+from application.backend.app.models.leave import LeaveRequest
+from application.backend.app.models.notification import SystemNotification
+from application.backend.app.models.off_day import OffDayRequest
+from application.backend.app.models.payroll import PayrollPeriod, PayrollRecord
+from application.backend.app.models.roster import RosterAssignment
+from application.backend.app.models.shift import Shift
+from application.backend.app.models.site import Site
+from application.backend.app.models.user import User, UserRole, UserStatus
+from application.backend.app.services.attendance_service import process_expired_shifts_with_grace
+from application.backend.app.services.payroll_engine import (
+    calculate_guard_payroll,
+    calculate_month_to_date_guard_pay,
+    calculate_prorata_daily_pay,
+)
+
+
+def _get_headers(client, email, password):
+    resp = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    assert resp.status_code == 200, resp.text
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+def _get_admin_headers(client):
+    return _get_headers(client, "admin@corpsec.co.ke", os.getenv("ADMIN_INITIAL_PASSWORD", "TestAdminSecretPass123!"))
+
+
+def _get_guard_headers(client, guard_id_or_phone="CS-00452", password="Guard@123456"):
+    resp = client.post("/api/v1/auth/login/guard", json={"guard_id": guard_id_or_phone, "password": password})
+    assert resp.status_code == 200, resp.text
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+def test_roster_grid_present_off_and_absent_statuses(client, db):
+    """
+    Verify Shift Roster Grid marks PRESENT when clocked in, OFF on approved off-days,
+    LEAVE on approved leave, and ABSENT on past/unclocked days without off-day or leave.
+    """
+    headers = _get_admin_headers(client)
+    guard = db.query(Guard).filter(Guard.status == "ACTIVE").first()
+    site = db.query(Site).first()
+    shift = db.query(Shift).first()
+    assert guard and site and shift
+
+    today = today_eat()
+    # Pick a guaranteed past-in-month date and future date inside current month if possible
+    month_start = date(today.year, today.month, 1)
+    # Use a fixed earlier month if today is day 1 or 2 so we always have 3 distinct past dates
+    if today.day >= 5:
+        target_year, target_month = today.year, today.month
+        present_day = month_start
+        off_day = month_start + timedelta(days=1)
+        leave_day = month_start + timedelta(days=2)
+        absent_day = month_start + timedelta(days=3)
+    else:
+        prev_month_end = month_start - timedelta(days=1)
+        target_year, target_month = prev_month_end.year, prev_month_end.month
+        base = date(target_year, target_month, 1)
+        present_day = base
+        off_day = base + timedelta(days=1)
+        leave_day = base + timedelta(days=2)
+        absent_day = base + timedelta(days=3)
+
+    if guard.hire_date and guard.hire_date > present_day:
+        guard.hire_date = present_day
+        db.commit()
+
+    db.add(Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=shift.id,
+        shift_date=present_day,
+        actual_clock_in=datetime.combine(present_day, datetime.min.time()).replace(hour=6),
+        actual_clock_out=datetime.combine(present_day, datetime.min.time()).replace(hour=18),
+        regular_hours=12.0,
+        overtime_hours=0.0,
+        status="PRESENT",
+    ))
+    db.add(OffDayRequest(
+        guard_id=guard.id,
+        start_date=off_day,
+        end_date=off_day,
+        days_count=1,
+        status="APPROVED",
+    ))
+    db.add(LeaveRequest(
+        guard_id=guard.id,
+        leave_type="ANNUAL",
+        start_date=leave_day,
+        end_date=leave_day,
+        duration_days=1,
+        reason="Annual leave",
+        status="APPROVED",
+    ))
+    # Clear any accidental attendance on absent_day
+    db.query(Attendance).filter(Attendance.guard_id == guard.id, Attendance.shift_date == absent_day).delete()
+    db.commit()
+
+    resp = client.get(f"/api/v1/roster/grid?year={target_year}&month={target_month}", headers=headers)
+    assert resp.status_code == 200, resp.text
+    grid = resp.json()
+    row = next(r for r in grid["rows"] if r["guard_id"] == guard.id)
+
+    c_present = row["cells"][present_day.strftime("%Y-%m-%d")]
+    c_off = row["cells"][off_day.strftime("%Y-%m-%d")]
+    c_leave = row["cells"][leave_day.strftime("%Y-%m-%d")]
+    c_absent = row["cells"][absent_day.strftime("%Y-%m-%d")]
+
+    assert c_present["attendance_status"] == "PRESENT"
+    assert c_present["is_present"] is True
+    assert c_present["is_absent"] is False
+
+    assert c_off["attendance_status"] == "OFF"
+    assert c_off["is_off"] is True
+    assert c_off["is_absent"] is False
+
+    assert c_leave["attendance_status"] == "LEAVE"
+    assert c_leave["is_leave"] is True
+    assert c_leave["is_absent"] is False
+
+    assert c_absent["attendance_status"] == "ABSENT"
+    assert c_absent["is_absent"] is True
+    assert c_absent["is_present"] is False
+    assert c_absent["is_off"] is False
+
+
+def test_12_hour_prorata_daily_pay_unit_and_mtd():
+    """Verify 12h = full 500 KES daily rate and 10h = 416.67 KES across engine & MTD payroll."""
+    assert calculate_prorata_daily_pay(500.0, 12.0) == 500.00
+    assert calculate_prorata_daily_pay(500.0, 10.0) == 416.67
+
+    calc_12 = calculate_guard_payroll(daily_rate=500.0, regular_hours=12.0, standard_shift_hours=12.0)
+    calc_10 = calculate_guard_payroll(daily_rate=500.0, regular_hours=10.0, standard_shift_hours=12.0)
+    assert calc_12["basic_pay"] == pytest.approx(500.00, 0.01)
+    assert calc_10["basic_pay"] == pytest.approx(416.67, 0.01)
+
+    # Monthly 13,000 over 26 expected working days in a 30-day month = 500/day
+    mtd_12 = calculate_month_to_date_guard_pay(
+        monthly_salary=13000.0,
+        days_worked=1,
+        hours_worked=12.0,
+        period_start=date(2026, 11, 1),
+        period_end=date(2026, 11, 30),
+        as_of_date=date(2026, 11, 10),
+    )
+    mtd_10 = calculate_month_to_date_guard_pay(
+        monthly_salary=13000.0,
+        days_worked=1,
+        hours_worked=10.0,
+        period_start=date(2026, 11, 1),
+        period_end=date(2026, 11, 30),
+        as_of_date=date(2026, 11, 10),
+    )
+    assert mtd_12["daily_rate"] == pytest.approx(500.00, 0.01)
+    assert mtd_12["accrued_amount"] == pytest.approx(500.00, 0.01)
+    assert mtd_10["accrued_amount"] == pytest.approx(416.67, 0.01)
+
+
+def test_payroll_api_10_hours_out_of_12_prorata_pay(client, db):
+    """Integration check: a guard earning 500/day (13,000/month) working 10h receives 416.67 basic pay in MTD run."""
+    headers = _get_admin_headers(client)
+    site = db.query(Site).first()
+    shift = db.query(Shift).first()
+    uid = uuid.uuid4().hex[:6].upper()
+
+    guard = Guard(
+        employee_number=f"CS-PRORATA-{uid}",
+        full_name="ProRata Test Guard",
+        phone=f"0799{uid[:6]}",
+        national_id=f"NID-{uid}",
+        basic_salary=13000.0,  # 13000 / 26 = 500 KES per 12h shift
+        primary_site_id=site.id,
+        shift_id=shift.id,
+        hire_date=date(2026, 11, 1),
+        status="ACTIVE",
+    )
+    db.add(guard)
+    db.commit()
+    db.refresh(guard)
+
+    period = db.query(PayrollPeriod).filter(PayrollPeriod.year == 2026, PayrollPeriod.month == 11).first()
+    if not period:
+        period = PayrollPeriod(
+            year=2026,
+            month=11,
+            period_name="November 2026 ProRata",
+            start_date=date(2026, 11, 1),
+            end_date=date(2026, 11, 30),
+            status="OPEN",
+        )
+        db.add(period)
+        db.commit()
+        db.refresh(period)
+    else:
+        period.status = "OPEN"
+        db.commit()
+
+    att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=shift.id,
+        shift_date=date(2026, 11, 2),
+        actual_clock_in=datetime(2026, 11, 2, 6, 0),
+        actual_clock_out=datetime(2026, 11, 2, 16, 0),  # 10 hours worked
+        regular_hours=10.0,
+        overtime_hours=0.0,
+        status="PRESENT",
+    )
+    db.add(att)
+    db.commit()
+
+    resp = client.post(f"/api/v1/payroll/{period.id}/calculate?as_of_date=2026-11-10", headers=headers)
+    assert resp.status_code == 200, resp.text
+    rec = db.query(PayrollRecord).filter(
+        PayrollRecord.payroll_period_id == period.id,
+        PayrollRecord.guard_id == guard.id,
+    ).first()
+    assert rec is not None
+    assert rec.regular_hours == pytest.approx(10.0, 0.01)
+    assert rec.basic_pay == pytest.approx(416.67, 0.01)
+
+
+def test_10_min_grace_auto_clockout_and_supervisor_hr_notifications(client, db):
+    """
+    Guard clocked in on a 06:00-18:00 shift remains clocked in during the 10-minute grace period
+    (+5 min), then is auto clocked out at +10 min with Supervisor & HR notifications generated.
+    """
+    uid = uuid.uuid4().hex[:6].lower()
+    sup_user = User(
+        full_name="Grace Test Supervisor",
+        email=f"grace.sup.{uid}@corpsec.co.ke",
+        phone=f"0711{uid[:6]}",
+        role=UserRole.SUPERVISOR.value,
+        password_hash=get_password_hash("Sup@123456"),
+        status=UserStatus.ACTIVE.value,
+    )
+    hr_user = User(
+        full_name="Grace Test HR",
+        email=f"grace.hr.{uid}@corpsec.co.ke",
+        phone=f"0722{uid[:6]}",
+        role=UserRole.HR.value,
+        password_hash=get_password_hash("Hr@123456"),
+        status=UserStatus.ACTIVE.value,
+    )
+    db.add_all([sup_user, hr_user])
+    db.commit()
+    db.refresh(sup_user)
+    db.refresh(hr_user)
+
+    site = db.query(Site).first()
+    day_shift = Shift(
+        name=f"12h Grace Test Shift {uid}",
+        shift_type="DAY",
+        start_time="06:00",
+        end_time="18:00",
+        is_night_shift=False,
+    )
+    db.add(day_shift)
+    db.commit()
+    db.refresh(day_shift)
+
+    guard = Guard(
+        employee_number=f"CS-GRACE-{uid}",
+        full_name="Grace Window Guard",
+        phone=f"0733{uid[:6]}",
+        national_id=f"GRC-{uid}",
+        hire_date=today_eat() - timedelta(days=30),
+        basic_salary=15000.0,
+        primary_site_id=site.id,
+        shift_id=day_shift.id,
+        supervisor_id=sup_user.id,
+        status="ACTIVE",
+    )
+    db.add(guard)
+    db.commit()
+    db.refresh(guard)
+
+    shift_day = today_eat() - timedelta(days=1)
+    att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=day_shift.id,
+        shift_date=shift_day,
+        actual_clock_in=datetime.combine(shift_day, datetime.min.time()).replace(hour=6, minute=0),
+        actual_clock_out=None,
+        status="PRESENT",
+    )
+    db.add(att)
+    db.commit()
+    db.refresh(att)
+
+    # +5 min past 18:00 -> still inside 10-min grace window
+    within_grace_time = datetime.combine(shift_day, datetime.min.time()).replace(hour=18, minute=5)
+    closed_early = process_expired_shifts_with_grace(db, grace_minutes=10, guard_id=guard.id, now_override=within_grace_time)
+    assert len(closed_early) == 0
+    db.refresh(att)
+    assert att.actual_clock_out is None
+
+    # +10 min past 18:00 -> auto-logged out and Supervisor + HR notified
+    expired_time = datetime.combine(shift_day, datetime.min.time()).replace(hour=18, minute=10)
+    closed_now = process_expired_shifts_with_grace(db, grace_minutes=10, guard_id=guard.id, now_override=expired_time)
+    assert len(closed_now) == 1
+    db.refresh(att)
+    assert att.actual_clock_out == datetime.combine(shift_day, datetime.min.time()).replace(hour=18, minute=0)
+    assert att.regular_hours == pytest.approx(12.0, 0.01)
+
+    sup_token = create_access_token(data={"sub": str(sup_user.id), "email": sup_user.email, "role": sup_user.role, "user_id": sup_user.id})
+    hr_token = create_access_token(data={"sub": str(hr_user.id), "email": hr_user.email, "role": hr_user.role, "user_id": hr_user.id})
+    sup_headers = {"Authorization": f"Bearer {sup_token}"}
+    hr_headers = {"Authorization": f"Bearer {hr_token}"}
+
+    sup_notifs = client.get("/api/v1/attendance/notifications", headers=sup_headers)
+    assert sup_notifs.status_code == 200, sup_notifs.text
+    assert any(n["guard_id"] == guard.id and n["notification_type"] == "AUTO_CLOCK_OUT" for n in sup_notifs.json())
+
+    hr_notifs = client.get("/api/v1/attendance/notifications", headers=hr_headers)
+    assert hr_notifs.status_code == 200, hr_notifs.text
+    assert any(n["guard_id"] == guard.id and n["notification_type"] == "AUTO_CLOCK_OUT" for n in hr_notifs.json())
+
+    read_resp = client.post("/api/v1/attendance/notifications/read-all", headers=hr_headers)
+    assert read_resp.status_code == 200
+    assert read_resp.json()["marked_read"] >= 1
+
+
+def test_2min_gps_location_offline_batch_upload_and_query(client, db):
+    """
+    Verify guards can upload offline-queued 2-minute GPS pings in batch upon reconnect,
+    duplicates are skipped safely, and Admin/HR/Supervisors can inspect logs.
+    """
+    guard_headers = _get_guard_headers(client, "CS-00452", "Guard@123456")
+    admin_headers = _get_admin_headers(client)
+    guard = db.query(Guard).filter(Guard.employee_number == "CS-00452").first()
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first()
+
+    now = now_eat().replace(microsecond=0)
+    # Create an active today attendance record
+    att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=guard.shift_id,
+        shift_date=now.date(),
+        actual_clock_in=now - timedelta(minutes=10),
+        status="PRESENT",
+    )
+    db.add(att)
+    db.commit()
+    db.refresh(att)
+
+    pings = [
+        {
+            "latitude": -1.2921,
+            "longitude": 36.8219,
+            "accuracy": 12.0,
+            "recorded_at": (now - timedelta(minutes=6)).strftime("%Y-%m-%dT%H:%M:%S+03:00"),
+            "offline_queued": True,
+            "source": "AUTO_2MIN",
+        },
+        {
+            "latitude": -1.2922,
+            "longitude": 36.8220,
+            "accuracy": 10.0,
+            "recorded_at": (now - timedelta(minutes=4)).strftime("%Y-%m-%dT%H:%M:%S+03:00"),
+            "offline_queued": True,
+            "source": "AUTO_2MIN",
+        },
+        {
+            "latitude": -1.2920,
+            "longitude": 36.8218,
+            "accuracy": 8.0,
+            "recorded_at": (now - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S+03:00"),
+            "offline_queued": True,
+            "source": "AUTO_2MIN",
+        },
+    ]
+
+    up_resp = client.post("/api/v1/attendance/location-ping", json={"pings": pings}, headers=guard_headers)
+    assert up_resp.status_code == 200, up_resp.text
+    assert up_resp.json()["saved"] == 3
+    assert up_resp.json()["duplicates_skipped"] == 0
+
+    # Retry same batch -> idempotent duplicate suppression
+    retry_resp = client.post("/api/v1/attendance/location-ping", json={"pings": pings}, headers=guard_headers)
+    assert retry_resp.status_code == 200
+    assert retry_resp.json()["saved"] == 0
+    assert retry_resp.json()["duplicates_skipped"] == 3
+
+    logs_resp = client.get(f"/api/v1/attendance/location-logs?guard_id={guard.id}", headers=admin_headers)
+    assert logs_resp.status_code == 200, logs_resp.text
+    logs = logs_resp.json()
+    assert len(logs) >= 3
+    assert logs[0]["attendance_id"] == att.id
+    assert logs[0]["offline_queued"] is True
+
+
+def test_500m_geofence_audit_queue_decision_and_anomaly_scan(client, db):
+    """
+    Verify 500m Haversine geofence validation flags OUT_OF_SITE (>500m) without blocking
+    offline upload, groups duration & ping count on /geofence-audit, surfaces in
+    /attendance/anomalies, and supports HR Approve / Flag decisions.
+    """
+    guard_headers = _get_guard_headers(client, "CS-00452", "Guard@123456")
+    admin_headers = _get_admin_headers(client)
+    guard = db.query(Guard).filter(Guard.employee_number == "CS-00452").first()
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first()
+
+    # Known coordinates for assigned site (Nairobi CBD)
+    site.latitude = -1.286389
+    site.longitude = 36.817223
+    db.commit()
+
+    now = now_eat().replace(microsecond=0)
+    att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=guard.shift_id,
+        shift_date=now.date(),
+        actual_clock_in=now - timedelta(minutes=15),
+        actual_clock_out=now,
+        regular_hours=0.25,
+        status="PRESENT",
+    )
+    db.add(att)
+    db.commit()
+    db.refresh(att)
+
+    # 1st ping: ~50m from site (WITHIN_SITE)
+    # 2nd & 3rd pings: ~0.008 deg North (~890m from site -> OUT_OF_SITE > 500m)
+    pings = [
+        {
+            "latitude": -1.286700,
+            "longitude": 36.817223,
+            "accuracy": 10.0,
+            "recorded_at": (now - timedelta(minutes=12)).strftime("%Y-%m-%dT%H:%M:%S+03:00"),
+            "offline_queued": True,
+            "attendance_id": att.id,
+            "source": "AUTO_2MIN",
+        },
+        {
+            "latitude": -1.278389,
+            "longitude": 36.817223,
+            "accuracy": 15.0,
+            "recorded_at": (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S+03:00"),
+            "offline_queued": True,
+            "attendance_id": att.id,
+            "source": "AUTO_2MIN",
+        },
+        {
+            "latitude": -1.278300,
+            "longitude": 36.817223,
+            "accuracy": 14.0,
+            "recorded_at": (now - timedelta(minutes=8)).strftime("%Y-%m-%dT%H:%M:%S+03:00"),
+            "offline_queued": True,
+            "attendance_id": att.id,
+            "source": "AUTO_2MIN",
+        },
+    ]
+
+    ping_res = client.post("/api/v1/attendance/location-ping", json={"pings": pings}, headers=guard_headers)
+    assert ping_res.status_code == 200, ping_res.text
+    p_data = ping_res.json()
+    assert p_data["saved"] == 3
+    assert p_data["out_of_site_count"] == 2
+    assert p_data["max_distance_meters"] > 800.0
+
+    # Verify /geofence-audit aggregates duration (2 * 2 = 4 min) and allows filtering
+    audit_res = client.get("/api/v1/attendance/geofence-audit?status_filter=OUT_OF_SITE", headers=admin_headers)
+    assert audit_res.status_code == 200, audit_res.text
+    audits = audit_res.json()
+    entry = next((a for a in audits if a["guard_id"] == guard.id and a["attendance_id"] == att.id), None)
+    assert entry is not None
+    assert entry["alert_id"].startswith("GEO-")
+    assert entry["geofence_status"] == "OUT_OF_SITE"
+    assert entry["out_of_site_pings"] == 2
+    assert entry["out_of_site_duration_minutes"] == 4
+    assert entry["total_pings"] == 3
+    assert entry["max_distance_meters"] > 800.0
+    assert len(entry["logs"]) == 3
+
+    # Verify Pre-Payroll Anomalies flags OUT_OF_SITE_GEOFENCE before HR approval
+    s_day = now.date().strftime("%Y-%m-%d")
+    anom_res = client.get(f"/api/v1/attendance/anomalies?start_date={s_day}&end_date={s_day}", headers=admin_headers)
+    assert anom_res.status_code == 200, anom_res.text
+    assert any(a["guard_id"] == guard.id and a["anomaly_type"] == "OUT_OF_SITE_GEOFENCE" for a in anom_res.json())
+
+    # HR/Admin Flag decision -> remains anomalous
+    flag_res = client.post(
+        "/api/v1/attendance/geofence-audit/decision",
+        json={"guard_id": guard.id, "shift_date": s_day, "attendance_id": att.id, "decision": "FLAGGED", "notes": "Verified departure"},
+        headers=admin_headers,
+    )
+    assert flag_res.status_code == 200, flag_res.text
+    assert flag_res.json()["audit_status"] == "FLAGGED"
+
+    # HR/Admin Approve decision -> clears out-of-site anomaly from scan
+    app_res = client.post(
+        "/api/v1/attendance/geofence-audit/decision",
+        json={"guard_id": guard.id, "shift_date": s_day, "attendance_id": att.id, "decision": "APPROVED", "notes": "Authorized perimeter patrol"},
+        headers=admin_headers,
+    )
+    assert app_res.status_code == 200, app_res.text
+    assert app_res.json()["audit_status"] == "APPROVED"
+
+    anom_after = client.get(f"/api/v1/attendance/anomalies?start_date={s_day}&end_date={s_day}", headers=admin_headers)
+    assert anom_after.status_code == 200
+    assert not any(a["guard_id"] == guard.id and a["anomaly_type"] == "OUT_OF_SITE_GEOFENCE" for a in anom_after.json())
+
+
+def test_geofence_audit_historical_month_and_date_retrieval(client, db):
+    """
+    Verify recorded GPS logs persist indefinitely and can be retrieved for last month,
+    older months, custom date ranges, or specific dates via /geofence-audit and /location-logs.
+    """
+    admin_headers = _get_admin_headers(client)
+    guard = db.query(Guard).filter(Guard.employee_number == "CS-00452").first()
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first()
+    site.latitude = -1.286389
+    site.longitude = 36.817223
+    db.commit()
+
+    # Last month shift + 4 months ago shift
+    last_month_date = date(2026, 10, 14)
+    older_date = date(2026, 7, 9)
+
+    for d_val, lat_val, status_val in [
+        (last_month_date, -1.278000, "OUT_OF_SITE"),   # ~930m away -> OUT_OF_SITE
+        (older_date, -1.286500, "WITHIN_SITE"),        # ~12m away -> WITHIN_SITE
+    ]:
+        att = Attendance(
+            guard_id=guard.id,
+            site_id=site.id,
+            shift_id=guard.shift_id,
+            shift_date=d_val,
+            actual_clock_in=datetime.combine(d_val, datetime.min.time()).replace(hour=6),
+            actual_clock_out=datetime.combine(d_val, datetime.min.time()).replace(hour=18),
+            regular_hours=12.0,
+            status="PRESENT",
+        )
+        db.add(att)
+        db.flush()
+        db.add(GuardLocationLog(
+            guard_id=guard.id,
+            attendance_id=att.id,
+            site_id=site.id,
+            latitude=lat_val,
+            longitude=36.817223,
+            accuracy=10.0,
+            distance_meters=None,  # Verify lazy fallback computes exact distance cleanly too
+            geofence_status=status_val,
+            audit_status="PENDING_REVIEW" if status_val == "OUT_OF_SITE" else "AUTO_OK",
+            recorded_at=datetime.combine(d_val, datetime.min.time()).replace(hour=10, minute=15),
+            synced_at=now_eat(),
+            offline_queued=True,
+            source="AUTO_2MIN",
+        ))
+    db.commit()
+
+    # 1. Retrieve last month by year & month
+    oct_res = client.get("/api/v1/attendance/geofence-audit?year=2026&month=10", headers=admin_headers)
+    assert oct_res.status_code == 200, oct_res.text
+    oct_rows = oct_res.json()
+    assert len(oct_rows) >= 1
+    oct_entry = next(r for r in oct_rows if r["shift_date"] == "2026-10-14")
+    assert oct_entry["geofence_status"] == "OUT_OF_SITE"
+    assert oct_entry["max_distance_meters"] > 800.0
+
+    # 2. Retrieve older month by specific shift_date
+    jul_res = client.get("/api/v1/attendance/geofence-audit?shift_date=2026-07-09", headers=admin_headers)
+    assert jul_res.status_code == 200, jul_res.text
+    jul_rows = jul_res.json()
+    assert len(jul_rows) == 1
+    assert jul_rows[0]["shift_date"] == "2026-07-09"
+    assert jul_rows[0]["geofence_status"] == "WITHIN_SITE"
+    assert jul_rows[0]["max_distance_meters"] < 50.0
+
+    # 3. Raw location logs queryable across date range
+    range_logs = client.get(
+        "/api/v1/attendance/location-logs?start_date=2026-07-01&end_date=2026-10-31",
+        headers=admin_headers,
+    )
+    assert range_logs.status_code == 200, range_logs.text
+    dates_found = {row["recorded_at"][:10] for row in range_logs.json()}
+    assert "2026-10-14" in dates_found
+    assert "2026-07-09" in dates_found

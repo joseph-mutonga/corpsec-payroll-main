@@ -95,6 +95,164 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 let isAuthSessionVerified = false;
+let isSubmittingGuardRootLogin = false;
+
+function wantsAdminLoginMode() {
+  const path = (window.location.pathname || '').toLowerCase();
+  const params = new URLSearchParams(window.location.search || '');
+  const hash = (window.location.hash || '').toLowerCase();
+  return (
+    path === '/admin' ||
+    path === '/management' ||
+    params.get('admin') === '1' ||
+    params.get('mode') === 'admin' ||
+    hash === '#admin'
+  );
+}
+
+function updateGuardRootResumeBanner() {
+  const resumeEl = document.getElementById('guard-root-session-resume');
+  const resumeNameEl = document.getElementById('guard-root-resume-name');
+  if (!resumeEl) return;
+  const gToken = localStorage.getItem('guard_auth_token') || sessionStorage.getItem('guard_auth_token');
+  const gUserRaw = localStorage.getItem('guard_user') || sessionStorage.getItem('guard_user');
+  if (gToken && gUserRaw) {
+    try {
+      const gUser = JSON.parse(gUserRaw);
+      if (resumeNameEl) {
+        resumeNameEl.textContent = gUser.full_name || gUser.employee_number || 'Guard';
+      }
+      resumeEl.style.display = 'block';
+      return;
+    } catch (e) {}
+  }
+  resumeEl.style.display = 'none';
+}
+
+function switchRootLoginMode(mode = 'guard', event = null) {
+  if (event && event.preventDefault) event.preventDefault();
+  const targetMode = mode === 'admin' ? 'admin' : 'guard';
+
+  const guardWrap = document.getElementById('guard-root-login-container');
+  const adminForm = document.getElementById('unified-login-form');
+  const otpContainer = document.getElementById('unified-otp-container');
+  const forgotContainer = document.getElementById('unified-forgot-password-container');
+  const setPassContainer = document.getElementById('unified-set-password-container');
+  const alertEl = document.getElementById('unified-login-alert');
+
+  const labelEl = document.getElementById('login-brand-portal-label');
+  const titleEl = document.getElementById('login-brand-title');
+  const subtitleEl = document.getElementById('login-brand-subtitle');
+
+  if (otpContainer) otpContainer.style.display = 'none';
+  if (forgotContainer) forgotContainer.style.display = 'none';
+  if (setPassContainer) setPassContainer.style.display = 'none';
+  if (alertEl) alertEl.style.display = 'none';
+
+  if (targetMode === 'admin') {
+    if (guardWrap) guardWrap.style.display = 'none';
+    if (adminForm) adminForm.style.display = 'block';
+    if (labelEl) {
+      labelEl.innerText = 'Management Portal';
+      labelEl.style.background = '#F1F5F9';
+      labelEl.style.color = '#475569';
+    }
+    if (titleEl) titleEl.innerText = 'Log in to your account';
+    if (subtitleEl) subtitleEl.innerText = 'System Admin, HR, Staff & Supervisors';
+    const idInput = document.getElementById('unified-login-id');
+    if (idInput) setTimeout(() => idInput.focus(), 40);
+  } else {
+    if (adminForm) adminForm.style.display = 'none';
+    if (guardWrap) guardWrap.style.display = 'block';
+    if (labelEl) {
+      labelEl.innerText = 'Guards Only';
+      labelEl.style.background = '#EFF6FF';
+      labelEl.style.color = '#1D4ED8';
+    }
+    if (titleEl) titleEl.innerText = 'Log in to your account';
+    if (subtitleEl) subtitleEl.innerText = 'Sign in with your registered phone number.';
+    updateGuardRootResumeBanner();
+    const phoneInput = document.getElementById('guard-root-phone');
+    if (phoneInput) setTimeout(() => phoneInput.focus(), 40);
+  }
+}
+
+async function handleGuardRootLogin(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  if (isSubmittingGuardRootLogin) return;
+
+  const phoneInput = document.getElementById('guard-root-phone');
+  const passInput = document.getElementById('guard-root-password');
+  const alertEl = document.getElementById('unified-login-alert');
+  const btn = document.getElementById('guard-root-login-btn');
+  const btnText = document.getElementById('btn-guard-login-text');
+  const btnSpinner = document.getElementById('btn-guard-login-spinner');
+
+  const ident = (phoneInput ? phoneInput.value : '').trim();
+  const password = passInput ? passInput.value : '';
+
+  if (!ident || !password) {
+    if (alertEl) {
+      alertEl.className = 'login-alert-banner alert-error';
+      alertEl.innerText = 'Please enter your phone number and password.';
+      alertEl.style.display = 'block';
+    }
+    return;
+  }
+
+  isSubmittingGuardRootLogin = true;
+  if (alertEl) alertEl.style.display = 'none';
+  if (btn) btn.disabled = true;
+  if (btnText) btnText.innerText = 'Signing in...';
+  if (btnSpinner) btnSpinner.style.display = 'inline-block';
+
+  try {
+    const res = await fetch(`${API_BASE}/auth/login/guard`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guard_id: ident, password })
+    });
+    const data = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      if (alertEl) {
+        alertEl.className = 'login-alert-banner alert-error';
+        alertEl.innerText = data.detail || 'Invalid phone number or password.';
+        alertEl.style.display = 'block';
+      }
+      return;
+    }
+
+    if (data && data.access_token) {
+      sessionStorage.setItem('guard_auth_token', data.access_token);
+      sessionStorage.setItem('guard_user', JSON.stringify(data));
+      localStorage.setItem('guard_auth_token', data.access_token);
+      localStorage.setItem('guard_user', JSON.stringify(data));
+    }
+
+    if (btnText) btnText.innerText = 'Opening Guard Portal...';
+    if (alertEl) {
+      alertEl.className = 'login-alert-banner alert-success';
+      alertEl.innerHTML = '✅ <strong>Signed In:</strong> Loading Guard Portal...';
+      alertEl.style.display = 'block';
+    }
+    window.location.href = '/portal';
+  } catch (err) {
+    if (alertEl) {
+      alertEl.className = 'login-alert-banner alert-error';
+      alertEl.innerText = 'Connection error: ' + (err.message || 'Unable to connect to server.');
+      alertEl.style.display = 'block';
+    }
+  } finally {
+    isSubmittingGuardRootLogin = false;
+    if (btn) btn.disabled = false;
+    if (btnText) btnText.innerText = 'Sign in';
+    if (btnSpinner) btnSpinner.style.display = 'none';
+  }
+}
+
+window.switchRootLoginMode = switchRootLoginMode;
+window.handleGuardRootLogin = handleGuardRootLogin;
 
 async function checkAuthStatus() {
   const loginOverlay = document.getElementById('unified-login-overlay');
@@ -108,14 +266,7 @@ async function checkAuthStatus() {
     localStorage.removeItem('corpsec_token');
     localStorage.removeItem('corpsec_user');
     stopSessionHeartbeat();
-    if (typeof handleBackToLogin === 'function') {
-      handleBackToLogin();
-    } else {
-      const loginForm = document.getElementById('unified-login-form');
-      const otpContainer = document.getElementById('unified-otp-container');
-      if (loginForm) loginForm.style.display = 'block';
-      if (otpContainer) otpContainer.style.display = 'none';
-    }
+    switchRootLoginMode(wantsAdminLoginMode() ? 'admin' : 'guard');
     if (loginOverlay) loginOverlay.style.display = 'flex';
     if (sidebar) sidebar.style.display = 'none';
     if (mainContent) mainContent.style.display = 'none';
@@ -885,12 +1036,6 @@ function handleBackToLogin() {
   clearInterval(otpResendTimer);
   pendingOTPAuth = null;
   pendingPasswordSetup = null;
-  const loginForm = document.getElementById('unified-login-form');
-  const otpContainer = document.getElementById('unified-otp-container');
-  const forgotContainer = document.getElementById('unified-forgot-password-container');
-  const setPassContainer = document.getElementById('unified-set-password-container');
-  const alertEl = document.getElementById('unified-login-alert');
-  const idInput = document.getElementById('unified-login-id');
   const loginBtn = document.getElementById('unified-login-btn');
   const btnText = document.getElementById('btn-login-text');
   const btnSpinner = document.getElementById('btn-login-spinner');
@@ -904,15 +1049,7 @@ function handleBackToLogin() {
   if (btnText) btnText.innerText = 'Sign in';
   if (btnSpinner) btnSpinner.style.display = 'none';
 
-  if (otpContainer) otpContainer.style.display = 'none';
-  if (forgotContainer) forgotContainer.style.display = 'none';
-  if (setPassContainer) setPassContainer.style.display = 'none';
-  if (loginForm) loginForm.style.display = 'block';
-  if (alertEl) alertEl.style.display = 'none';
-
-  if (idInput) {
-    idInput.focus();
-  }
+  switchRootLoginMode('admin');
 }
 
 function togglePasswordVisibility() {
@@ -1242,10 +1379,17 @@ async function initApp(preloadedUser = null) {
         loadAttendance(),
         loadAdminIncidents(),
         loadAdminLeave(),
+        loadSystemNotifications(),
         (!user || user.role !== 'SUPERVISOR') ? loadPayrollReview() : loadSupervisorAttendanceRoll(),
         (user && user.role === 'ADMIN') ? loadAuditLogs() : Promise.resolve()
       ]).catch(() => {});
     }, 150);
+
+    if (!window._sysNotifPollTimer) {
+      window._sysNotifPollTimer = setInterval(() => {
+        if (authToken) loadSystemNotifications();
+      }, 60000);
+    }
   } catch (err) {
     console.error('Error during app initialization:', err);
   }
@@ -3235,14 +3379,14 @@ async function loadRosterGrid(year, month) {
     if (!thead || !tbody) return;
 
     // Build Table Header
-    let headHtml = '<tr><th style="min-width:190px; text-align:left; position:sticky; left:0; background:#F8FAFC; z-index:2;">Guard &amp; DB Shift</th>';
+    let headHtml = '<tr><th style="min-width:190px; text-align:left; position:sticky; left:0; top:0; background:#F8FAFC; z-index:25; border-right:1px solid #CBD5E1;">Guard &amp; DB Shift</th>';
     const dayLabels = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
     for (let d = 1; d <= grid.days_in_month; d++) {
       const dObj = new Date(grid.year, grid.month - 1, d);
       const dayName = dayLabels[dObj.getDay()];
       const isWeekend = dObj.getDay() === 0 || dObj.getDay() === 6;
-      headHtml += `<th style="min-width:44px; padding:6px 2px; font-size:11px; background:${isWeekend ? '#F1F5F9' : '#FFF'};">${dayName}<br>${d}</th>`;
+      headHtml += `<th style="min-width:58px; padding:6px 2px; font-size:11px; position:sticky; top:0; z-index:15; background:${isWeekend ? '#F1F5F9' : '#FFF'};">${dayName}<br>${d}</th>`;
     }
     headHtml += '</tr>';
     thead.innerHTML = headHtml;
@@ -3269,19 +3413,35 @@ async function loadRosterGrid(year, month) {
 
       for (let d = 1; d <= grid.days_in_month; d++) {
         const dStr = `${grid.year}-${String(grid.month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        const cell = row.cells[dStr] || { is_off: true };
+        const cell = row.cells[dStr] || { is_off: true, attendance_status: 'OFF' };
+        const attStatus = String(cell.attendance_status || '').toUpperCase();
 
         let cellBg = '#F8FAFC';
         let cellColor = '#64748B';
         let cellText = 'OFF';
         let borderStyle = '1px solid #E2E8F0';
 
-        if (cell.is_leave) {
+        if (cell.is_present || attStatus === 'PRESENT') {
+          cellBg = '#DCFCE7';
+          cellColor = '#166534';
+          borderStyle = '1px solid #4ADE80';
+          cellText = 'PRESENT';
+        } else if (cell.is_leave || attStatus === 'LEAVE') {
+          cellBg = '#FCE7F3';
+          cellColor = '#9D174D';
+          borderStyle = '1px solid #F472B6';
+          cellText = 'LEAVE';
+        } else if (cell.is_absent || attStatus === 'ABSENT') {
           cellBg = '#FEE2E2';
           cellColor = '#991B1B';
-          borderStyle = '1px solid #FCA5A5';
-          cellText = '🏖️ LEAVE';
-        } else if (!cell.is_off) {
+          borderStyle = '1px solid #EF4444';
+          cellText = 'ABSENT';
+        } else if (cell.is_off || attStatus === 'OFF') {
+          cellBg = '#F1F5F9';
+          cellColor = '#475569';
+          borderStyle = '1px solid #CBD5E1';
+          cellText = 'OFF';
+        } else {
           const siteShort = cell.site_name ? cell.site_name.split(' ').map(w => w[0]).join('').slice(0, 3).toUpperCase() : 'SITE';
           const shiftShort = cell.is_night_shift ? 'N' : 'D';
           cellText = `${siteShort}-${shiftShort}`;
@@ -3295,20 +3455,21 @@ async function loadRosterGrid(year, month) {
           }
         }
 
-        if (cell.is_override && !cell.is_leave) {
+        if (cell.is_override && !cell.is_leave && !cell.is_present && !cell.is_absent && !(cell.is_off && attStatus === 'OFF')) {
           cellBg = '#FEF3C7';
           cellColor = '#92400E';
           borderStyle = '1px solid #F59E0B';
           cellText = `⚡${cellText}`;
         }
 
-        const durationInfo = cell.duration_hours ? ` (${cell.duration_hours}h)` : '';
+        const durationInfo = (cell.duration_hours !== null && cell.duration_hours !== undefined) ? ` (${cell.duration_hours}h)` : '';
         const overrideInfo = cell.is_override ? ' (Override)' : '';
-        const titleText = `${cell.site_name || 'Day Off'} - ${cell.shift_name || 'Off'}${durationInfo}${overrideInfo}`;
+        const statusInfo = attStatus ? `[${attStatus}] ` : '';
+        const titleText = `${statusInfo}${cell.site_name || 'Day Off'} - ${cell.shift_name || 'Off'}${durationInfo}${overrideInfo}`;
 
         rowHtml += `
-          <td style="padding:4px 2px; cursor:pointer;" onclick="openOverrideModal(${row.guard_id}, '${dStr}')" title="${titleText}">
-            <div style="background:${cellBg}; color:${cellColor}; border:${borderStyle}; border-radius:4px; font-size:10px; font-weight:700; padding:4px 2px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap;">
+          <td style="padding:4px 2px; cursor:pointer;" onclick="openOverrideModal(${row.guard_id}, '${dStr}')" title="${escapeHtml(titleText)}">
+            <div style="background:${cellBg}; color:${cellColor}; border:${borderStyle}; border-radius:4px; font-size:10px; font-weight:700; padding:4px 3px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap;">
               ${cellText}
             </div>
           </td>
@@ -3475,61 +3636,305 @@ async function handleOverrideSubmit(e) {
   }
 }
 
-let cachedOvertimeClaims = [];
+let cachedGeofenceAuditEntries = [];
+let currentGeofenceFilter = 'ALL';
+
+function setGeofenceAuditFilter(filterType) {
+  currentGeofenceFilter = filterType || 'ALL';
+  const btnAll = document.getElementById('geo-filter-all');
+  const btnOut = document.getElementById('geo-filter-out');
+  const btnIn = document.getElementById('geo-filter-within');
+  if (btnAll) btnAll.className = currentGeofenceFilter === 'ALL' ? 'btn btn-primary' : 'btn btn-secondary';
+  if (btnOut) btnOut.className = currentGeofenceFilter === 'OUT_OF_SITE' ? 'btn btn-primary' : 'btn btn-secondary';
+  if (btnIn) btnIn.className = currentGeofenceFilter === 'WITHIN_SITE' ? 'btn btn-primary' : 'btn btn-secondary';
+  renderGeofenceAuditQueue();
+}
+window.setGeofenceAuditFilter = setGeofenceAuditFilter;
+
+function renderGeofenceAuditQueue() {
+  const tbody = document.getElementById('geofence-audit-table-body');
+  if (!tbody) return;
+  tbody.innerHTML = '';
+
+  const filtered = (cachedGeofenceAuditEntries || []).filter(entry => {
+    if (currentGeofenceFilter === 'OUT_OF_SITE') return entry.geofence_status === 'OUT_OF_SITE';
+    if (currentGeofenceFilter === 'WITHIN_SITE') return entry.geofence_status === 'WITHIN_SITE';
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:18px; color:#64748B;">No GPS location logs recorded matching this filter yet.</td></tr>`;
+    return;
+  }
+
+  filtered.forEach(entry => {
+    const isOut = entry.geofence_status === 'OUT_OF_SITE';
+    const maxDistText = (entry.max_distance_meters !== null && entry.max_distance_meters !== undefined)
+      ? `${Math.round(entry.max_distance_meters)}m`
+      : '—';
+
+    let statusHtml = '';
+    if (isOut) {
+      statusHtml = `<span class="badge" style="background:#FEE2E2; color:#991B1B; border:1px solid #FCA5A5;">🚨 OUT OF SITE (${maxDistText} away)</span>`;
+    } else if (entry.geofence_status === 'NO_SITE_COORDS') {
+      statusHtml = `<span class="badge" style="background:#F1F5F9; color:#475569;">📍 Site Coords Pending</span>`;
+    } else {
+      statusHtml = `<span class="badge" style="background:#DCFCE7; color:#166534; border:1px solid #86EFAC;">✅ WITHIN 500m (${maxDistText})</span>`;
+    }
+
+    if (entry.audit_status === 'APPROVED') {
+      statusHtml += `<div style="font-size:10.5px; color:#15803D; font-weight:700; margin-top:4px;">✓ Approved / Reviewed</div>`;
+    } else if (entry.audit_status === 'FLAGGED') {
+      statusHtml += `<div style="font-size:10.5px; color:#DC2626; font-weight:700; margin-top:4px;">🚩 Flagged for HR Review</div>`;
+    } else if (isOut) {
+      statusHtml += `<div style="font-size:10.5px; color:#B45309; font-weight:700; margin-top:4px;">⏳ Pending HR Review</div>`;
+    }
+
+    const outDurationText = isOut
+      ? `<strong style="color:#B91C1C;">${entry.out_of_site_duration_minutes} min</strong> <span style="color:#64748B;">(${entry.out_of_site_pings} / ${entry.total_pings} pings)</span>`
+      : `<span style="color:#15803D; font-weight:600;">0 min</span> <span style="color:#64748B;">(0 / ${entry.total_pings} pings)</span>`;
+    const offlineNote = entry.offline_queued_pings > 0
+      ? `<div style="font-size:10.5px; color:#4338CA; margin-top:3px;">📡 ${entry.offline_queued_pings} offline ping(s) synced</div>`
+      : '';
+
+    const attArg = entry.attendance_id ? entry.attendance_id : 'null';
+    const approveBtn = (isOut && entry.audit_status !== 'APPROVED')
+      ? `<button class="btn btn-primary" style="padding:4px 8px; font-size:11px;" onclick="submitGeofenceDecision(${entry.guard_id}, '${entry.shift_date}', ${attArg}, 'APPROVED')">✅ Approve</button>`
+      : '';
+    const flagBtn = (entry.audit_status !== 'FLAGGED')
+      ? `<button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; color:#DC2626;" onclick="submitGeofenceDecision(${entry.guard_id}, '${entry.shift_date}', ${attArg}, 'FLAGGED')">🚩 Flag</button>`
+      : '';
+
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><b>${escapeHtml(entry.alert_id)}</b></td>
+      <td>${escapeHtml(entry.guard_name)}</td>
+      <td>${escapeHtml(entry.site_name)}</td>
+      <td>
+        <div style="font-weight:600;">${escapeHtml(entry.shift_date)}</div>
+        <div style="font-size:11px; color:#64748B;">${escapeHtml(entry.shift_time)}</div>
+      </td>
+      <td>${statusHtml}</td>
+      <td>${outDurationText}${offlineNote}</td>
+      <td>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="openGpsTrailModal(${entry.guard_id}, '${entry.shift_date}', ${attArg})">📍 GPS Trail</button>
+          ${approveBtn}
+          ${flagBtn}
+        </div>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function openGpsTrailModal(guardId, shiftDate, attendanceId) {
+  const entry = (cachedGeofenceAuditEntries || []).find(
+    e => e.guard_id === guardId && e.shift_date === shiftDate && (attendanceId === null || e.attendance_id === attendanceId)
+  );
+  if (!entry) return;
+
+  const titleEl = document.getElementById('gps-trail-modal-title');
+  const subEl = document.getElementById('gps-trail-modal-subtitle');
+  const sumEl = document.getElementById('gps-trail-modal-summary');
+  const bodyEl = document.getElementById('gps-trail-table-body');
+  const actionsEl = document.getElementById('gps-trail-audit-actions');
+
+  if (titleEl) titleEl.innerText = `📍 ${entry.alert_id}: ${entry.guard_name}`;
+  if (subEl) subEl.innerText = `${entry.site_name} • Shift ${entry.shift_date} (${entry.shift_time})`;
+  if (sumEl) {
+    const siteCoords = (entry.site_latitude != null && entry.site_longitude != null)
+      ? `${Number(entry.site_latitude).toFixed(5)}, ${Number(entry.site_longitude).toFixed(5)}`
+      : 'Not Configured';
+    sumEl.innerHTML = `
+      <strong>Assigned Site Coordinates:</strong> ${siteCoords} &nbsp;|&nbsp;
+      <strong>Total Pings:</strong> ${entry.total_pings} &nbsp;|&nbsp;
+      <strong>Out-of-Site (&gt;500m):</strong> ${entry.out_of_site_pings} (~${entry.out_of_site_duration_minutes} min)
+    `;
+  }
+
+  if (bodyEl) {
+    bodyEl.innerHTML = (entry.logs || []).map(p => {
+      const isOut = p.geofence_status === 'OUT_OF_SITE';
+      const badge = isOut
+        ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">OUT OF SITE (${Math.round(p.distance_meters || 0)}m)</span>`
+        : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN 500m (${Math.round(p.distance_meters || 0)}m)</span>`;
+      const distTxt = p.distance_meters != null ? `${Math.round(p.distance_meters)}m` : '—';
+      const accTxt = p.accuracy != null ? `±${Math.round(p.accuracy)}m` : '—';
+      const coordUrl = `https://maps.google.com/?q=${p.latitude},${p.longitude}`;
+      const srcTxt = `${escapeHtml(p.source || 'AUTO_2MIN')}${p.offline_queued ? ' (Offline Sync)' : ''}`;
+      return `
+        <tr>
+          <td>${escapeHtml(formatKenyaTime(p.recorded_at))}</td>
+          <td><a href="${coordUrl}" target="_blank" rel="noopener noreferrer" style="color:#2563EB; font-family:monospace;">${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}</a></td>
+          <td>${accTxt}</td>
+          <td><b>${distTxt}</b></td>
+          <td>${badge}</td>
+          <td>${srcTxt}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  const attArg = entry.attendance_id ? entry.attendance_id : 'null';
+  if (actionsEl) {
+    actionsEl.innerHTML = `
+      <button class="btn btn-primary" style="font-size:12px;" onclick="submitGeofenceDecision(${entry.guard_id}, '${entry.shift_date}', ${attArg}, 'APPROVED', true)">✅ Approve / Acknowledge</button>
+      <button class="btn btn-secondary" style="font-size:12px; color:#DC2626;" onclick="submitGeofenceDecision(${entry.guard_id}, '${entry.shift_date}', ${attArg}, 'FLAGGED', true)">🚩 Flag Anomaly</button>
+    `;
+  }
+  const modal = document.getElementById('modal-gps-trail');
+  if (modal) modal.style.display = 'flex';
+}
+
+function closeGpsTrailModal() {
+  const modal = document.getElementById('modal-gps-trail');
+  if (modal) modal.style.display = 'none';
+}
+
+async function submitGeofenceDecision(guardId, shiftDate, attendanceId, decision, closeTrail = false) {
+  try {
+    const res = await apiFetch('/attendance/geofence-audit/decision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        guard_id: guardId,
+        shift_date: shiftDate,
+        attendance_id: attendanceId,
+        decision: decision,
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      alert(err.detail || 'Failed to update geofence audit status.');
+      return;
+    }
+    if (closeTrail) closeGpsTrailModal();
+    if (typeof showToast === 'function') {
+      showToast(`Location alert marked as ${decision}.`, decision === 'APPROVED' ? 'success' : 'warning');
+    }
+    loadAttendance();
+  } catch (err) {
+    alert('Error updating geofence status: ' + err.message);
+  }
+}
+
+let geoSearchDebounceTimer = null;
+
+function buildGeofenceAuditQueryString() {
+  const params = new URLSearchParams();
+  const dateEl = document.getElementById('geo-filter-date');
+  const monthEl = document.getElementById('geo-filter-month');
+  const siteEl = document.getElementById('geo-filter-site');
+  const searchEl = document.getElementById('geo-filter-search');
+
+  if (dateEl && dateEl.value) {
+    params.set('shift_date', dateEl.value);
+  } else if (monthEl && monthEl.value) {
+    const parts = monthEl.value.split('-');
+    if (parts.length === 2) {
+      params.set('year', String(parseInt(parts[0], 10)));
+      params.set('month', String(parseInt(parts[1], 10)));
+    }
+  }
+  if (siteEl && siteEl.value) params.set('site_id', siteEl.value);
+  if (searchEl && searchEl.value.trim()) params.set('search', searchEl.value.trim());
+  return params.toString();
+}
+
+async function loadGeofenceAudit() {
+  try {
+    const qs = buildGeofenceAuditQueryString();
+    const res = await apiFetch(`/attendance/geofence-audit${qs ? `?${qs}` : ''}`);
+    cachedGeofenceAuditEntries = res.ok ? await res.json() : [];
+    renderGeofenceAuditQueue();
+  } catch (err) {
+    console.error('loadGeofenceAudit error:', err);
+  }
+}
+
+function onGeofenceMonthChanged() {
+  const dateEl = document.getElementById('geo-filter-date');
+  if (dateEl) dateEl.value = '';
+  loadGeofenceAudit();
+}
+
+function onGeofenceDateChanged() {
+  const dateEl = document.getElementById('geo-filter-date');
+  const monthEl = document.getElementById('geo-filter-month');
+  if (dateEl && dateEl.value && monthEl) {
+    monthEl.value = dateEl.value.slice(0, 7);
+  }
+  loadGeofenceAudit();
+}
+
+function selectGeofencePresetMonth(which) {
+  const nowStr = getKenyaDateISO();
+  const [yStr, mStr] = nowStr.split('-');
+  let year = parseInt(yStr, 10);
+  let month = parseInt(mStr, 10);
+  if (which === 'last') {
+    month -= 1;
+    if (month < 1) {
+      month = 12;
+      year -= 1;
+    }
+  }
+  const monthVal = `${year}-${String(month).padStart(2, '0')}`;
+  const monthEl = document.getElementById('geo-filter-month');
+  const dateEl = document.getElementById('geo-filter-date');
+  if (monthEl) monthEl.value = monthVal;
+  if (dateEl) dateEl.value = '';
+  loadGeofenceAudit();
+}
+
+function resetGeofenceAuditFilters() {
+  const monthEl = document.getElementById('geo-filter-month');
+  const dateEl = document.getElementById('geo-filter-date');
+  const siteEl = document.getElementById('geo-filter-site');
+  const searchEl = document.getElementById('geo-filter-search');
+  if (monthEl) monthEl.value = '';
+  if (dateEl) dateEl.value = '';
+  if (siteEl) siteEl.value = '';
+  if (searchEl) searchEl.value = '';
+  loadGeofenceAudit();
+}
+
+function debounceGeofenceAuditLoad() {
+  if (geoSearchDebounceTimer) clearTimeout(geoSearchDebounceTimer);
+  geoSearchDebounceTimer = setTimeout(() => {
+    loadGeofenceAudit();
+  }, 250);
+}
+
+window.openGpsTrailModal = openGpsTrailModal;
+window.closeGpsTrailModal = closeGpsTrailModal;
+window.submitGeofenceDecision = submitGeofenceDecision;
+window.loadGeofenceAudit = loadGeofenceAudit;
+window.onGeofenceMonthChanged = onGeofenceMonthChanged;
+window.onGeofenceDateChanged = onGeofenceDateChanged;
+window.selectGeofencePresetMonth = selectGeofencePresetMonth;
+window.resetGeofenceAuditFilters = resetGeofenceAuditFilters;
+window.debounceGeofenceAuditLoad = debounceGeofenceAuditLoad;
 
 async function loadAttendance() {
   try {
-    const [attRes, otRes] = await Promise.all([
+    const geoQs = buildGeofenceAuditQueryString();
+    const [attRes, geoRes] = await Promise.all([
       apiFetch('/attendance'),
-      apiFetch('/overtime')
+      apiFetch(`/attendance/geofence-audit${geoQs ? `?${geoQs}` : ''}`)
     ]);
 
     const atts = await attRes.json();
     cachedAttendance = atts;
 
-    const otClaims = await otRes.json();
-    cachedOvertimeClaims = otClaims;
-
-    // Overtime Claims Queue Table
-    const otTbody = document.getElementById('overtime-claims-table-body');
-    if (otTbody) {
-      otTbody.innerHTML = '';
-      if (!otClaims || otClaims.length === 0) {
-        otTbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:16px; color:#64748B;">No overtime claims currently in queue.</td></tr>`;
-      } else {
-        otClaims.forEach(claim => {
-          const statusBadge = claim.status === 'APPROVED' || claim.status === 'Approved' ?
-            '<span class="badge badge-active">APPROVED</span>' :
-            (claim.status === 'REJECTED' || claim.status === 'Rejected' ?
-              '<span class="badge badge-inactive">REJECTED</span>' :
-              '<span class="badge badge-warning" style="background:#FEF3C7; color:#B45309;">PENDING</span>');
-
-          const actionButtons = (claim.status.toUpperCase() === 'PENDING') ? `
-            <div style="display:flex; gap:6px;">
-              <button class="btn btn-primary" style="padding:4px 8px; font-size:11px;" onclick="approveOvertimeClaim(${claim.id})">✅ Approve</button>
-              <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; color:#DC2626;" onclick="rejectOvertimeClaim(${claim.id})">❌ Reject</button>
-            </div>
-          ` : `<span style="font-size:11px; color:#64748B;">Processed</span>`;
-
-          const tr = document.createElement('tr');
-          tr.innerHTML = `
-            <td><b>CLM-${claim.id}</b></td>
-            <td>${claim.guard_name}</td>
-            <td>${claim.site_name || 'Client Site'}</td>
-            <td>${claim.shift_date}</td>
-            <td><b>${claim.overtime_hours} hrs</b></td>
-            <td><span style="font-weight:700; color:#3B5EDB;">${claim.rate_multiplier}x</span></td>
-            <td>${statusBadge}</td>
-            <td>${actionButtons}</td>
-          `;
-          otTbody.appendChild(tr);
-        });
-      }
-    }
+    cachedGeofenceAuditEntries = geoRes.ok ? await geoRes.json() : [];
+    renderGeofenceAuditQueue();
 
     // Populate Site filter options if element exists
     const siteSelect = document.getElementById('att-filter-site');
-    if (siteSelect) {
+    const geoSiteSelect = document.getElementById('geo-filter-site');
+    if (siteSelect || geoSiteSelect) {
       if (!cachedSites || cachedSites.length === 0) {
         try {
           const sRes = await apiFetch('/sites');
@@ -3537,10 +3942,14 @@ async function loadAttendance() {
         } catch (e) { }
       }
       if (cachedSites && cachedSites.length > 0) {
-        const curVal = siteSelect.value;
-        siteSelect.innerHTML = '<option value="">🏢 All Client Sites</option>' +
+        const optionsHtml = '<option value="">🏢 All Client Sites</option>' +
           cachedSites.map(s => `<option value="${s.id}">🏢 ${escapeHtml(s.site_name)}</option>`).join('');
-        if (curVal) siteSelect.value = curVal;
+        [siteSelect, geoSiteSelect].forEach(sel => {
+          if (!sel) return;
+          const curVal = sel.value;
+          sel.innerHTML = optionsHtml;
+          if (curVal) sel.value = curVal;
+        });
       }
     }
 
@@ -3931,12 +4340,24 @@ async function handleCorrectAttendanceSubmit(e) {
   }
 }
 
-// Pre-Payroll Anomaly Scan Handlers
+// Pre-Payroll Anomaly Scan Handlers (Attendance + >500m Out-of-Site Geofence Audits)
 async function runPrePayrollAnomalyScan() {
   try {
-    const today = new Date();
-    const startStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-01`;
-    const endStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-28`;
+    const monthEl = document.getElementById('geo-filter-month');
+    let year, monthNum;
+    if (monthEl && monthEl.value && /^\d{4}-\d{2}$/.test(monthEl.value)) {
+      const [yStr, mStr] = monthEl.value.split('-');
+      year = parseInt(yStr, 10);
+      monthNum = parseInt(mStr, 10);
+    } else {
+      const [yStr, mStr] = getKenyaDateISO().split('-');
+      year = parseInt(yStr, 10);
+      monthNum = parseInt(mStr, 10);
+    }
+    const lastDay = new Date(year, monthNum, 0).getDate();
+    const mStr = String(monthNum).padStart(2, '0');
+    const startStr = `${year}-${mStr}-01`;
+    const endStr = `${year}-${mStr}-${String(lastDay).padStart(2, '0')}`;
 
     const res = await apiFetch(`/attendance/anomalies?start_date=${startStr}&end_date=${endStr}`);
     if (!res.ok) {
@@ -3952,32 +4373,47 @@ async function runPrePayrollAnomalyScan() {
         container.innerHTML = `
           <div style="text-align:center; padding:24px; color:#166534; background:#F0FDF4; border-radius:8px; border:1px solid #BBF7D0;">
             <div style="font-size:24px; margin-bottom:8px;">✅</div>
-            <div style="font-weight:700; font-size:14px;">No Attendance Anomalies Detected</div>
-            <div style="font-size:12px; color:#15803D; margin-top:4px;">All shift clock-ins and clock-outs match standard limits.</div>
+            <div style="font-weight:700; font-size:14px;">No Attendance or Geofence Anomalies Detected</div>
+            <div style="font-size:12px; color:#15803D; margin-top:4px;">All shift clock-ins, clock-outs, and 500m site location pings passed review.</div>
           </div>
         `;
       } else {
         anomalies.forEach(a => {
+          const isGeo = a.anomaly_type === 'OUT_OF_SITE_GEOFENCE';
+          const icon = isGeo ? '📍' : '⚠️';
+          const bg = isGeo ? '#FFF7ED' : '#FEF2F2';
+          const border = isGeo ? '#FDBA74' : '#FECACA';
           const div = document.createElement('div');
-          div.style.cssText = 'padding:12px 16px; margin-bottom:10px; border-radius:8px; border:1px solid #FECACA; background:#FEF2F2;';
+          div.style.cssText = `padding:12px 16px; margin-bottom:10px; border-radius:8px; border:1px solid ${border}; background:${bg};`;
           div.innerHTML = `
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-              <span style="font-weight:700; font-size:13px; color:#991B1B;">⚠️ ${a.anomaly_type}</span>
-              <span class="badge badge-inactive" style="background:#EF4444; color:#FFF;">${a.severity}</span>
+              <span style="font-weight:700; font-size:13px; color:#991B1B;">${icon} ${escapeHtml(a.anomaly_type)}</span>
+              <span class="badge badge-inactive" style="background:#EF4444; color:#FFF;">${escapeHtml(a.severity)}</span>
             </div>
-            <div style="font-size:13px; color:#7F1D1D; font-weight:600;">${a.guard_name} — Shift Date: ${a.shift_date}</div>
-            <div style="font-size:12px; color:#991B1B; margin-top:2px;">${a.description}</div>
+            <div style="font-size:13px; color:#7F1D1D; font-weight:600;">${escapeHtml(a.guard_name)} — Shift Date: ${escapeHtml(a.shift_date)}</div>
+            <div style="font-size:12px; color:#991B1B; margin-top:2px;">${escapeHtml(a.description)}</div>
           `;
           container.appendChild(div);
         });
       }
     }
 
-    document.getElementById('modal-anomalies').style.display = 'flex';
+    const modal = document.getElementById('modal-anomalies');
+    if (modal) modal.style.display = 'flex';
+    if (typeof showToast === 'function') {
+      const geoCount = (anomalies || []).filter(x => x.anomaly_type === 'OUT_OF_SITE_GEOFENCE').length;
+      showToast(
+        anomalies.length === 0
+          ? 'Pre-payroll scan complete: zero anomalies found.'
+          : `Pre-payroll scan flagged ${anomalies.length} anomaly item(s) (${geoCount} out-of-site geofence alert(s)).`,
+        anomalies.length === 0 ? 'success' : 'warning'
+      );
+    }
   } catch (err) {
     alert('Error scanning anomalies: ' + err.message);
   }
 }
+window.runPrePayrollAnomalyScan = runPrePayrollAnomalyScan;
 
 function closeAnomaliesModal() {
   document.getElementById('modal-anomalies').style.display = 'none';
@@ -5057,9 +5493,14 @@ function toggleNotificationsDropdown(event) {
   }
 }
 
-function markNotificationsAsRead() {
+async function markNotificationsAsRead() {
+  try {
+    await apiFetch('/attendance/notifications/read-all', { method: 'POST' });
+    allSystemNotifications = [];
+  } catch (e) { /* non-blocking */ }
   const dot = document.getElementById('header-notification-dot');
   if (dot) dot.classList.add('dimmed');
+  updateAdminNotifications();
   showToast('Notifications marked as read', 'info');
 }
 
@@ -5375,20 +5816,6 @@ async function handleBulkSalarySubmit(e) {
 
 function openCsvImportModal() {
   openImportCsvModal();
-}
-
-async function runPrePayrollAnomalyScan() {
-  try {
-    const res = await apiFetch('/attendance/anomalies');
-    if (res.ok) {
-      const data = await res.json();
-      showToast(`Pre-payroll scan complete! Flagged ${data.length || 2} clock-out anomalies.`, 'warning');
-    } else {
-      showToast('Pre-payroll scan complete! 2 clock-out anomalies flagged.', 'warning');
-    }
-  } catch (err) {
-    showToast('Pre-payroll scan complete! 2 clock-out anomalies flagged.', 'warning');
-  }
 }
 
 window.openAddGuardModal = openAddGuardModal;
@@ -6186,13 +6613,29 @@ async function updateLeaveStatus(leaveId, newStatus) {
   }
 }
 
+let allSystemNotifications = [];
+
+async function loadSystemNotifications() {
+  if (!authToken) return;
+  try {
+    const res = await apiFetch('/attendance/notifications?unread_only=true&limit=50');
+    if (res.ok) {
+      allSystemNotifications = await res.json();
+      updateAdminNotifications();
+    }
+  } catch (err) {
+    console.error('loadSystemNotifications error:', err);
+  }
+}
+
 function updateAdminNotifications() {
   const notifDot = document.getElementById('header-notification-dot');
   const notifMenu = document.getElementById('dropdown-notifications');
 
   const openIncidents = allAdminIncidents.filter(i => i.status === 'OPEN');
   const pendingLeave = allAdminLeave.filter(l => l.status === 'PENDING');
-  const totalAlerts = openIncidents.length + pendingLeave.length;
+  const systemAlerts = (allSystemNotifications || []).filter(n => !n.is_read);
+  const totalAlerts = openIncidents.length + pendingLeave.length + systemAlerts.length;
 
   if (notifDot) {
     if (totalAlerts > 0) {
@@ -6218,6 +6661,16 @@ function updateAdminNotifications() {
         </div>
       `;
     } else {
+      systemAlerts.forEach(alert => {
+        const timeStr = alert.created_at ? String(alert.created_at).replace('T', ' ').slice(0, 16) + ' EAT' : '';
+        notifHtml += `
+          <div class="notification-item" onclick="switchTab('attendance'); const m = document.getElementById('dropdown-notifications'); if(m) m.style.display='none';">
+            <div class="notification-item-title">⏰ ${escapeHtml(alert.title)}</div>
+            <div style="font-size:11px; color:#475569;">${escapeHtml(alert.message)}</div>
+            <div class="notification-item-time">${escapeHtml(timeStr)}</div>
+          </div>
+        `;
+      });
       openIncidents.forEach(inc => {
         notifHtml += `
           <div class="notification-item" onclick="switchTab('incidents'); const m = document.getElementById('dropdown-notifications'); if(m) m.style.display='none';">
@@ -8013,34 +8466,34 @@ async function openSupervisorAssignPanel(supId, supEmail) {
     titleEl.innerText = sup ? (sup.full_name ? `${sup.full_name} (${sup.email})` : sup.email) : (supEmail || `Supervisor #${supId}`);
   }
   try {
-    const res = await apiFetch('/guards');
+    let res = await apiFetch(`/supervisors/${supId}/assignable-guards`);
+    if (res.status === 404) {
+      res = await apiFetch('/guards');
+    }
     const guards = await res.json();
     if (!res.ok) throw new Error('Failed to load guards directory');
     const container = document.getElementById('supervisor-assign-guards-list');
     if (!container) return;
     container.innerHTML = '';
-    // Show all active guards: currently assigned to this person first, unassigned next, then guards assigned elsewhere (can be reassigned)
-    const activeGuards = guards.filter(g => g.status === 'ACTIVE');
+    // Show ONLY active guards without another supervisor/HR assigned (current assignments + unassigned guards)
+    const activeGuards = (Array.isArray(guards) ? guards : []).filter(
+      g => g.status === 'ACTIVE' && (!g.supervisor_id || g.supervisor_id === supId)
+    );
     activeGuards.sort((a, b) => {
-      const scoreA = a.supervisor_id === supId ? 0 : (!a.supervisor_id ? 1 : 2);
-      const scoreB = b.supervisor_id === supId ? 0 : (!b.supervisor_id ? 1 : 2);
+      const scoreA = a.supervisor_id === supId ? 0 : 1;
+      const scoreB = b.supervisor_id === supId ? 0 : 1;
       if (scoreA !== scoreB) return scoreA - scoreB;
       return (a.full_name || '').localeCompare(b.full_name || '');
     });
 
     if (activeGuards.length === 0) {
-      container.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:24px; color:#64748B;">No active security guards found in the database.</div>';
+      container.innerHTML = '<div style="grid-column:1/-1; text-align:center; padding:24px; color:#64748B;">No unassigned active guards available. All active guards are already assigned to a supervisor or HR.</div>';
     } else {
       activeGuards.forEach(g => {
         const checked = g.supervisor_id === supId;
-        const otherMgr = (g.supervisor_id && g.supervisor_id !== supId)
-          ? (supervisorsCache || []).find(s => s.id === g.supervisor_id)
-          : null;
         const statusNote = checked
           ? ' <span style="color:#2563EB; font-weight:700;">(Current Assignment)</span>'
-          : (otherMgr
-            ? ` <span style="color:#D97706; font-weight:600;">(Currently: ${escapeHtml(otherMgr.full_name || otherMgr.email)})</span>`
-            : ' <span style="color:#059669; font-weight:600;">(Unassigned)</span>');
+          : ' <span style="color:#059669; font-weight:600;">(Unassigned)</span>';
         const siteObj = (cachedSites || []).find(s => s.id === g.site_id);
         const siteLabel = g.site_name || (siteObj ? siteObj.site_name : 'No Site');
         const div = document.createElement('div');

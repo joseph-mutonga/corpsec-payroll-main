@@ -200,3 +200,44 @@ def test_clock_in_uses_kenya_eat_timezone(client, db, monkeypatch):
     data = resp.json()
     assert data["shift_date"] == "2026-11-29"
     assert data["actual_clock_in"].startswith("2026-11-29T17:47:00")
+
+
+def test_offline_clock_in_and_out_preserves_captured_gps_and_timestamp(client, db, monkeypatch):
+    """Offline queued clock-in/out keeps original satellite GPS coords and tap timestamp on later sync."""
+    from application.backend.app.api.v1 import attendance as att_api
+    from application.backend.app.models.site import Site
+
+    guard_headers = get_guard_headers(client)
+    guard = db.query(Guard).filter(Guard.employee_number == "CS-00452").first()
+    site = db.query(Site).filter(Site.id == (guard.primary_site_id or 1)).first()
+    if site:
+        site.latitude = -1.2921
+        site.longitude = 36.8219
+        site.geofence_radius = 200.0
+        db.commit()
+
+    # Guard tapped Clock In offline at 06:15 EAT inside site geofence, synced later at 08:30 EAT
+    sync_time = datetime(2026, 11, 28, 8, 30, 0)
+    monkeypatch.setattr(att_api, "now_eat", lambda: sync_time)
+    monkeypatch.setattr(att_api, "today_eat", lambda: sync_time.date())
+
+    captured_in = "2026-11-28T06:15:22+03:00"
+    resp_in = client.post(
+        f"/api/v1/attendance/clock-in?shift_id=1&latitude=-1.2921&longitude=36.8219&accuracy=11&recorded_at={captured_in.replace('+', '%2B')}&offline_queued=true",
+        headers=guard_headers,
+    )
+    assert resp_in.status_code == 200, resp_in.text
+    in_data = resp_in.json()
+    assert in_data["actual_clock_in"].startswith("2026-11-28T06:15:22")
+    assert "Queued offline at 06:15 EAT" in (in_data["notes"] or "")
+
+    # Syncing offline Clock Out later at 08:30 with captured time 08:05 computes hours accurately
+    captured_out = "2026-11-28T08:05:00+03:00"
+    resp_out = client.post(
+        f"/api/v1/attendance/clock-out?recorded_at={captured_out.replace('+', '%2B')}&offline_queued=true",
+        headers=guard_headers,
+    )
+    assert resp_out.status_code == 200, resp_out.text
+    out_data = resp_out.json()
+    assert out_data["actual_clock_out"].startswith("2026-11-28T08:05:00")
+    assert "Clock-out queued offline at 08:05 EAT" in (out_data["notes"] or "")

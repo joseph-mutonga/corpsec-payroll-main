@@ -368,6 +368,26 @@ def sync_db_schema():
                             except Exception as c_err:
                                 print(f"Notice adding {cname} to {tbl}: {c_err}")
 
+            # Sync GuardLocationLog 500m geofence audit columns
+            if "guard_location_logs" in existing_tables:
+                loc_cols = [c["name"] for c in insp.get_columns("guard_location_logs")]
+                loc_sync = [
+                    ("site_id", "INTEGER NULL"),
+                    ("distance_meters", "FLOAT NULL"),
+                    ("geofence_status", "VARCHAR(32) DEFAULT 'WITHIN_SITE'"),
+                    ("audit_status", "VARCHAR(32) DEFAULT 'AUTO_OK'"),
+                    ("audit_notes", "VARCHAR(500) NULL"),
+                    ("reviewed_by_user_id", "INTEGER NULL"),
+                    ("reviewed_at", "DATETIME NULL"),
+                ]
+                for cname, ctype in loc_sync:
+                    if cname not in loc_cols:
+                        try:
+                            db_conn.execute(text(f"ALTER TABLE guard_location_logs ADD COLUMN {cname} {ctype};"))
+                            db_conn.commit()
+                        except Exception as l_err:
+                            print(f"Notice adding {cname} to guard_location_logs: {l_err}")
+
         Base.metadata.create_all(bind=engine)
     except Exception as ge:
         print(f"Engine-level schema sync notice: {ge}")
