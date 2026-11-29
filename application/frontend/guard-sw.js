@@ -8,7 +8,7 @@
  * - API security: Strict bypass for /api/* (never caches auth/OTP/payroll/personal data).
  */
 
-const GUARD_SW_VERSION = '20261129_v6';
+const GUARD_SW_VERSION = '20261129_v7';
 const GUARD_SHELL_CACHE = `corpsec-guard-shell-${GUARD_SW_VERSION}`;
 const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
 const GUARD_SYNC_TAG = 'corpsec-guard-sync';

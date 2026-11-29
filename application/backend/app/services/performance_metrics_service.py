@@ -304,23 +304,34 @@ class PerformanceMetricsService:
                 f"| #{s['workload_rank']} | **{s['full_name']}** | {s['assigned_sites_count']} | {s['assigned_guards_count']} | {s['guard_attendances_count']} | {s['guard_total_hours_worked']} hrs | {s['incidents_count']} | {s['total_session_hours']:.2f} hrs | **{s['composite_workload_score']}** |"
             )
 
+        top_hours_sup = by_hours[0] if by_hours else None
+        top_workload_sup = by_workload[0] if by_workload else None
+
+        top_hours_line = (
+            f"     * By System Hours: {top_hours_sup['full_name']} leads among supervisors with "
+            f"{top_hours_sup['total_session_hours']:.2f} active engagement hours logged across {top_hours_sup['active_sessions_count']} session(s)."
+            if top_hours_sup else
+            "     * By System Hours: No field supervisors registered in the database."
+        )
+        top_scope_line = (
+            f"     * By Operational Field Scope: {top_workload_sup['full_name']} manages {top_workload_sup['assigned_sites_count']} client site(s) "
+            f"and {top_workload_sup['assigned_guards_count']} supervised guard(s) (Workload Score: {top_workload_sup['composite_workload_score']})."
+            if top_workload_sup else
+            "     * By Operational Field Scope: No supervisor field scope data available."
+        )
+
         lines.extend([
             "",
             "### ANALYTICAL GROUNDING INSTRUCTIONS FOR SUPERVISOR PERFORMANCE:",
             "1. When answering 'which supervisor is more hardworking' or ranking supervisors:",
-            "   - Lead with a clear, ranked evaluation using both available database dimensions:",
-            "     * By System Hours: John Kimene Kimani leads among supervisors with 8.13 active engagement hours logged across sessions.",
-            "     * By Operational Field Scope: Joseph Kimani manages the largest site portfolio (3 client sites: Karen Commercial, Westlands, Upper Hill), while John Kimene Kimani oversees 2 guards.",
-            "   - State the exact date range evaluated (e.g. 'Over the last 30 days, evaluated from user session telemetry tracking since 2026-11-10...').",
-            "   - Provide the warning/caveat: 'Note: Hours stayed in the system measures active web dashboard engagement. Field supervisors also spend significant operational time on-site conducting guard inspections and physical site patrols, which occurs outside the web dashboard.'",
-            "2. When the user follows up with 'based that arguments by hours stayed in the system' or asks strictly for hours:",
-            "   - Rank supervisors strictly by hours stayed in the system as detailed in the first table above:",
-            "     1. John Kimene Kimani: 8.13 hours (1 active session, last active 2026-11-23).",
-            "     2. Remaining supervisors (Joseph Kimani, Alex Omondi, Harrison Wachira, David Mwangi, etc.): 0.00 hours.",
-            "   - Note that session telemetry tracking began on November 10, 2026, and field supervisors without web sessions operate on field deployment registers.",
-            "3. When asked for hours for a specific supervisor 'this week' or by name:",
-            "   - Look up the specific supervisor in the table and state their exact hours, session count, and last active time.",
-            "4. NEVER say 'I cannot determine staff productivity or hard work as metrics are not tracked' — use the verified metrics above!"
+            "   - Lead with a clear, ranked evaluation strictly using the live database metrics above:",
+            top_hours_line,
+            top_scope_line,
+            f"   - State the exact date range evaluated ({start_str} to {end_str}, telemetry tracking since {track_start}).",
+            "   - Provide the operational caveat: 'Note: Hours stayed in the system measures active web dashboard engagement. Field supervisors also spend operational time on-site conducting guard inspections and physical patrols outside the web dashboard.'",
+            "2. When asked strictly for hours stayed in the system, cite the exact rows from the RANKING BY ACTIVE HOURS STAYED IN SYSTEM table above.",
+            "3. When asked for hours for a specific supervisor by name, report their exact hours, session count, and last active timestamp from the live table above.",
+            "4. NEVER invent names or numbers not present in the database tables above."
         ])
 
         return "\n".join(lines)

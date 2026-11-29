@@ -6,7 +6,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
-from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr, get_current_user
+from application.backend.app.api.deps import (
+    get_db, require_admin, require_admin_or_hr, require_admin_or_supervisor, get_current_user
+)
 from application.backend.app.core.phone import validate_kenyan_phone, kenyan_phone_variants, normalize_kenyan_phone
 from application.backend.app.core.security import get_password_hash
 from application.backend.app.core.login_security import login_security_store
@@ -373,6 +375,17 @@ def get_next_guard_employee_number(
     }
 
 
+def _get_supervisor_site_ids(db: Session, supervisor_user_id: int) -> List[int]:
+    return [s[0] for s in db.query(Site.id).filter(Site.supervisor_id == supervisor_user_id).all()]
+
+
+def _is_guard_assigned_to_supervisor(db: Session, guard: Guard, supervisor_user_id: int) -> bool:
+    if guard.supervisor_id == supervisor_user_id:
+        return True
+    sup_site_ids = _get_supervisor_site_ids(db, supervisor_user_id)
+    return bool(guard.primary_site_id and guard.primary_site_id in sup_site_ids)
+
+
 @router.get("/{guard_id}", response_model=GuardDetailResponse)
 def get_guard_detail(
     guard_id: int,
@@ -388,12 +401,11 @@ def get_guard_detail(
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
 
-    if current_user.role == UserRole.GUARD.value and current_user.guard_id != guard_id:
+    role_upper = (current_user.role or "").upper()
+    if role_upper == UserRole.GUARD.value and current_user.guard_id != guard_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to view other guard profiles")
-    if current_user.role == UserRole.SUPERVISOR.value:
-        sup_site_ids = [s[0] for s in db.query(Site.id).filter(Site.supervisor_id == current_user.id).all()]
-        is_assigned = (guard.supervisor_id == current_user.id) or (guard.primary_site_id in sup_site_ids if sup_site_ids else False)
-        if not is_assigned:
+    if role_upper == UserRole.SUPERVISOR.value:
+        if not _is_guard_assigned_to_supervisor(db, guard, current_user.id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to view profiles of guards not assigned to you")
 
     return _format_guard_detail(guard)
@@ -404,7 +416,7 @@ def update_guard_profile(
     guard_id: int,
     payload: GuardUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    actor: User = Depends(require_admin_or_supervisor)
 ):
     """Update guard profile information and persist all changes to database."""
     guard = db.query(Guard).options(
@@ -415,7 +427,32 @@ def update_guard_profile(
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
 
+    is_supervisor = (actor.role or "").upper() == UserRole.SUPERVISOR.value
+    if is_supervisor and not _is_guard_assigned_to_supervisor(db, guard, actor.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unauthorized to amend profiles of guards not assigned to you"
+        )
+
     update_data = payload.model_dump(exclude_unset=True)
+
+    # Supervisors cannot alter payroll/compensation, banking, statutory, or supervisory assignments
+    if is_supervisor:
+        restricted_supervisor_fields = {
+            "basic_salary", "payment_method", "mpesa_number", "bank_name", "bank_account",
+            "kra_pin", "nssf_number", "shif_number", "supervisor_id", "is_super_guard",
+            "employee_number",
+        }
+        for rf in restricted_supervisor_fields:
+            update_data.pop(rf, None)
+
+        if "site_id" in update_data and update_data["site_id"] is not None:
+            new_site_val = update_data["site_id"]
+            if new_site_val != guard.primary_site_id and new_site_val not in _get_supervisor_site_ids(db, actor.id):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Supervisors can only assign guards to sites they supervise."
+                )
 
     # Guard against accidental null writes on non-nullable columns
     non_nullable_fields = {
@@ -530,9 +567,9 @@ def update_guard_profile(
     guard.updated_at = datetime.now()
 
     audit_entry = AuditLog(
-        user_id=admin.id,
-        user_name=admin.email,
-        role=admin.role,
+        user_id=actor.id,
+        user_name=actor.email,
+        role=actor.role,
         action="UPDATE_GUARD",
         target_entity="Guard",
         target_id=str(guard.id),

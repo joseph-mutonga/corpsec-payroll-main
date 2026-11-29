@@ -176,6 +176,9 @@ def test_geofence_audit_replaces_overtime_queue_ui(client):
     assert 'id="geofence-audit-table-body"' in html
     assert 'id="geo-filter-month"' in html
     assert 'id="geo-filter-date"' in html
+    assert 'id="geo-threshold-input"' in html
+    assert 'id="geo-threshold-save-btn"' in html
+    assert 'id="geo-perimeter-badge"' in html
     assert 'id="modal-gps-trail"' in html
     assert 'id="overtime-claims-table-body"' not in html
 
@@ -183,10 +186,24 @@ def test_geofence_audit_replaces_overtime_queue_ui(client):
     assert js_resp.status_code == 200
     assert "renderGeofenceAuditQueue" in js_resp.text
     assert "loadGeofenceAudit" in js_resp.text
+    assert "saveGeofenceThresholdSetting" in js_resp.text
+    assert "updateGeofenceThresholdLabels" in js_resp.text
     assert "selectGeofencePresetMonth" in js_resp.text
     assert "openGpsTrailModal" in js_resp.text
     assert "submitGeofenceDecision" in js_resp.text
     assert "OUT_OF_SITE_GEOFENCE" in js_resp.text
+
+    # Supervisor visibility restrictions for payroll & advance buttons/tabs
+    assert 'id="btn-upload-advances-top"' in html
+    assert 'id="btn-run-payroll-top"' in html
+    assert 'id="sidebar-section-financial"' in html
+    assert "btnUploadAdvTop.style.display = 'none'" in js_resp.text
+    assert "btnRunPayrollTop.style.display = 'none'" in js_resp.text
+    assert "finSectionTitle.style.display = 'none'" in js_resp.text
+    assert 'id="amend-guard-salary-group"' in html
+    assert 'id="amend-guard-pay-banking-section"' in html
+    assert 'id="amend-guard-statutory-section"' in html
+    assert "openAmendGuardModal" in js_resp.text
 
 
 def test_subdomain_login_separation_hooks(client):

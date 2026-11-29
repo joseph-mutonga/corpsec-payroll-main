@@ -9,10 +9,27 @@ from application.backend.app.models.audit import AuditLog
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.guard_location import GuardLocationLog
 from application.backend.app.models.notification import SystemNotification
+from application.backend.app.models.setting import Setting
 from application.backend.app.models.shift import Shift
 from application.backend.app.models.site import Site
 
 SITE_GEOFENCE_AUDIT_METERS = 500.0
+GEOFENCE_AUDIT_SETTING_KEY = "geofence_audit_threshold_meters"
+
+
+def get_geofence_audit_threshold_meters(db: Optional[Session]) -> float:
+    """Return the configured geofence perimeter threshold in meters (default 500m)."""
+    if db is None:
+        return SITE_GEOFENCE_AUDIT_METERS
+    row = db.query(Setting).filter(Setting.key == GEOFENCE_AUDIT_SETTING_KEY).first()
+    if row and row.value is not None:
+        try:
+            val = float(str(row.value).strip())
+            if 10.0 <= val <= 50000.0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    return SITE_GEOFENCE_AUDIT_METERS
 
 
 def calculate_haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -140,19 +157,24 @@ def scan_pre_payroll_anomalies(db: Session, start_date: date, end_date: date, gu
                 "description": f"Guard {gname} logged {att.regular_hours + att.overtime_hours} hours on {att.shift_date}."
             })
 
-    # Scan out-of-site (>500m) GPS location alerts in period (excluding HR-approved entries)
+    # Scan out-of-site (> configured threshold) GPS location alerts in period (excluding HR-approved entries)
+    threshold_m = get_geofence_audit_threshold_meters(db)
     range_start = datetime.combine(start_date, time.min)
     range_end = datetime.combine(end_date, time.max)
     loc_query = db.query(GuardLocationLog).filter(
         GuardLocationLog.recorded_at >= range_start,
         GuardLocationLog.recorded_at <= range_end,
-        GuardLocationLog.geofence_status == "OUT_OF_SITE",
         GuardLocationLog.audit_status != "APPROVED",
     )
     if guard_ids is not None:
         loc_query = loc_query.filter(GuardLocationLog.guard_id.in_(guard_ids))
 
-    out_pings = loc_query.all()
+    candidate_pings = loc_query.all()
+    out_pings = [
+        p for p in candidate_pings
+        if (p.distance_meters is not None and float(p.distance_meters) > threshold_m)
+        or (p.distance_meters is None and p.geofence_status == "OUT_OF_SITE")
+    ]
     grouped_out: Dict[tuple, Dict[str, Any]] = {}
     for ping in out_pings:
         pdate = ping.recorded_at.date()
@@ -188,7 +210,7 @@ def scan_pre_payroll_anomalies(db: Session, start_date: date, end_date: date, gu
             "severity": "CRITICAL" if (bucket["flagged"] or max_m > 1000 or mins >= 10) else "WARNING",
             "description": (
                 f"Guard {gname} logged {bucket['ping_count']} out-of-site GPS ping(s) "
-                f"(~{mins} min) up to {max_m}m away from '{sname}' (>500m geofence)."
+                f"(~{mins} min) up to {max_m}m away from '{sname}' (>{int(round(threshold_m))}m geofence)."
             ),
         })
 

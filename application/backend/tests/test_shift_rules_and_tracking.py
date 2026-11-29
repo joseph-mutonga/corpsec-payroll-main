@@ -590,3 +590,253 @@ def test_geofence_audit_historical_month_and_date_retrieval(client, db):
     dates_found = {row["recorded_at"][:10] for row in range_logs.json()}
     assert "2026-10-14" in dates_found
     assert "2026-07-09" in dates_found
+
+
+def test_configurable_geofence_threshold_by_hr_supervisor_and_admin(client, db):
+    """
+    Verify HR, Supervisor, and System Admin can set the geofence perimeter threshold
+    (replacing fixed 500m), Guards are blocked (403), and /geofence-audit + anomalies re-evaluate live.
+    """
+    uid = uuid.uuid4().hex[:6].lower()
+    hr_user = User(
+        full_name="Geo Settings HR",
+        email=f"geo.hr.{uid}@corpsec.co.ke",
+        phone=f"0744{uid[:6]}",
+        role=UserRole.HR.value,
+        password_hash=get_password_hash("Hr@123456"),
+        status=UserStatus.ACTIVE.value,
+    )
+    sup_user = User(
+        full_name="Geo Settings Sup",
+        email=f"geo.sup.{uid}@corpsec.co.ke",
+        phone=f"0755{uid[:6]}",
+        role=UserRole.SUPERVISOR.value,
+        password_hash=get_password_hash("Sup@123456"),
+        status=UserStatus.ACTIVE.value,
+    )
+    db.add_all([hr_user, sup_user])
+    db.commit()
+    db.refresh(hr_user)
+    db.refresh(sup_user)
+
+    hr_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': str(hr_user.id), 'email': hr_user.email, 'role': hr_user.role, 'user_id': hr_user.id})}"}
+    sup_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': str(sup_user.id), 'email': sup_user.email, 'role': sup_user.role, 'user_id': sup_user.id})}"}
+    admin_headers = _get_admin_headers(client)
+    guard_headers = _get_guard_headers(client, "CS-00452", "Guard@123456")
+
+    # Guard must be rejected with 403
+    g_deny = client.post("/api/v1/attendance/geofence-settings", json={"threshold_meters": 300}, headers=guard_headers)
+    assert g_deny.status_code == 403
+
+    # Create a ~930m log row
+    guard = db.query(Guard).filter(Guard.employee_number == "CS-00452").first()
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first()
+    site.latitude = -1.286389
+    site.longitude = 36.817223
+    db.commit()
+
+    shift_day = date(2026, 9, 12)
+    att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=guard.shift_id,
+        shift_date=shift_day,
+        actual_clock_in=datetime.combine(shift_day, datetime.min.time()).replace(hour=6),
+        actual_clock_out=datetime.combine(shift_day, datetime.min.time()).replace(hour=18),
+        regular_hours=12.0,
+        status="PRESENT",
+    )
+    db.add(att)
+    db.flush()
+    db.add(GuardLocationLog(
+        guard_id=guard.id,
+        attendance_id=att.id,
+        site_id=site.id,
+        latitude=-1.278000,  # ~933m north
+        longitude=36.817223,
+        accuracy=10.0,
+        distance_meters=933.0,
+        geofence_status="OUT_OF_SITE",
+        audit_status="PENDING_REVIEW",
+        recorded_at=datetime.combine(shift_day, datetime.min.time()).replace(hour=9, minute=0),
+        synced_at=now_eat(),
+        offline_queued=False,
+        source="AUTO_2MIN",
+    ))
+    db.commit()
+
+    # HR sets perimeter to 1000m -> 933m becomes WITHIN_SITE cleanly
+    r_hr = client.post("/api/v1/attendance/geofence-settings", json={"threshold_meters": 1000}, headers=hr_headers)
+    assert r_hr.status_code == 200, r_hr.text
+    assert r_hr.json()["threshold_meters"] == 1000.0
+
+    audit_1000 = client.get("/api/v1/attendance/geofence-audit?shift_date=2026-09-12", headers=hr_headers)
+    assert audit_1000.status_code == 200
+    assert audit_1000.json()[0]["geofence_status"] == "WITHIN_SITE"
+    assert audit_1000.json()[0]["threshold_meters"] == 1000.0
+
+    # Supervisor tightens perimeter to 300m -> 933m becomes OUT_OF_SITE again
+    r_sup = client.put("/api/v1/attendance/geofence-settings", json={"threshold_meters": 300}, headers=sup_headers)
+    assert r_sup.status_code == 200, r_sup.text
+    assert r_sup.json()["threshold_meters"] == 300.0
+
+    audit_300 = client.get("/api/v1/attendance/geofence-audit?shift_date=2026-09-12", headers=admin_headers)
+    assert audit_300.status_code == 200
+    assert audit_300.json()[0]["geofence_status"] == "OUT_OF_SITE"
+    assert audit_300.json()[0]["threshold_meters"] == 300.0
+
+    # Restore default 500m cleanly as Admin
+    r_reset = client.post("/api/v1/attendance/geofence-settings", json={"threshold_meters": 500}, headers=admin_headers)
+    assert r_reset.status_code == 200
+    assert client.get("/api/v1/attendance/geofence-settings", headers=admin_headers).json()["threshold_meters"] == 500.0
+
+
+def test_supervisor_blocked_from_payroll_and_salary_advances_api(client, db):
+    """Verify Supervisors cannot access Payroll, Salary Advances, or Payment Schedule APIs (403)."""
+    uid = uuid.uuid4().hex[:6].lower()
+    sup_user = User(
+        full_name="RBAC Sup",
+        email=f"rbac.sup.{uid}@corpsec.co.ke",
+        phone=f"0766{uid[:6]}",
+        role=UserRole.SUPERVISOR.value,
+        password_hash=get_password_hash("Sup@123456"),
+        status=UserStatus.ACTIVE.value,
+    )
+    db.add(sup_user)
+    db.commit()
+    db.refresh(sup_user)
+
+    sup_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': str(sup_user.id), 'email': sup_user.email, 'role': sup_user.role, 'user_id': sup_user.id})}"}
+
+    for method, url in [
+        ("GET", "/api/v1/payroll/periods"),
+        ("POST", "/api/v1/payroll/1/calculate"),
+        ("GET", "/api/v1/payroll/guard/1/records"),
+        ("GET", "/api/v1/salary-advances"),
+        ("GET", "/api/v1/salary-advances/summary"),
+        ("GET", "/api/v1/payments/reconciliation/1"),
+        ("GET", "/api/v1/payments/bank/template"),
+    ]:
+        r = client.request(method, url, headers=sup_headers)
+        assert r.status_code == 403, f"Expected 403 for SUPERVISOR on {method} {url}, got {r.status_code}"
+
+
+def test_supervisor_can_amend_assigned_guard_file_but_not_unassigned(client, db):
+    """
+    Verify Supervisors can amend personal/deployment file fields of guards assigned to them
+    (or stationed at their supervised sites), cannot alter salary/bank/statutory fields,
+    and receive 403 when trying to amend an unassigned guard or move a guard to an unassigned site.
+    """
+    uid = uuid.uuid4().hex[:6].lower()
+    sup_a = User(
+        full_name="Sup Amend A",
+        email=f"sup.amend.a.{uid}@corpsec.co.ke",
+        phone=f"0771{uid[:6]}",
+        role=UserRole.SUPERVISOR.value,
+        password_hash=get_password_hash("Sup@123456"),
+        status=UserStatus.ACTIVE.value,
+    )
+    sup_b = User(
+        full_name="Sup Amend B",
+        email=f"sup.amend.b.{uid}@corpsec.co.ke",
+        phone=f"0772{uid[:6]}",
+        role=UserRole.SUPERVISOR.value,
+        password_hash=get_password_hash("Sup@123456"),
+        status=UserStatus.ACTIVE.value,
+    )
+    db.add_all([sup_a, sup_b])
+    db.commit()
+    db.refresh(sup_a)
+    db.refresh(sup_b)
+
+    shift = db.query(Shift).first()
+    site_a = Site(
+        site_name=f"SupA Site {uid}",
+        location="Westlands",
+        client_name="Client A",
+        supervisor_id=sup_a.id,
+        basic_salary=15000.0,
+        daily_rate=1200.0,
+    )
+    site_b = Site(
+        site_name=f"SupB Site {uid}",
+        location="Karen",
+        client_name="Client B",
+        supervisor_id=sup_b.id,
+        basic_salary=15000.0,
+        daily_rate=1200.0,
+    )
+    db.add_all([site_a, site_b])
+    db.commit()
+    db.refresh(site_a)
+    db.refresh(site_b)
+
+    assigned_guard = Guard(
+        employee_number=f"CS-SA-{uid}",
+        full_name="Assigned Guard Old",
+        phone=f"0781{uid[:6]}",
+        national_id=f"NSA-{uid}",
+        hire_date=date(2026, 1, 10),
+        basic_salary=18000.0,
+        primary_site_id=site_a.id,
+        shift_id=shift.id,
+        supervisor_id=sup_a.id,
+        kra_pin="A999999999Z",
+        status="ACTIVE",
+    )
+    unassigned_guard = Guard(
+        employee_number=f"CS-SB-{uid}",
+        full_name="Unassigned Guard",
+        phone=f"0782{uid[:6]}",
+        national_id=f"NSB-{uid}",
+        hire_date=date(2026, 1, 10),
+        basic_salary=18000.0,
+        primary_site_id=site_b.id,
+        shift_id=shift.id,
+        supervisor_id=sup_b.id,
+        status="ACTIVE",
+    )
+    db.add_all([assigned_guard, unassigned_guard])
+    db.commit()
+    db.refresh(assigned_guard)
+    db.refresh(unassigned_guard)
+
+    sup_a_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': str(sup_a.id), 'email': sup_a.email, 'role': sup_a.role, 'user_id': sup_a.id})}"}
+
+    # 1. Assigned guard amend succeeds and strips restricted salary/statutory fields
+    res_ok = client.put(
+        f"/api/v1/guards/{assigned_guard.id}",
+        json={
+            "full_name": "Assigned Guard Updated",
+            "education_level": "Diploma in Security",
+            "emergency_contact_name": "Jane Doe",
+            "emergency_contact_phone": "0711223344",
+            "next_of_kin": "Jane Doe",
+            "basic_salary": 99999.0,
+            "kra_pin": "HACKED",
+        },
+        headers=sup_a_headers,
+    )
+    assert res_ok.status_code == 200, res_ok.text
+    updated = res_ok.json()
+    assert updated["full_name"] == "Assigned Guard Updated"
+    assert updated["education_level"] == "Diploma in Security"
+    assert updated["emergency_contact_name"] == "Jane Doe"
+    assert updated["basic_salary"] == pytest.approx(18000.0, 0.01)
+    assert updated["kra_pin"] == "A999999999Z"
+
+    # 2. Moving assigned guard to another supervisor's site fails (403)
+    res_bad_site = client.put(
+        f"/api/v1/guards/{assigned_guard.id}",
+        json={"site_id": site_b.id},
+        headers=sup_a_headers,
+    )
+    assert res_bad_site.status_code == 403
+
+    # 3. Amending unassigned guard fails (403)
+    res_unassigned = client.put(
+        f"/api/v1/guards/{unassigned_guard.id}",
+        json={"full_name": "Tampered"},
+        headers=sup_a_headers,
+    )
+    assert res_unassigned.status_code == 403

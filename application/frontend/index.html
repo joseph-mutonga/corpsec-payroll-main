@@ -27,7 +27,7 @@
     html.is-admin-host #guard-root-login-container { display: none !important; }
     html.is-admin-host #unified-login-form { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261129_v7" defer></script>
+  <script src="/static/js/app.js?v=20261129_v10" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -343,7 +343,7 @@
       <li class="nav-item" onclick="switchTab('sites')">🏢 Client Sites & Rates</li>
       <li class="nav-item" onclick="switchTab('shifts')">📅 Shift Roster</li>
 
-      <div class="sidebar-section-title">FINANCIAL</div>
+      <div class="sidebar-section-title" id="sidebar-section-financial">FINANCIAL</div>
       <li class="nav-item" onclick="switchTab('expenses')">💸 Expenses & Petty Cash</li>
       <li class="nav-item" onclick="switchTab('invoices')">🧾 Site Invoices</li>
       <li class="nav-item" onclick="switchTab('clients')">🤝 Clients & Contracts</li>
@@ -456,7 +456,7 @@
         </div>
 
         <!-- Header Quick Action: Bulk Upload Advances -->
-        <button class="btn btn-secondary" onclick="openUploadSalaryAdvancesModal(true)"
+        <button class="btn btn-secondary" id="btn-upload-advances-top" onclick="openUploadSalaryAdvancesModal(true)"
           style="background:#ECFDF5; border-color:#A7F3D0; color:#065F46; font-weight:700; display:inline-flex; align-items:center; gap:6px; padding:8px 14px; font-size:13px;"
           title="Bulk Upload Mid-Month Salary Advances Excel / CSV">
           <span>📊</span> Upload Advances
@@ -1902,12 +1902,12 @@
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
           <div>
             <h2 style="font-size:16px; font-weight:700;">Daily Attendance Logs &amp; Shift Location Audit</h2>
-            <div style="font-size:12px; color:#64748B;">Monitor shift logs, audit 2-minute GPS tracking against 500m site geofences, and run pre-payroll anomaly checks.</div>
+            <div style="font-size:12px; color:#64748B;">Monitor shift logs, audit 2-minute GPS tracking against <span id="geo-subtitle-threshold">500m</span> site geofences, and run pre-payroll anomaly checks.</div>
           </div>
           <div style="display:flex; gap:10px;">
             <button class="btn btn-primary" style="font-size:13px;" onclick="openManualAttendanceModal()">➕ Log Manual
               Shift</button>
-            <button class="btn btn-secondary" style="font-size:13px;" onclick="runPrePayrollAnomalyScan()">🔍 Scan
+            <button class="btn btn-secondary" id="btn-scan-prepayroll-anomalies" style="font-size:13px;" onclick="runPrePayrollAnomalyScan()">🔍 Scan
               Pre-Payroll Anomalies</button>
           </div>
         </div>
@@ -1917,10 +1917,17 @@
           style="background:#FFF; border:1px solid #CBD5E1; border-radius:12px; padding:16px 20px; margin-bottom:24px;">
           <div
             style="font-size:14px; font-weight:700; color:#1E293B; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-            <div style="display:flex; align-items:center; gap:8px;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <span>📍 Geofence &amp; Out-of-Site Location Alerts</span>
-              <span
+              <span id="geo-perimeter-badge"
                 style="font-size:11px; font-weight:600; background:#FEF2F2; color:#B91C1C; border:1px solid #FECACA; padding:2px 8px; border-radius:12px;">500m Site Perimeter • 2-Min GPS Audit</span>
+              <div style="display:inline-flex; align-items:center; gap:6px; background:#F8FAFC; border:1px solid #CBD5E1; border-radius:8px; padding:3px 8px;" title="Set by System Admin, HR, or Supervisor">
+                <label for="geo-threshold-input" style="font-size:11.5px; font-weight:700; color:#334155; margin:0; white-space:nowrap;">Perimeter (m):</label>
+                <input type="number" id="geo-threshold-input" min="10" max="50000" step="10" value="500"
+                  style="width:72px; padding:3px 6px; font-size:12px; font-weight:700; border:1px solid #CBD5E1; border-radius:6px; text-align:center;"
+                  aria-label="Geofence perimeter in meters">
+                <button type="button" id="geo-threshold-save-btn" class="btn btn-primary" style="padding:3px 9px; font-size:11.5px;" onclick="saveGeofenceThresholdSetting()">Save</button>
+              </div>
             </div>
             <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
               <button type="button" id="geo-filter-all" class="btn btn-primary" style="padding:4px 10px; font-size:11.5px;" onclick="setGeofenceAuditFilter('ALL')">All Shifts</button>
@@ -8599,7 +8606,7 @@
               <select id="amend-guard-shift-select" class="form-control"></select>
             </div>
           </div>
-          <div>
+          <div id="amend-guard-supervisor-group">
             <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Assigned
               Supervisor / HR Manager</label>
             <select id="amend-guard-supervisor-select" class="form-control">
@@ -8607,7 +8614,7 @@
             </select>
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-            <div>
+            <div id="amend-guard-salary-group">
               <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Monthly
                 Basic Salary (KES)</label>
               <input type="number" id="amend-guard-salary" class="form-control"
@@ -8627,7 +8634,7 @@
               <input type="checkbox" id="amend-guard-is-reliever"> 🔄 Mark Guard as Reliever (Floating Coverage Guard)
             </label>
           </div>
-          <div
+          <div id="amend-guard-super-guard-group"
             style="background:#F0FDF4; border:1px solid #BBF7D0; padding:10px 12px; border-radius:8px; margin-top:8px;">
             <label
               style="font-size:12px; font-weight:700; display:flex; align-items:center; gap:8px; cursor:pointer; color:#166534;">
@@ -8638,7 +8645,7 @@
               Uncheck this box to immediately remove this guard as a Super Guard and revoke all site clock-in mandates.
             </div>
           </div>
-          <div style="border-top:1px solid #E2E8F0; padding-top:12px;">
+          <div id="amend-guard-pay-banking-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
             <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">Payment
               &amp; Banking Details</label>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
@@ -8669,7 +8676,7 @@
               </div>
             </div>
           </div>
-          <div style="border-top:1px solid #E2E8F0; padding-top:12px;">
+          <div id="amend-guard-statutory-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
             <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">Statutory
               Registration</label>
             <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px;">
@@ -8690,7 +8697,7 @@
               </div>
             </div>
           </div>
-          <div style="border-top:1px solid #E2E8F0; padding-top:12px;">
+          <div id="amend-guard-academic-emergency-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
             <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">🎓 Academic
               Qualification & 🆘 Emergency Contact</label>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:10px;">

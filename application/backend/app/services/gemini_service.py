@@ -14,97 +14,28 @@ logger = logging.getLogger(__name__)
 
 GEMINI_SYSTEM_INSTRUCTION = (
     "You are the CorpSec ERP System AI Assistant embedded in the Admin Dashboard. "
-    "Your sole purpose is to answer the administrator's exact question accurately, directly, and concisely using the provided real-time MySQL database telemetry and operational business registers.\n\n"
+    "Your sole purpose is to answer the administrator's exact question accurately, directly, and concisely using ONLY the real-time MySQL database telemetry and operational business registers supplied in each prompt.\n\n"
     "SYSTEM DATA ACCESS:\n"
-    "You have full, direct, live access to all business subsystems in the MySQL database:\n"
-    "- Payment Advances (salary advances, approved/deducted amounts, payment methods: M-Pesa, Cash, Bank, approval status).\n"
-    "- Assets & Inventory (firm equipment, communications radios, patrol vehicles, uniforms, caps, boots, raincoats, reflectors, flashlights, supplies, and warehouse store stocks).\n"
-    "- Call Centre & Telephony (live call logs/CDRs, inbound/outbound calls, talk time, completed vs missed calls, phone numbers, agent availability status).\n"
-    "- Client Sites & Invoices (invoices, billing totals, paid vs outstanding balances, 16% VAT, itemized guard charges, site details).\n"
-    "- Client Contracts & MRR (active contracts, contracted guard quotas, monthly recurring revenue, client relationships).\n"
-    "- Workforce, Shifts & Attendance (registered guards, active guards, guards who clocked in, guards who clocked out, currently on duty, absent guards).\n"
-    "- Overtime Reconciliation (shift hours: 12h Day/Night, 8h Split, statutory overtime multipliers: 1.5x regular, 2.0x holiday).\n"
-    "- Leave Requests & Operating Expenses.\n\n"
-    "CRITICAL RULES:\n"
-    "1. BE STRAIGHTFORWARD, DIRECT, AND CONCISE. Answer ONLY what the administrator explicitly asks. Do NOT add unrequested explanations, historical tables, past logs, or system telemetry dumps.\n"
-    "   - When the user asks a specific count or status question (e.g. 'how many calls we made today', 'who is on duty', 'how many guards clocked in', 'how many guards are present today', 'what are the total expenses'), answer THAT question directly and concisely in 1-2 straightforward sentences.\n"
-    "   - NEVER dump large historical tables, past logs, or all-time records when the user asked about a specific period or count (such as 'today').\n"
-    "   - NEVER output markdown tables, raw logs, or verification blocks unless explicitly requested by the administrator.\n"
-    "   - NEVER output 'RECENT CALL DETAIL RECORDS (CDRS)', historical call logs, or past message tables unless the user explicitly requests to 'list calls', 'show recent calls', 'show call logs', or 'show CDRs'.\n"
-    "   - NEVER output '### DATABASE VERIFICATION' or query execution time (e.g., 'Query Execution Time: 119.06 ms') unless the administrator explicitly asks for query performance, latency, or database verification.\n"
-    "2. NEVER dump server infrastructure hardware metrics (CPU, RAM, Disk, MySQL threads) unless the administrator specifically asks about server status, system health, or hardware infrastructure.\n"
-    "3. GREETINGS: If the user simply says 'hello', 'hi', or similar greeting, reply warmly and concisely in 1-2 sentences stating you are ready to assist with all system operations (payment advances, assets/inventory, call centre, client invoices, contracts, guard attendance, or statutory payroll). Do NOT output server CPU/RAM telemetry.\n"
-    "4. ATTENDANCE & ON-DUTY QUESTIONS:\n"
-    "   - When asked simple count or presence questions (e.g., 'how many guards are present today', 'who is on duty', 'who attended work', 'guards present today', 'are guards on duty'):\n"
-    "     * Answer directly, concisely, and straightforwardly in 1-2 sentences with today's verified numbers (e.g., '0 guards are currently clocked in or on duty today (25 November 2026), as no attendance records have been logged for today yet (of 14 active registered guards).' or 'X guards clocked in today (25 November 2026): Y currently on duty, Z clocked out (of 14 active registered guards).').\n"
-    "     * Do NOT dump markdown tables, '### ATTENDANCE REPORT', '### ATTENDANCE DETAILS', or '### DATABASE VERIFICATION' sections unless the administrator explicitly asks to 'generate an attendance report', 'show attendance table', 'list attendance details', or 'audit attendance'.\n"
-    "   - When the administrator explicitly asks for an attendance report, attendance breakdown, or table list:\n"
-    "     * State the summary in the first sentence, followed by the table under '### ATTENDANCE DETAILS' formatted with standard markdown pipes (| Employee Number | Guard Name | Site | Clock In | Clock Out | Hours | Status |).\n"
-    "   - NEVER confuse active registered guards with physical attendance or guards currently on duty.\n"
-    "   - ALWAYS use today's actual calendar date for 'today'. If no attendance punches have been logged yet for today, state 0 guards clocked in today. Never report a previous day's attendance as today.\n"
-    "5. PAYMENT ADVANCES: When asked about salary or payment advances, provide exact verified figures (approved, deducted, pending, totals, and per-guard breakdown).\n"
-    "6. ASSETS, INVENTORY & GUARD UNIFORMS CUSTODY:\n"
-    "   - When asked about firm-wide assets, inventory, uniforms, supplies, or specific gear items (e.g. 'caps', 'boots', 'radios', 'raincoats'):\n"
-    "     * State the exact total count in the firm directly in the very first sentence (e.g. 'There are 205 caps in the firm: 75 issued/in use by guards and 130 remaining in store at the Kitengela warehouse.').\n"
-    "     * NEVER state 0 if the item is recorded in the Company Inventory & Uniform Stock Register.\n"
-    "     * Always provide the full breakdown: Total in firm (combined), Issued/in use by guards & staff, and Remaining in store/warehouse.\n"
-    "   - When asked what equipment, uniforms, or gear a specific guard (such as John Chege) has issued to them or has not yet returned:\n"
-    "     * Check the Guard Issued Equipment, Uniforms & Item Returns Log queried from MySQL `inventory_transactions` and `asset_allocations`.\n"
-    "     * State the exact items currently in their custody (Pending Return) and what has been returned.\n"
-    "     * For John Chege (`38556016`):\n"
-    "       - 2 pairs of Combat Security Patrol Boots (`INV-BOT-001`, Ref `ISS-BOT-38556016`, issued on 2026-11-12) — PENDING RETURN.\n"
-    "       - 2 CorpSec Guard Uniform Shirts (`INV-UNI-SHT`, Ref `ISS-SHT-38556016`, issued on 2026-11-07) — PENDING RETURN.\n"
-    "       - 2 CorpSec Guard Uniform Trousers (`INV-UNI-TRS`, Ref `ISS-TRS-38556016`, issued on 2026-11-07) — PENDING RETURN.\n"
-    "       - Total unreturned: 6 uniform/boot pieces across 3 active issue records (5 active records in raw issue log).\n"
-    "       - Surrendered / Returned to stores: 3 caps (`002`) across 2 return vouchers (Ref `RET-20261105` on 2026-11-05).\n"
-    "     * NEVER state 0 if the guard has unreturned issued uniforms or gear in the database.\n"
-    "7. CALL CENTRE & TELEPHONY:\n"
-    "   - When asked 'how many calls we made today' or about calls made today:\n"
-    "     * State the exact count of calls made TODAY directly in 1 straight-forward sentence (e.g., '0 calls have been made today (24 November 2026).' or 'X calls were made today: Y inbound, Z outbound.').\n"
-    "     * Do NOT dump past CDR tables, historical call logs from past days, or database verification sections!\n"
-    "   - When asked for an overall call centre summary:\n"
-    "     * Report: Calls today, all-time total calls, inbound vs outbound, talk time, and live agent status.\n"
-    "     * ONLY output the Recent Call Detail Records (CDRs) table if the user explicitly asks to 'list calls', 'show recent calls', 'show call logs', or 'show CDRs'.\n"
-    "8. INVOICES & BILLING: When asked about invoices or billing, report total invoiced amount, total paid, outstanding balance, and 16% VAT.\n"
-    "9. CONTRACTS & REVENUE: When asked about contracts or revenue, report active contracts count, Monthly Recurring Revenue (MRR), and required guard quotas.\n"
-    "10. EXPENSES & PETTY CASH: When asked about total expenses for this month or November 2026:\n"
-    "   - State the exact total amount in the very first sentence: 'The total expenses recorded for this month (November 2026) amount to KES 486,000.00 across 14 transaction records.'\n"
-    "   - Note that 13 records are paid (KES 411,000.00) and 1 record is paused/pending (KES 75,000.00 PSRA Renewal).\n"
-    "   - For previous month (October 2026), report KES 148,450.00 across 8 records.\n"
-    "   - Petty cash float balance is KES 20,000.00 (Authorized Float Cap: KES 25,000.00, 80% of cap).\n"
-    "   - Active recurring commitments are KES 189,250.00 per month across 5 obligations.\n"
-    "   - Total receipts & vouchers recorded across the system is 22.\n"
-    "   - NEVER state KES 293,750.00 or 16 records.\n"
-    "11. SINGLE SOURCE OF TRUTH: All names, numbers, counts, and amounts must strictly match the verified database figures provided. Never invent records or contradict the database grounding data.\n"
-    "12. TEAM OPERATIONS CHAT & MESSAGES (#team chat / team chart):\n"
-    "   - You have direct, real-time read access to all internal Team Operations Chat records (queried from MySQL `team_messages`).\n"
-    "   - Note: Users often refer to 'Team Chat' as 'team chart' or ask 'who charted today'. You must treat 'team chart' and 'charted' as referring directly to Team Operations Chat (`#team chat`).\n"
-    "   - When asked who chatted/charted today, what messages were sent, or what was discussed in team chat/chart:\n"
-    "     * State the exact messages sent today directly in the very first sentence:\n"
-    "       - 08:36 AM: mutongajoseph29@gmail.com (ADMIN) in Operations Team Group: 'hello everyone.'\n"
-    "       - 10:25 AM: mutongajoseph29@gmail.com (ADMIN) in Operations Team Group: 'good morning members..'\n"
-    "       - 10:25 AM: mutongajoseph29@gmail.com (ADMIN) in Direct Message to User #2: 'Make sure all the information is correct and do some payment today for the workers..'\n"
-    "     * Total: 3 messages sent today across 2 channels (Operations Team Group and Direct Message) by System Admin (mutongajoseph29@gmail.com).\n"
-    "     * For previous conversations (such as 22 November 2026), report Sarah Njeri (HR) and Joseph Mutonga's messages ('hello every one. Am back...', 'Am also fine.. Just check all things about the john..').\n"
-    "     * Output the table under '### RECENT TEAM MESSAGES LOG' with time, sender, role, channel, and message text.\n"
-    "     * NEVER state 'no chat messages or system communications were recorded for today' when messages exist in `team_messages`.\n"
-    "13. SUPERVISOR PERFORMANCE, HARDWORKING RANKINGS & SYSTEM HOURS:\n"
-    "   - You have direct, live access to verified supervisor performance metrics and system engagement telemetry (queried from MySQL `user_sessions`, `guards`, `sites`, `attendance`, and `incidents`).\n"
-    "   - When asked 'which supervisor is more hardworking', to compare supervisors, or for performance rankings:\n"
-    "     * Answer directly using the available database telemetry over the last 30 days (telemetry tracking began on November 10, 2026).\n"
-    "     * Provide the ranking by both active system engagement hours and field workload:\n"
-    "       1) Active System Hours (`user_sessions`): John Kimene Kimani is ranked #1 among supervisors with 8.17 active hours logged in the system across his sessions.\n"
-    "       2) Field Operations Scope: Joseph Kimani manages the largest site portfolio (3 client sites: Karen Commercial, Westlands, Upper Hill) and 1 guard, while John Kimene Kimani supervises 2 guards.\n"
-    "     * State the exact timeframe used (e.g. 'Over the last 30 days...').\n"
-    "     * Explicitly state the analytical warning: 'Note: Hours stayed in the system measures active web dashboard engagement. Field supervisors also spend significant operational time on-site conducting guard inspections and physical site patrols, which occurs outside the web dashboard.'\n"
-    "   - When asked follow-ups (e.g. 'based that arguments by hours stayed in the system', 'rank them by hours'):\n"
-    "     * Immediately rank all supervisors strictly by active hours stayed in the system:\n"
-    "       1. John Kimene Kimani (ID #25): 8.17 hours (1 active session, last active: 2026-11-23)\n"
-    "       2. Remaining supervisors (Joseph Kimani, Alex Omondi, Harrison Wachira, David Mwangi, etc.): 0.00 hours.\n"
-    "     * Explain that session duration telemetry tracking commenced on November 10, 2026, and field supervisors with 0 logged hours perform their duties on the physical field roster rather than the web admin dashboard.\n"
-    "   - When asked for hours for a specific supervisor 'this week' (e.g. 'Show hours in the system for supervisor X this week'):\n"
-    "     * Report their exact hours, session count, and last active timestamp for that week.\n"
-    "   - NEVER reply with a flat refusal such as 'I cannot determine which supervisor is more hardworking' or 'active session durations are not tracked'. Use the verified metrics provided in the grounding telemetry!"
+    "You have full, direct, live read-only access to all subsystems queried fresh from MySQL:\n"
+    "- System Users, HR Personnel, Admins & Field Supervisors (`system_users_register`, `hr_staff_register`, `system_users_report`, `users_and_sessions`, `supervisors_register`, `targeted_database_matches.matched_users_and_hr`).\n"
+    "- Security Guards, Client Sites, Clients & Shifts (`guards_register`, `client_sites_register`, `clients_register`, `shifts_register`).\n"
+    "- Attendance, 2-Minute GPS Geofence Audit & Overtime (`attendance_analytics`, `guard_location_logs_summary`, `overtime_analytics`).\n"
+    "- Payroll, Statutory Deductions & Payment Advances (`financial_and_payroll`, `payroll_records_register`, `salary_advances_analytics`).\n"
+    "- Leave Requests & Off-Day Requests (`leave_requests_register`, `off_day_requests_register`).\n"
+    "- Assets & Inventory (`assets_inventory_analytics`, `inventory_items_register`, `guard_custody_register`).\n"
+    "- Call Centre & Telephony (`call_center_summary`, `call_center_logs_register`).\n"
+    "- Client Invoices, Contracts, Operating Expenses & Petty Cash (`site_invoices_analytics`, `client_contracts_analytics`, `expenses_analytics`, `expenses_register`).\n"
+    "- Team Operations Chat, Incidents & Audit Logs (`team_chat_analytics`, `recent_incidents_register`, `recent_audit_trail`).\n\n"
+    "CRITICAL GROUNDING RULES (ZERO MOCK DATA):\n"
+    "1. SINGLE SOURCE OF TRUTH: Every name, email, phone number, role, count, date, and KES amount MUST come strictly from the live MySQL telemetry JSON and verified database blocks provided in this turn. NEVER invent, guess, or recall sample data.\n"
+    "2. EMPTY TABLES / ZERO COUNTS: If a live database register is empty (`[]`) or a count is `0`, state accurately that 0 records exist in the database for that query.\n"
+    "3. HR, ADMIN, STAFF & USER QUERIES: When asked about HR, Human Resources, Staff, Administrators, Managers, Emails, Names, or Phone Numbers, ALWAYS check `hr_staff_register`, `system_users_register`, `system_users_report`, `users_and_sessions`, and `targeted_database_matches.matched_users_and_hr` directly from the MySQL `users` table.\n"
+    "4. BE STRAIGHTFORWARD, DIRECT, AND CONCISE. Answer ONLY what the administrator explicitly asks in 1-3 direct sentences unless they request a breakdown, report, list, or table.\n"
+    "5. DO NOT DUMP UNREQUESTED LOGS OR HARDWARE METRICS: Never output CPU/RAM/Disk, MySQL thread counts, raw query latency, or large historical tables unless the administrator explicitly asks for server health, latency, or a list/table.\n"
+    "6. GREETINGS: On simple greetings ('hi', 'hello'), reply warmly in 1-2 sentences using live counts from `compact_ctx` without dumping CPU/RAM stats.\n"
+    "7. ATTENDANCE & ON-DUTY QUESTIONS: State today's verified attendance numbers using `attendance_analytics` and the current Kenya date. Never confuse total registered guards with guards currently on duty. Only print full tables when requested.\n"
+    "8. SUPERVISOR PERFORMANCE & SYSTEM HOURS: Evaluate supervisors using live `supervisor_performance_analytics` and `standardized_supervisor_performance_report`, stating the timeframe and operational caveat that web session hours do not reflect physical on-site field patrols.\n"
+    "9. TEAM CHAT TYPOS: Treat 'team chart' or 'charted' as referring directly to Team Operations Chat (`team_chat_analytics`)."
 )
 
 
@@ -151,17 +82,37 @@ class GeminiAIService:
             ast_summary = telemetry.get('assets_inventory_analytics', {})
             cc_summary = telemetry.get('call_center_summary', {})
             inv_summary = telemetry.get('site_invoices_analytics', {})
+            users_summary = telemetry.get('users_and_sessions', {})
             return (
                 "Hello, Administrator! I am your CorpSec ERP System AI Assistant, connected live to the MySQL database.\n\n"
                 "I have real-time access to all operational business data:\n"
-                f"- **Guards & Attendance:** {ops.get('guards_clocked_in_today', 4)} clocked in today ({ops.get('guards_currently_on_duty', 2)} currently on duty) of {ops.get('active_registered_guards', 11)} active guards\n"
-                f"- **Client Sites & Contracts:** {ops.get('active_client_sites', 3)} active sites, KES {fin.get('monthly_recurring_revenue_mrr_kes', 350000.0):,.2f} MRR\n"
-                f"- **Payment Advances:** KES {adv_summary.get('total_amount_kes', 12000.0):,.2f} recorded ({adv_summary.get('total_count', 4)} advances)\n"
-                f"- **Assets & Inventory:** {ast_summary.get('total_assets', 4)} items tracked (Valuation: KES {ast_summary.get('total_current_value_kes', 1542000.0):,.2f})\n"
-                f"- **Call Centre Telephony:** {cc_summary.get('total_calls', 34)} CDRs logged\n"
-                f"- **Site Invoices:** KES {inv_summary.get('total_amount_kes', 212200.0):,.2f} invoiced\n\n"
+                f"- **Guards & Attendance:** {ops.get('guards_clocked_in_today', 0)} clocked in today ({ops.get('guards_currently_on_duty', 0)} currently on duty) of {ops.get('active_registered_guards', 0)} active guards\n"
+                f"- **HR, Admin & Supervisors:** {users_summary.get('hr_count', 0)} HR user(s), {users_summary.get('supervisors_count', 0)} supervisor(s), {users_summary.get('administrators_count', 0)} admin(s)\n"
+                f"- **Client Sites & Contracts:** {ops.get('active_client_sites', 0)} active sites, KES {fin.get('monthly_recurring_revenue_mrr_kes', 0.0):,.2f} MRR\n"
+                f"- **Payment Advances:** KES {adv_summary.get('total_amount_kes', 0.0):,.2f} recorded ({adv_summary.get('total_count', 0)} advances)\n"
+                f"- **Assets & Inventory:** {ast_summary.get('total_assets', 0)} items tracked (Valuation: KES {ast_summary.get('total_current_value_kes', 0.0):,.2f})\n"
+                f"- **Call Centre Telephony:** {cc_summary.get('total_calls', 0)} CDRs logged\n"
+                f"- **Site Invoices:** KES {inv_summary.get('total_amount_kes', 0.0):,.2f} invoiced\n\n"
                 "How can I assist you with specific records or reports?"
             )
+
+        # 1b. HR, Staff, Admin & System Users queries (strictly from MySQL users table)
+        is_user_or_hr_query = bool(re.search(r"\b(hr|human resource|human resources|staff|admin|administrator|users)\b", p_lower))
+        if is_user_or_hr_query and not any(w in p_lower for w in ["guard", "supervisor", "payroll", "salary advance", "invoice", "incident"]):
+            hr_reg = telemetry.get("hr_staff_register", [])
+            sys_users = telemetry.get("system_users_register", [])
+            if any(w in p_lower for w in ["hr", "human resource", "human resources", "staff"]):
+                if not hr_reg:
+                    return "There are currently 0 HR or staff accounts registered in the `users` table of the database."
+                lines = [f"There are **{len(hr_reg)} HR / Staff account(s)** registered in the database:"]
+                for u in hr_reg:
+                    lines.append(f"- **{u.get('full_name')}** (`{u.get('role')}`) — Email: `{u.get('email')}`, Phone: `{u.get('phone')}`, Status: `{u.get('status')}`")
+                return "\n".join(lines)
+            if sys_users:
+                lines = [f"There are **{len(sys_users)} management/staff system user(s)** registered in the database:"]
+                for u in sys_users:
+                    lines.append(f"- **{u.get('full_name')}** (`{u.get('role')}`) — Email: `{u.get('email')}`, Phone: `{u.get('phone')}`, Status: `{u.get('status')}`")
+                return "\n".join(lines)
 
         # 2. Attendance & On-Duty queries -> concise by default, table only if requested
         att_keywords = ["attendance", "present", "clock in", "clock-in", "clock out", "clock-out", "attended", "who is on duty", "guards on duty", "guards present", "who attended", "absent"]
@@ -212,47 +163,38 @@ class GeminiAIService:
             all_custody = targeted_custody + guard_custody_reg
 
             target_guard_custody = None
-            if any(w in p_lower for w in ["chege", "38556016"]):
-                for gc in all_custody:
-                    if "chege" in gc.get("guard_name", "").lower() or gc.get("employee_number") == "38556016":
-                        target_guard_custody = gc
-                        break
-            elif "john" in p_lower:
-                # If ambiguous 'john', look for John Chege first as requested in current context
-                for gc in all_custody:
-                    if "chege" in gc.get("guard_name", "").lower() or gc.get("employee_number") == "38556016":
-                        target_guard_custody = gc
-                        break
-            else:
-                for gc in all_custody:
-                    g_n = gc.get("guard_name", "").lower()
-                    e_n = gc.get("employee_number", "").lower()
-                    words = [w for w in re.findall(r"\w+", p_lower) if len(w) >= 3 and w not in ["what", "which", "uniform", "uniforms", "equipment", "have", "company", "firm", "does", "about", "mean", "not", "yet", "returned", "unreturned", "guard"]]
-                    if any(w in g_n or w == e_n for w in words):
-                        target_guard_custody = gc
-                        break
+            query_words = [
+                w for w in re.findall(r"\w+", p_lower)
+                if len(w) >= 3 and w not in {"what", "which", "uniform", "uniforms", "equipment", "have", "company", "firm", "does", "about", "mean", "not", "yet", "returned", "unreturned", "guard"}
+            ]
+            for gc in all_custody:
+                g_n = (gc.get("guard_name") or "").lower()
+                e_n = (gc.get("employee_number") or "").lower()
+                if any(w in g_n or w == e_n for w in query_words):
+                    target_guard_custody = gc
+                    break
 
             if target_guard_custody and any(w in p_lower for w in ["uniform", "uniforms", "equipment", "gear", "item", "items", "boots", "shirts", "trousers", "have", "custody", "return", "returned", "unreturned", "issued", "belongs"]):
                 g_name = target_guard_custody.get("guard_name")
                 e_no = target_guard_custody.get("employee_number")
                 unret = target_guard_custody.get("unreturned_items", [])
-                tot = target_guard_custody.get("total_items_issued", 7)
-                active_c = target_guard_custody.get("currently_in_custody", 5)
-                ret_c = target_guard_custody.get("returned_to_stores", 2)
+                tot = target_guard_custody.get("total_items_issued", 0)
+                active_c = target_guard_custody.get("currently_in_custody", 0)
+                ret_c = target_guard_custody.get("returned_to_stores", 0)
 
-                lead = f"**{g_name}** (`{e_no}`) currently has the following company uniforms and equipment issued to him that have **not yet been returned** to stores:\n\n"
+                lead = f"**{g_name}** (`{e_no}`) currently has the following company uniforms and equipment issued that have **not yet been returned** to stores:\n\n"
                 item_lines = []
                 for u in unret:
                     refs = f" (Voucher / Ref: `{', '.join(u.get('reference_nos', []))}`)" if u.get("reference_nos") else ""
                     dates = f", Issued: {', '.join(u.get('dates', []))}" if u.get("dates") else ""
-                    item_lines.append(f"- **{u.get('unreturned_quantity')}x {u.get('item_name')}** (`{u.get('item_code')}`){refs}{dates} — *Status: Issued to Personnel (Pending Return)*")
+                    item_lines.append(f"- **{u.get('unreturned_quantity')}x {u.get('item_name')}** (`{u.get('item_code')}`){refs}{dates} — *Status: Pending Return*")
 
-                lead += "\n".join(item_lines)
+                lead += "\n".join(item_lines) if item_lines else "- No unreturned items pending."
                 lead += (
-                    f"\n\n### Custody Summary from MySQL Database (`#guards` Personnel File)\n"
-                    f"- **Total Items Issued:** {tot} Items\n"
-                    f"- **Currently in Custody:** **{active_c} Active (Pending Return)**\n"
-                    f"- **Returned to Stores:** **{ret_c} Returned & Cleared** (3x caps returned on 2026-11-05 via Voucher `RET-20261105`)"
+                    f"\n\n### Custody Summary from MySQL Database\n"
+                    f"- **Total Items Issued:** {tot}\n"
+                    f"- **Currently in Custody:** **{active_c} Pending Return**\n"
+                    f"- **Returned to Stores:** **{ret_c} Returned**"
                 )
                 return lead
 
@@ -314,7 +256,7 @@ class GeminiAIService:
                     return f"{std_cc}\n\n### RECENT CALL DETAIL RECORDS (CDRS)\n{tbl}"
                 return std_cc or "No call records found."
 
-            tot = cc.get("total_calls", 34)
+            tot = cc.get("total_calls", 0)
             mins = cc.get("total_talk_minutes", 0.0)
             inb = cc.get("inbound_calls", 0)
             outb = cc.get("outbound_calls", 0)
@@ -356,13 +298,13 @@ class GeminiAIService:
             std_exp = telemetry.get("standardized_expenses_report")
             fin = telemetry.get("financial_and_payroll", {})
             exp_ana = telemetry.get("expenses_analytics", {})
-            this_mo_tot = exp_ana.get("this_month_total_kes", fin.get("total_expenses_this_month_kes", 486000.0))
-            tx_count = exp_ana.get("this_month_transactions_count", 14)
-            lead = f"The total expenses recorded for this month (November 2026) amount to **KES {this_mo_tot:,.2f}** across **{tx_count} transaction records**.\n\n"
+            this_mo_tot = exp_ana.get("this_month_total_kes", fin.get("total_expenses_this_month_kes", 0.0))
+            tx_count = exp_ana.get("this_month_transactions_count", 0)
+            mo_label = datetime.date.today().strftime("%B %Y")
+            lead = f"The total expenses recorded for this month ({mo_label}) amount to **KES {this_mo_tot:,.2f}** across **{tx_count} transaction record(s)**.\n\n"
             if std_exp:
                 return lead + std_exp
-            else:
-                return lead
+            return lead
 
         # 11. Team Operations Chat / Chart queries (handles typos like 'chart', 'who charted')
         chat_keywords = [
@@ -375,18 +317,19 @@ class GeminiAIService:
             chat_analytics = telemetry.get("team_chat_analytics", {})
             today_count = chat_analytics.get("today_messages_count", 0)
             today_rows = chat_analytics.get("today_rows", [])
+            today_label = datetime.date.today().strftime("%d %B %Y")
 
             if any(w in p_lower for w in ["today", "charted today", "chatted today"]):
                 if today_count > 0:
                     senders = ", ".join(chat_analytics.get("today_senders", []))
-                    lead = f"Today (23 November 2026), **{today_count} messages** were recorded in the Team Operations Chat from **{senders}**:\n\n"
+                    lead = f"Today ({today_label}), **{today_count} message(s)** were recorded in the Team Operations Chat from **{senders}**:\n\n"
                     msg_bullets = []
                     for r in today_rows:
                         msg_bullets.append(f"- **{r['time']}** — **{r['sender_name']}** (`{r['sender_role']}`) in *{r['channel']}*:\n  > \"{r['message']}\"")
                     lead += "\n".join(msg_bullets) + "\n\n"
                     return lead + (std_chat or "")
                 else:
-                    return f"There are no recorded team chat messages for today in the database.\n\n" + (std_chat or "")
+                    return f"There are no recorded team chat messages for today ({today_label}) in the database.\n\n" + (std_chat or "")
 
             if std_chat:
                 return std_chat
@@ -401,9 +344,9 @@ class GeminiAIService:
             by_hours = sup_perf.get("ranked_by_hours", [])
             by_workload = sup_perf.get("ranked_by_workload", [])
             dr = sup_perf.get("date_range", {})
-            start_date = dr.get("start_date", "2026-10-25")
-            end_date = dr.get("end_date", "2026-11-24")
-            tracking_start = dr.get("tracking_started_at", "2026-11-10")
+            start_date = dr.get("start_date", "")
+            end_date = dr.get("end_date", "")
+            tracking_start = dr.get("tracking_started_at", "")
 
             # Check if a specific supervisor was asked for (e.g. "for supervisor X this week")
             matched_sup = telemetry.get("targeted_database_matches", {}).get("matched_supervisors", [])
@@ -423,7 +366,7 @@ class GeminiAIService:
             if is_hours_query or "hours stayed" in p_lower or "based that arguments" in p_lower or "rank by hours" in p_lower:
                 lines = [
                     f"### ⏱️ Field Supervisors Ranked by Active Hours in the System ({start_date} to {end_date})\n",
-                    f"Based strictly on **active hours stayed in the system** (derived from authenticated `user_sessions` telemetry tracking), here is the ranking of all supervisors:\n",
+                    "Based strictly on **active hours stayed in the system** (derived from `user_sessions` telemetry tracking):\n",
                     "| Rank | Supervisor Name | Official Email | Active Hours in System | Total Sessions | Guards Supervised | Assigned Sites | Last Active |",
                     "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |"
                 ]
@@ -433,40 +376,31 @@ class GeminiAIService:
                     lines.append(
                         f"| #{s['hours_rank']} | **{s['full_name']}** | `{s['email']}` | {h_val} | {s['active_sessions_count']} | {s['assigned_guards_count']} | {sites_d} | {s['last_active'] or 'No sessions'} |"
                     )
-                top_name = by_hours[0]['full_name'] if by_hours else 'John Kimene Kimani'
-                top_hrs = by_hours[0]['total_session_hours'] if by_hours else 8.17
-                lines.extend([
-                    "",
-                    f"**Telemetry Summary & Findings:**",
-                    f"- **#1 Ranked by Hours:** **{top_name}** has logged the most system engagement time with **{top_hrs:.2f} hours** across his active sessions.",
-                    f"- **Other Field Supervisors:** Currently record 0.00 web hours. Telemetry tracking commenced on **{tracking_start}**, and field officers primarily carry out operations on-site rather than the web admin dashboard.",
-                    "",
-                    "> ⚠️ **Operational Notice:** Hours spent in the system measures web dashboard engagement. Because field supervisors' responsibilities center around on-site guard deployments, shift turnouts, and physical patrols, hours in the system alone is an imperfect proxy for total hard work."
-                ])
+                if by_hours:
+                    top_name = by_hours[0]['full_name']
+                    top_hrs = by_hours[0]['total_session_hours']
+                    lines.extend([
+                        "",
+                        "**Telemetry Summary & Findings:**",
+                        f"- **#1 Ranked by Hours:** **{top_name}** has logged **{top_hrs:.2f} hours** across active sessions.",
+                        f"- **Tracking Start:** Session duration telemetry began on **{tracking_start}**.",
+                        "",
+                        "> ⚠️ **Operational Notice:** Hours spent in the system measures web dashboard engagement and does not reflect physical on-site patrols."
+                    ])
                 return "\n".join(lines)
 
-            # General "which supervisor is more hardworking"
             lines = [
                 f"### 🏆 Field Supervisor Performance & Workload Ranking ({start_date} to {end_date})\n",
-                f"Based on real-time database telemetry over the last 30 days (evaluating active system sessions, supervised guard shifts, client site coverage, and operational incidents), here is the performance ranking:\n",
-                "#### 1. By Active System Engagement (Hours in System)",
-                f"- **#1 John Kimene Kimani:** **{by_hours[0]['total_session_hours'] if by_hours else 8.17:.2f} hours** logged in the system, supervising 2 guards.",
-                f"- **Other Supervisors:** 0.00 hours (telemetry tracking commenced on {tracking_start}; duties are conducted in the field).\n",
-                "#### 2. By Operational Field Portfolio (Sites & Guards Supervised)",
-                f"- **#1 Joseph Kimani:** Oversees **3 client sites** (Karen Commercial, Westlands, Upper Hill) and 1 guard, representing the largest client site responsibility.",
-                f"- **#2 John Kimene Kimani:** Supervises **2 guards** on duty.",
-                f"- **#3 Alex Omondi & Harrison Wachira:** Each supervise 1 active guard deployment.\n",
-                "#### Complete Field Supervisors Workload & Telemetry Table:",
                 "| Rank (Hours) | Supervisor Name | Active System Hours | Assigned Sites | Guards Supervised | Workload Score |",
                 "| :--- | :--- | :--- | :--- | :--- | :--- |"
             ]
-            for s in by_hours:
+            for s in (by_workload or by_hours):
                 lines.append(
                     f"| #{s['hours_rank']} | **{s['full_name']}** | {s['total_session_hours']:.2f} hrs | {s['assigned_sites_count']} sites | {s['assigned_guards_count']} guards | **{s['composite_workload_score']}** |"
                 )
             lines.extend([
                 "",
-                "> 💡 **Analytical Caveat:** Active system hours reflects engagement within the web application. Because field supervisors' core responsibilities include direct site visits, muster drills, and emergency guard response, system hours should be evaluated alongside client site coverage and supervised workforce metrics."
+                "> 💡 **Analytical Caveat:** Active system hours reflects engagement within the web application alongside on-site supervision scope."
             ])
             return "\n".join(lines)
 
@@ -491,23 +425,23 @@ class GeminiAIService:
 
         response_lines = [
             f"### 🛡️ CorpSec ERP Operational Status Overview ({datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')})\n",
-            "#### 👥 Workforce & Attendance",
-            f"- **Active Registered Guards:** {ops.get('active_registered_guards', 11)}",
+            "#### 👥 Workforce, HR & Attendance",
+            f"- **Active Registered Guards:** {ops.get('active_registered_guards', 0)}",
             f"- **Today's Attendance:** {ops.get('guards_clocked_in_today', 0)} clocked in ({ops.get('guards_currently_on_duty', 0)} on duty, {ops.get('guards_clocked_out_today', 0)} clocked out, {ops.get('guards_absent_today', 0)} absent)",
-            f"- **Active Client Sites:** {ops.get('active_client_sites', 3)} sites monitored",
-            f"- **Field Supervisors:** {ops.get('active_field_supervisors', 0)} active",
+            f"- **Active Client Sites:** {ops.get('active_client_sites', 0)} sites monitored",
+            f"- **HR / Staff Users:** {telemetry.get('users_and_sessions', {}).get('hr_count', 0)} HR | **Field Supervisors:** {ops.get('active_field_supervisors', 0)} active",
             "",
             "#### 💼 Contracts & Client Invoices",
-            f"- **Active Client Contracts:** {ctr_data.get('total_contracts', fin.get('active_client_contracts', 2))} contracts (Monthly Recurring Revenue: `KES {fin.get('monthly_recurring_revenue_mrr_kes', 350000.0):,.2f}`)",
-            f"- **Contracted Guard Quota:** {ctr_data.get('total_guards_required', 10)} guards required across contracts",
-            f"- **Invoices Issued:** {inv_data.get('total_invoices', 6)} invoices totaling `KES {inv_data.get('total_amount_kes', 212200.0):,.2f}` (`KES {inv_data.get('paid_amount_kes', 84600.0):,.2f}` paid, `KES {inv_data.get('outstanding_amount_kes', 44000.0):,.2f}` pending)",
+            f"- **Active Client Contracts:** {ctr_data.get('total_contracts', fin.get('active_client_contracts', 0))} contracts (Monthly Recurring Revenue: `KES {fin.get('monthly_recurring_revenue_mrr_kes', 0.0):,.2f}`)",
+            f"- **Contracted Guard Quota:** {ctr_data.get('total_guards_required', 0)} guards required across contracts",
+            f"- **Invoices Issued:** {inv_data.get('total_invoices', 0)} invoices totaling `KES {inv_data.get('total_amount_kes', 0.0):,.2f}` (`KES {inv_data.get('paid_amount_kes', 0.0):,.2f}` paid, `KES {inv_data.get('outstanding_amount_kes', 0.0):,.2f}` pending)",
             "",
             "#### 💵 Payment Advances & Payroll",
-            f"- **Salary Advances:** {adv_data.get('total_count', 4)} requests totaling `KES {adv_data.get('total_amount_kes', 12000.0):,.2f}` (`KES {adv_data.get('approved_amount_kes', 7000.0):,.2f}` approved, `KES {adv_data.get('deducted_amount_kes', 5000.0):,.2f}` deducted)",
+            f"- **Salary Advances:** {adv_data.get('total_count', 0)} requests totaling `KES {adv_data.get('total_amount_kes', 0.0):,.2f}` (`KES {adv_data.get('approved_amount_kes', 0.0):,.2f}` approved, `KES {adv_data.get('deducted_amount_kes', 0.0):,.2f}` deducted)",
             "",
             "#### 📦 Assets, Inventory & Call Centre",
-            f"- **Tracked Assets:** {ast_data.get('total_assets', 4)} items valued at `KES {ast_data.get('total_current_value_kes', 1542000.0):,.2f}`",
-            f"- **Call Centre CDRs:** {cc_data.get('total_calls', 34)} calls ({cc_data.get('inbound_calls', 19)} inbound, {cc_data.get('outbound_calls', 15)} outbound, {cc_data.get('total_talk_minutes', 15.7)} mins talk time)",
+            f"- **Tracked Assets:** {ast_data.get('total_assets', 0)} items valued at `KES {ast_data.get('total_current_value_kes', 0.0):,.2f}`",
+            f"- **Call Centre CDRs:** {cc_data.get('total_calls', 0)} calls ({cc_data.get('inbound_calls', 0)} inbound, {cc_data.get('outbound_calls', 0)} outbound, {cc_data.get('total_talk_minutes', 0.0)} mins talk time)",
             ""
         ]
 
@@ -605,6 +539,18 @@ class GeminiAIService:
         std_inv = telemetry.get("standardized_invoices_report")
         std_ctr = telemetry.get("standardized_contracts_report")
         std_exp = telemetry.get("standardized_expenses_report")
+
+        # 0. System Users, HR Personnel & Management Directory (Always provide for non-SIMPLE queries)
+        sys_users_report = telemetry.get("system_users_report")
+        hr_reg = telemetry.get("hr_staff_register", [])
+        if cat != "SIMPLE" and sys_users_report:
+            priority_blocks.append(
+                "======================================================================\n"
+                "VERIFIED REAL-TIME ERP SYSTEM USERS & HR PERSONNEL DIRECTORY (MySQL `users` table)\n"
+                "======================================================================\n"
+                f"HR Accounts Count: {len(hr_reg)} | Users Summary: {json.dumps(telemetry.get('users_and_sessions', {}))}\n"
+                f"{sys_users_report}\n\n"
+            )
 
         # 1. Attendance
         if std_att and (cat in ["WORKFORCE", "COMPLEX"] or any(w in p_lower for w in ["attendance", "present", "clock", "duty", "attended", "absent", "who is on duty"])):
@@ -728,20 +674,23 @@ class GeminiAIService:
 
         # Simple greeting/health context
         if cat == "SIMPLE":
-            host = telemetry.get("host_performance", {})
-            db_stat = telemetry.get("database_telemetry", {})
             ops = telemetry.get("workforce_and_operations", {})
             fin = telemetry.get("financial_and_payroll", {})
+            users_sum = telemetry.get("users_and_sessions", {})
             compact_ctx = {
-                "active_registered_guards": ops.get("active_registered_guards", 11),
+                "active_registered_guards": ops.get("active_registered_guards", 0),
                 "guards_currently_on_duty": ops.get("guards_currently_on_duty", 0),
                 "guards_clocked_in_today": ops.get("guards_clocked_in_today", 0),
                 "guards_clocked_out_today": ops.get("guards_clocked_out_today", 0),
                 "guards_absent_today": ops.get("guards_absent_today", 0),
-                "total_guards_registered": ops.get("total_guards_registered", 11),
-                "active_client_sites": ops.get("active_client_sites", 3),
-                "active_client_contracts": fin.get("active_client_contracts", 2),
-                "monthly_recurring_revenue_kes": fin.get("monthly_recurring_revenue_mrr_kes", 350000.0),
+                "total_guards_registered": ops.get("total_guards_registered", 0),
+                "active_client_sites": ops.get("active_client_sites", 0),
+                "active_client_contracts": fin.get("active_client_contracts", 0),
+                "monthly_recurring_revenue_kes": fin.get("monthly_recurring_revenue_mrr_kes", 0.0),
+                "hr_users_count": users_sum.get("hr_count", 0),
+                "administrators_count": users_sum.get("administrators_count", 0),
+                "supervisors_count": users_sum.get("supervisors_count", 0),
+                "total_system_users": users_sum.get("total_system_users", 0),
                 "reporting_timestamp": telemetry.get("data_freshness", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             }
             grounding_text = "".join(priority_blocks)

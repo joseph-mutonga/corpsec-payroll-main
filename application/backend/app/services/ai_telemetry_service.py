@@ -31,6 +31,8 @@ from application.backend.app.models.call_center import CallLog, PhoneNumber, Cal
 from application.backend.app.models.salary_advance import SalaryAdvance
 from application.backend.app.models.asset import Asset, AssetCategory, AssetAllocation, InventoryItem, InventoryTransaction
 from application.backend.app.models.leave import LeaveRequest
+from application.backend.app.models.guard_location import GuardLocationLog
+from application.backend.app.models.off_day import OffDayRequest
 from application.backend.app.models.team_message import TeamMessage, TeamChatRead
 from application.backend.app.services.erp_analytics_service import (
     AttendanceAnalyticsService,
@@ -58,7 +60,8 @@ SENSITIVE_KEYS = {
 
 # Legitimate business entities that must remain fully legible for authenticated admins & AI
 EXEMPT_OPERATIONAL_KEYS = {
-    "full_name", "guard_name", "supervisor_name", "email", "phone",
+    "full_name", "guard_name", "supervisor_name", "email", "phone", "role",
+    "system_users_report", "standardized_supervisor_performance_report",
     "contact_person", "client_name", "site_name", "assigned_supervisor",
     "supervisor_phone", "emergency_contact_name", "employee_number",
     "total_session_hours", "active_sessions_count", "hours_rank", "workload_rank",
@@ -364,6 +367,7 @@ class AITelemetryService:
             return {}
 
         results = {
+            "matched_users_and_hr": [],
             "matched_guards": [],
             "matched_supervisors": [],
             "matched_sites": [],
@@ -377,8 +381,30 @@ class AITelemetryService:
             "matched_leave_requests": [],
             "matched_expenses": [],
             "matched_guard_custody": [],
+            "matched_geofence_locations": [],
             "matched_team_messages": []
         }
+
+        # 0. System Users / HR / Staff / Admin search
+        hr_intent_tokens = {"hr", "human", "resource", "resources", "staff", "admin", "administrator", "user", "users", "management", "manager", "email", "phone", "name"}
+        has_user_intent = any(t in hr_intent_tokens for t in tokens)
+        all_users = db.query(User).order_by(User.id.asc()).all()
+        for u in all_users:
+            u_role = (u.role or "").upper()
+            u_str = f"{u.full_name or ''} {u.email or ''} {u.phone or ''} {u_role} {u.status or ''}".lower()
+            token_hit = any(t in u_str for t in tokens)
+            # When asking broadly about HR / Staff / Admins / Management, include all non-guard accounts
+            broad_staff_hit = has_user_intent and u_role in {"ADMIN", "HR", "STAFF", "SUPERVISOR"}
+            if token_hit or broad_staff_hit:
+                results["matched_users_and_hr"].append({
+                    "id": u.id,
+                    "full_name": u.full_name or u.email,
+                    "email": u.email,
+                    "phone": u.phone,
+                    "role": u_role,
+                    "status": u.status,
+                    "last_login": u.last_login.isoformat() if u.last_login else None
+                })
 
         # 1. Guards search
         guards = db.query(Guard).all()
@@ -624,6 +650,38 @@ class AITelemetryService:
                 if rep and rep.get("found") and rep.get("total_items_issued", 0) > 0:
                     results["matched_guard_custody"].append(rep)
 
+        # 12b. Guard Geofence & 2-Minute GPS Location Trail search
+        geo_tokens = {"gps", "location", "geofence", "perimeter", "out", "site", "ping", "pings", "trail", "distance", "coordinates", "map", "tracking"}
+        has_geo_intent = any(t in geo_tokens for t in tokens)
+        recent_gps = (
+            db.query(GuardLocationLog)
+            .options(joinedload(GuardLocationLog.guard), joinedload(GuardLocationLog.site))
+            .order_by(GuardLocationLog.recorded_at.desc(), GuardLocationLog.id.desc())
+            .limit(40)
+            .all()
+        )
+        for gl in recent_gps:
+            g_name = gl.guard.full_name if gl.guard else ""
+            e_no = gl.guard.employee_number if gl.guard else ""
+            s_name = gl.site.site_name if gl.site else ""
+            gl_str = f"{g_name} {e_no} {s_name} {gl.geofence_status} {gl.audit_status} {gl.source}".lower()
+            if any(t in gl_str for t in tokens) or (has_geo_intent and len(results["matched_geofence_locations"]) < 25):
+                results["matched_geofence_locations"].append({
+                    "id": gl.id,
+                    "guard_name": g_name or "Guard",
+                    "employee_number": e_no,
+                    "site_name": s_name or "Unassigned",
+                    "latitude": gl.latitude,
+                    "longitude": gl.longitude,
+                    "accuracy_m": gl.accuracy,
+                    "distance_meters": gl.distance_meters,
+                    "geofence_status": gl.geofence_status,
+                    "audit_status": gl.audit_status,
+                    "offline_queued": bool(gl.offline_queued),
+                    "source": gl.source,
+                    "recorded_at": gl.recorded_at.strftime("%Y-%m-%d %H:%M") if gl.recorded_at else None
+                })
+
         # 13. Team Operations Chat search (messages, senders, channels)
         chat_tokens = {"chat", "chart", "message", "messages", "operations", "talk", "discussed", "posted", "sent", "say", "said", "chatted", "charted"}
         has_chat_intent = any(t in chat_tokens for t in tokens)
@@ -660,6 +718,108 @@ class AITelemetryService:
 
     classify_user_query = staticmethod(classify_user_query)
     global_cache = global_telemetry_cache
+
+    @staticmethod
+    def _collect_users_and_hr(db: Session) -> Dict[str, Any]:
+        """Collects complete live user & HR staff registers from the MySQL users table (without credentials)."""
+        all_users = db.query(User).order_by(User.id.asc()).all()
+        active_sessions_count = db.query(UserSession).filter(UserSession.is_active == True).count()
+
+        admin_count = 0
+        hr_count = 0
+        staff_count = 0
+        sup_count = 0
+        guard_user_count = 0
+
+        hr_staff_register: List[Dict[str, Any]] = []
+        system_users_register: List[Dict[str, Any]] = []
+
+        for u in all_users:
+            role_upper = (u.role or "").upper().strip()
+            if role_upper == UserRole.ADMIN.value:
+                admin_count += 1
+            elif role_upper == UserRole.HR.value or "HR" in role_upper:
+                hr_count += 1
+            elif role_upper == UserRole.STAFF.value:
+                staff_count += 1
+            elif role_upper == UserRole.SUPERVISOR.value:
+                sup_count += 1
+            elif role_upper == UserRole.GUARD.value:
+                guard_user_count += 1
+
+            entry = {
+                "id": u.id,
+                "full_name": u.full_name or u.email,
+                "email": u.email,
+                "phone": u.phone,
+                "role": role_upper,
+                "status": u.status,
+                "last_login": u.last_login.isoformat() if u.last_login else None
+            }
+            if role_upper in {UserRole.HR.value, UserRole.STAFF.value} or "HR" in role_upper:
+                hr_staff_register.append(entry)
+            if role_upper != UserRole.GUARD.value:
+                system_users_register.append(entry)
+
+        summary = {
+            "total_system_users": len(all_users),
+            "administrators_count": admin_count,
+            "hr_count": hr_count,
+            "staff_count": staff_count,
+            "finance_hr_staff_count": hr_count + staff_count,
+            "supervisors_count": sup_count,
+            "guard_users_count": guard_user_count,
+            "currently_active_authenticated_sessions": active_sessions_count
+        }
+
+        report_lines = [
+            "| ID | Full Name | Role | Official Email | Phone | Status |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- |"
+        ]
+        for u_row in system_users_register:
+            report_lines.append(
+                f"| #{u_row['id']} | **{u_row['full_name']}** | `{u_row['role']}` | `{u_row['email']}` | `{u_row['phone']}` | `{u_row['status']}` |"
+            )
+
+        return {
+            "summary": summary,
+            "hr_staff_register": hr_staff_register,
+            "system_users_register": system_users_register,
+            "system_users_report": "\n".join(report_lines),
+        }
+
+    @staticmethod
+    def _collect_geofence_and_tracking(db: Session) -> Dict[str, Any]:
+        """Collects live 2-minute GPS ping and 500m geofence alert statistics from guard_location_logs."""
+        total_pings = db.query(GuardLocationLog).count()
+        out_of_site_count = db.query(GuardLocationLog).filter(GuardLocationLog.geofence_status == "OUT_OF_SITE").count()
+        pending_review_count = db.query(GuardLocationLog).filter(GuardLocationLog.audit_status == "PENDING_REVIEW").count()
+        recent_rows = (
+            db.query(GuardLocationLog)
+            .options(joinedload(GuardLocationLog.guard), joinedload(GuardLocationLog.site))
+            .order_by(GuardLocationLog.recorded_at.desc(), GuardLocationLog.id.desc())
+            .limit(25)
+            .all()
+        )
+        return {
+            "total_pings_logged": total_pings,
+            "out_of_site_pings_count": out_of_site_count,
+            "pending_review_count": pending_review_count,
+            "recent_pings": [
+                {
+                    "id": gl.id,
+                    "guard_name": gl.guard.full_name if gl.guard else "Guard",
+                    "employee_number": gl.guard.employee_number if gl.guard else None,
+                    "site_name": gl.site.site_name if gl.site else "Unassigned",
+                    "distance_meters": gl.distance_meters,
+                    "geofence_status": gl.geofence_status,
+                    "audit_status": gl.audit_status,
+                    "offline_queued": bool(gl.offline_queued),
+                    "source": gl.source,
+                    "recorded_at": gl.recorded_at.strftime("%Y-%m-%d %H:%M") if gl.recorded_at else None,
+                } for gl in recent_rows
+            ],
+        }
 
     @classmethod
     def get_system_telemetry(
@@ -745,20 +905,23 @@ class AITelemetryService:
             "petty_cash_float_balance_kes": exp_report["petty_cash_float_balance_kes"],
             "recurring_monthly_commitments_kes": exp_report["recurring_monthly_commitments_kes"]
         }
-        active_users_summary = {
-            "total_system_users": 0,
-            "administrators_count": 0,
-            "supervisors_count": 0,
-            "finance_hr_staff_count": 0,
-            "currently_active_authenticated_sessions": 0
-        }
+        users_data = cls._collect_users_and_hr(db)
+        active_users_summary = users_data["summary"]
+        hr_staff_register = users_data["hr_staff_register"]
+        system_users_register = users_data["system_users_register"]
+        system_users_report = users_data["system_users_report"]
+
         guards_register = []
         supervisors_register = []
         client_sites_register = []
+        clients_register = []
         shifts_register = []
         client_contracts_register = []
         recent_incidents_register = []
         recent_attendance_register = []
+        payroll_records_register = []
+        off_day_requests_register = []
+        guard_location_logs_summary = {}
         targeted_matches = {}
         audit_trail = []
 
@@ -833,6 +996,7 @@ class AITelemetryService:
                     "employee_number": g.employee_number,
                     "full_name": g.full_name,
                     "phone": g.phone,
+                    "email": g.email or "",
                     "status": g.status,
                     "gender": g.gender,
                     "assigned_site": g.site.site_name if g.site else "Unassigned",
@@ -1152,17 +1316,37 @@ class AITelemetryService:
             latest_payroll_period = db.query(PayrollPeriod).order_by(PayrollPeriod.id.desc()).first()
             latest_period_info = None
             if latest_payroll_period:
-                p_records = db.query(PayrollRecord.gross_pay, PayrollRecord.net_pay).filter(PayrollRecord.payroll_period_id == latest_payroll_period.id).all()
-                gross_sum = sum(Decimal(str(r[0] or 0)) for r in p_records)
-                net_sum = sum(Decimal(str(r[1] or 0)) for r in p_records)
+                p_records_full = (
+                    db.query(PayrollRecord)
+                    .options(joinedload(PayrollRecord.guard))
+                    .filter(PayrollRecord.payroll_period_id == latest_payroll_period.id)
+                    .all()
+                )
+                gross_sum = sum(Decimal(str(r.gross_pay or 0)) for r in p_records_full)
+                net_sum = sum(Decimal(str(r.net_pay or 0)) for r in p_records_full)
                 latest_period_info = {
                     "period_id": latest_payroll_period.id,
                     "period_name": f"{latest_payroll_period.month}/{latest_payroll_period.year}",
                     "status": latest_payroll_period.status,
-                    "employees_processed": len(p_records),
+                    "employees_processed": len(p_records_full),
                     "total_gross_pay_kes": round(float(gross_sum), 2),
                     "total_net_pay_kes": round(float(net_sum), 2)
                 }
+                payroll_records_register = [
+                    {
+                        "guard_name": r.guard.full_name if r.guard else f"Guard #{r.guard_id}",
+                        "employee_number": r.guard.employee_number if r.guard else "",
+                        "regular_hours": float(r.regular_hours or 0),
+                        "overtime_hours": float(r.overtime_hours or 0),
+                        "gross_pay_kes": round(float(Decimal(str(r.gross_pay or 0))), 2),
+                        "net_pay_kes": round(float(Decimal(str(r.net_pay or 0))), 2),
+                        "nssf_kes": round(float(Decimal(str(r.nssf_deduction or 0))), 2),
+                        "shif_kes": round(float(Decimal(str(r.shif_deduction or 0))), 2),
+                        "housing_levy_kes": round(float(Decimal(str(r.housing_levy_deduction or 0))), 2),
+                        "paye_kes": round(float(Decimal(str(r.paye_deduction or 0))), 2),
+                        "is_on_hold": bool(r.is_on_hold),
+                    } for r in p_records_full[:50]
+                ]
 
             unpaid_invoices_count = db.query(SiteInvoice).filter(SiteInvoice.status.in_(["DRAFT", "PENDING", "OVERDUE", "ISSUED"])).count()
             overdue_invoices_count = db.query(SiteInvoice).filter(SiteInvoice.status == "OVERDUE").count()
@@ -1179,19 +1363,6 @@ class AITelemetryService:
                 "overdue_invoices_count": overdue_invoices_count,
                 "unpaid_invoices_amount_kes": round(float(unpaid_invoices_amount), 2),
                 "month_to_date_recurrent_expenses_kes": round(float(current_month_expenses), 2)
-            }
-
-            total_users = db.query(User).count()
-            admin_count = db.query(User).filter(User.role == UserRole.ADMIN.value).count()
-            staff_count = db.query(User).filter(User.role == UserRole.STAFF.value).count()
-            active_sessions_count = db.query(UserSession).filter(UserSession.is_active == True).count()
-
-            active_users_summary = {
-                "total_system_users": total_users,
-                "administrators_count": admin_count,
-                "supervisors_count": supervisors_count,
-                "finance_hr_staff_count": staff_count,
-                "currently_active_authenticated_sessions": active_sessions_count
             }
 
             recent_audits = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(12).all()
@@ -1237,6 +1408,36 @@ class AITelemetryService:
             } for exp in expenses_all
         ]
 
+        # Geofence & 2-min GPS location pings summary
+        guard_location_logs_summary = cls._collect_geofence_and_tracking(db)
+
+        # Off-day requests register
+        off_days_all = db.query(OffDayRequest).options(joinedload(OffDayRequest.guard)).order_by(OffDayRequest.id.desc()).limit(20).all()
+        off_day_requests_register = [
+            {
+                "id": od.id,
+                "guard_name": od.guard.full_name if od.guard else f"Guard #{od.guard_id}",
+                "employee_number": od.guard.employee_number if od.guard else "",
+                "start_date": str(od.start_date) if od.start_date else None,
+                "end_date": str(od.end_date) if od.end_date else None,
+                "days_count": od.days_count,
+                "status": od.status,
+            } for od in off_days_all
+        ]
+
+        # Clients register
+        clients_all = db.query(Client).order_by(Client.id.asc()).limit(50).all()
+        clients_register = [
+            {
+                "id": cl.id,
+                "name": cl.name,
+                "contact_person": getattr(cl, "contact_person", None),
+                "email": getattr(cl, "email", None),
+                "phone": getattr(cl, "phone", None),
+                "status": getattr(cl, "status", "ACTIVE"),
+            } for cl in clients_all
+        ]
+
         # Supervisor Performance Metrics & System Session Duration Telemetry
         sup_perf_summary = PerformanceMetricsService.get_supervisor_performance_metrics(db, days=30)
         std_sup_perf_report = PerformanceMetricsService.format_supervisor_performance_report(sup_perf_summary)
@@ -1252,6 +1453,9 @@ class AITelemetryService:
             "database_telemetry": db_telemetry,
             "error_rates_and_alerts": error_rates,
             "workforce_and_operations": operations_telemetry,
+            "hr_staff_register": hr_staff_register,
+            "system_users_register": system_users_register,
+            "system_users_report": system_users_report,
             "supervisor_performance_analytics": sup_perf_summary,
             "standardized_supervisor_performance_report": std_sup_perf_report,
             "supervisors_ranked_by_hours": sup_perf_summary.get("ranked_by_hours", []),
@@ -1265,6 +1469,7 @@ class AITelemetryService:
             "client_contracts_analytics": ctr_report,
             "expenses_analytics": exp_report,
             "team_chat_analytics": team_chat_report,
+            "guard_location_logs_summary": guard_location_logs_summary,
             "standardized_attendance_report": att_report.get("standardized_report", ""),
             "standardized_overtime_report": ot_report.get("standardized_report", ""),
             "standardized_advances_report": adv_report.get("standardized_report", ""),
@@ -1283,8 +1488,11 @@ class AITelemetryService:
             "call_center_logs_register": cc_report.get("recent_calls", []),
             "site_invoices_register": inv_report.get("details_rows", []),
             "client_contracts_register": ctr_report.get("details_rows", []),
+            "clients_register": clients_register,
             "expenses_details_table": exp_report.get("details_rows", []),
             "leave_requests_register": leave_requests_register,
+            "off_day_requests_register": off_day_requests_register,
+            "payroll_records_register": payroll_records_register,
             "expenses_register": expenses_register,
             "guards_register": guards_register,
             "supervisors_register": supervisors_register,

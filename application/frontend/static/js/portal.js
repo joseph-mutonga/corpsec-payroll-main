@@ -615,6 +615,7 @@ async function syncOfflineLocationQueue({ skipClockPrecheck = false } = {}) {
   locationSyncInFlight = (async () => {
     let syncedCount = 0;
     let outOfSiteSynced = 0;
+    let lastThresholdMeters = 500;
     while (navigator.onLine) {
       const currentQueue = getOfflineLocationQueue();
       if (!currentQueue.length) break;
@@ -636,6 +637,7 @@ async function syncOfflineLocationQueue({ skipClockPrecheck = false } = {}) {
         if (res.ok) {
           const syncData = await res.json().catch(() => ({}));
           outOfSiteSynced += Number(syncData.out_of_site_count || 0);
+          if (syncData.threshold_meters) lastThresholdMeters = Math.round(Number(syncData.threshold_meters));
           const doneIds = new Set(batch.map((b) => b.id));
           const latestQueue = getOfflineLocationQueue().filter((item) => !doneIds.has(item.id));
           saveOfflineLocationQueue(latestQueue);
@@ -658,7 +660,7 @@ async function syncOfflineLocationQueue({ skipClockPrecheck = false } = {}) {
       updateOfflineBanner();
       if (getOfflineClockQueue().length === 0) {
         const alertNote = outOfSiteSynced > 0
-          ? `📍 Uploaded ${syncedCount} offline GPS ping(s) (${outOfSiteSynced} outside 500m site perimeter logged for review).`
+          ? `📍 Uploaded ${syncedCount} offline GPS ping(s) (${outOfSiteSynced} outside ${lastThresholdMeters}m site perimeter logged for review).`
           : `📍 Uploaded ${syncedCount} offline GPS location ping(s) chronologically.`;
         renderOfflineClockQueueBanner(alertNote, outOfSiteSynced > 0 ? 'warning' : 'success');
       }

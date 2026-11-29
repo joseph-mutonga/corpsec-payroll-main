@@ -2,7 +2,7 @@ import calendar
 from datetime import datetime, date, timedelta
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, joinedload
 
 from application.backend.app.api.deps import (
@@ -14,6 +14,7 @@ from application.backend.app.models.attendance import Attendance
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.guard_location import GuardLocationLog
 from application.backend.app.models.notification import SystemNotification
+from application.backend.app.models.setting import Setting
 from application.backend.app.models.shift import Shift
 from application.backend.app.models.site import Site
 from application.backend.app.models.audit import AuditLog
@@ -22,9 +23,11 @@ from application.backend.app.schemas.attendance import (
     AttendanceLogRequest, AttendanceCorrectionRequest, AttendanceResponse, AnomalyResponse
 )
 from application.backend.app.services.attendance_service import (
+    GEOFENCE_AUDIT_SETTING_KEY,
     calculate_haversine_meters,
     calculate_shift_hours,
     evaluate_site_geofence,
+    get_geofence_audit_threshold_meters,
     scan_pre_payroll_anomalies,
     sync_overtime_claim,
     process_expired_shifts_with_grace,
@@ -77,6 +80,7 @@ def _record_gps_log(
     server_now: datetime,
     offline_queued: bool,
     source: str,
+    threshold_meters: Optional[float] = None,
 ) -> Optional[GuardLocationLog]:
     """Persist a GPS coordinate with Haversine 500m site geofence evaluation (idempotent per guard+timestamp)."""
     existing = db.query(GuardLocationLog).filter(
@@ -114,7 +118,8 @@ def _record_gps_log(
 
     resolved_site_id = site_id or (matched_att.site_id if matched_att else None) or guard.primary_site_id
     site_obj = db.query(Site).filter(Site.id == resolved_site_id).first() if resolved_site_id else None
-    dist_m, geo_status = evaluate_site_geofence(latitude, longitude, site_obj)
+    eff_threshold = threshold_meters if threshold_meters is not None else get_geofence_audit_threshold_meters(db)
+    dist_m, geo_status = evaluate_site_geofence(latitude, longitude, site_obj, threshold_meters=eff_threshold)
     audit_status = "PENDING_REVIEW" if geo_status == "OUT_OF_SITE" else "AUTO_OK"
 
     log_entry = GuardLocationLog(
@@ -603,7 +608,12 @@ class GeofenceAuditEntryResponse(BaseModel):
     offline_queued_pings: int
     audit_status: str  # PENDING_REVIEW | APPROVED | FLAGGED | AUTO_OK
     audit_notes: Optional[str] = None
+    threshold_meters: float = 500.0
     logs: List[GuardLocationLogResponse] = []
+
+
+class GeofenceSettingsUpdateRequest(BaseModel):
+    threshold_meters: float = Field(..., ge=10.0, le=50000.0)
 
 
 class GeofenceAuditDecisionRequest(BaseModel):
@@ -732,6 +742,7 @@ def record_guard_location_pings(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No GPS coordinates supplied.")
 
     server_now = now_eat()
+    threshold_m = get_geofence_audit_threshold_meters(db)
     saved_count = 0
     skipped_count = 0
     out_of_site_count = 0
@@ -758,6 +769,7 @@ def record_guard_location_pings(
             server_now=server_now,
             offline_queued=bool(item.offline_queued),
             source=(item.source or "AUTO_2MIN"),
+            threshold_meters=threshold_m,
         )
         if not log_entry:
             skipped_count += 1
@@ -783,6 +795,7 @@ def record_guard_location_pings(
         "duplicates_skipped": skipped_count,
         "out_of_site_count": out_of_site_count,
         "max_distance_meters": max_distance_meters,
+        "threshold_meters": threshold_m,
         "latest_recorded_at": latest_ts.isoformat() if latest_ts else None,
     }
 
@@ -907,6 +920,98 @@ def list_guard_location_logs(
     return [_to_location_log_response(l) for l in logs]
 
 
+@router.get("/geofence-settings")
+def get_geofence_settings(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """Return the configurable geofence perimeter threshold in meters (Admin, HR, or Supervisor)."""
+    setting_row = db.query(Setting).filter(Setting.key == GEOFENCE_AUDIT_SETTING_KEY).first()
+    threshold_m = get_geofence_audit_threshold_meters(db)
+    return {
+        "threshold_meters": threshold_m,
+        "updated_by": setting_row.updated_by if setting_row else None,
+        "updated_at": setting_row.updated_at.isoformat() if (setting_row and setting_row.updated_at) else None,
+    }
+
+
+def _apply_geofence_threshold_update(
+    payload: GeofenceSettingsUpdateRequest,
+    db: Session,
+    current_user: User,
+) -> Dict[str, Any]:
+    val = round(float(payload.threshold_meters), 1)
+    actor = current_user.full_name or current_user.email or f"User #{current_user.id}"
+    setting_row = db.query(Setting).filter(Setting.key == GEOFENCE_AUDIT_SETTING_KEY).first()
+    if setting_row:
+        setting_row.value = str(val)
+        setting_row.updated_by = actor
+        setting_row.updated_at = now_eat()
+    else:
+        setting_row = Setting(
+            key=GEOFENCE_AUDIT_SETTING_KEY,
+            value=str(val),
+            description="Configurable 2-minute GPS geofence audit perimeter radius in meters",
+            updated_by=actor,
+            updated_at=now_eat(),
+        )
+        db.add(setting_row)
+
+    # Re-evaluate logs with known distances that have not been manually decided
+    reclassified = 0
+    logs_with_dist = db.query(GuardLocationLog).filter(GuardLocationLog.distance_meters.isnot(None)).all()
+    for log_row in logs_with_dist:
+        new_geo = "OUT_OF_SITE" if float(log_row.distance_meters) > val else "WITHIN_SITE"
+        changed = False
+        if log_row.geofence_status != new_geo:
+            log_row.geofence_status = new_geo
+            changed = True
+        if log_row.audit_status not in ("APPROVED", "FLAGGED"):
+            new_audit = "PENDING_REVIEW" if new_geo == "OUT_OF_SITE" else "AUTO_OK"
+            if log_row.audit_status != new_audit:
+                log_row.audit_status = new_audit
+                changed = True
+        if changed:
+            reclassified += 1
+
+    db.add(AuditLog(
+        user_id=current_user.id,
+        user_name=actor,
+        role=current_user.role,
+        action="GEOFENCE_THRESHOLD_UPDATED",
+        target_entity="Setting",
+        target_id=GEOFENCE_AUDIT_SETTING_KEY,
+        reason=f"Updated geofence audit perimeter to {val}m ({reclassified} log(s) reclassified)",
+    ))
+    db.commit()
+    return {
+        "status": "updated",
+        "threshold_meters": val,
+        "reclassified_logs": reclassified,
+        "updated_by": actor,
+    }
+
+
+@router.post("/geofence-settings")
+def update_geofence_settings_post(
+    payload: GeofenceSettingsUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """Update the geofence perimeter threshold in meters (Admin, HR, or Supervisor)."""
+    return _apply_geofence_threshold_update(payload, db, current_user)
+
+
+@router.put("/geofence-settings")
+def update_geofence_settings_put(
+    payload: GeofenceSettingsUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """Update the geofence perimeter threshold in meters via PUT (Admin, HR, or Supervisor)."""
+    return _apply_geofence_threshold_update(payload, db, current_user)
+
+
 @router.get("/geofence-audit", response_model=List[GeofenceAuditEntryResponse])
 def get_geofence_audit_queue(
     guard_id: Optional[int] = Query(None),
@@ -924,8 +1029,9 @@ def get_geofence_audit_queue(
 ):
     """
     Shift Location & Geofence Audit queue evaluating 2-minute GPS pings against
-    assigned site coordinates using the 500m Haversine perimeter rule for any historical month or date.
+    assigned site coordinates using the configurable Haversine perimeter rule for any historical month or date.
     """
+    threshold_m = get_geofence_audit_threshold_meters(db)
     query = db.query(GuardLocationLog).options(
         joinedload(GuardLocationLog.guard).joinedload(Guard.site),
         joinedload(GuardLocationLog.site),
@@ -968,16 +1074,18 @@ def get_geofence_audit_queue(
         att = first_log.attendance
         site = first_log.site or (guard.site if guard else None)
 
-        # Evaluate fallback Haversine distance cleanly if historical row had no precomputed distance
+        # Evaluate distances & geofence status against active configured threshold
         dists: List[float] = []
         out_pings: List[GuardLocationLog] = []
         for p in bucket:
             if p.distance_meters is None and site and site.latitude is not None and site.longitude is not None:
-                d_val, g_stat = evaluate_site_geofence(p.latitude, p.longitude, site)
+                d_val, g_stat = evaluate_site_geofence(p.latitude, p.longitude, site, threshold_meters=threshold_m)
                 p.distance_meters = d_val
                 p.geofence_status = g_stat
             if p.distance_meters is not None:
-                dists.append(float(p.distance_meters))
+                dist_f = float(p.distance_meters)
+                dists.append(dist_f)
+                p.geofence_status = "OUT_OF_SITE" if dist_f > threshold_m else "WITHIN_SITE"
             if p.geofence_status == "OUT_OF_SITE":
                 out_pings.append(p)
 
@@ -1047,6 +1155,7 @@ def get_geofence_audit_queue(
             offline_queued_pings=sum(1 for p in bucket if p.offline_queued),
             audit_status=audit_status,
             audit_notes=notes_vals[-1] if notes_vals else None,
+            threshold_meters=threshold_m,
             logs=[_to_location_log_response(p) for p in bucket],
         ))
 

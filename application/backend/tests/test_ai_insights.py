@@ -280,3 +280,35 @@ def test_payroll_telemetry_uses_decimal_math(db):
     assert "db_query_time_ms" in telemetry
     assert telemetry["db_query_time_ms"] >= 0.0
 
+
+def test_ai_telemetry_and_gemini_grounding_expose_hr_users_without_mock_data(db):
+    """
+    Verifies that HR users stored in MySQL `users` table are queried live and exposed
+    verbatim (name, email, phone, role) in AI telemetry, grounding context, and fallback replies.
+    """
+    hr_user, _ = get_or_create_user(db, "live.hr.manager@corpsec.store", UserRole.HR, "Live HR Manager")
+
+    telemetry = AITelemetryService.get_system_telemetry(
+        db,
+        user_query="what is the name and email of the hr",
+        bypass_cache=True,
+    )
+    assert telemetry["users_and_sessions"]["hr_count"] >= 1
+    hr_reg = telemetry.get("hr_staff_register", [])
+    assert any(u.get("email") == "live.hr.manager@corpsec.store" and u.get("full_name") == "Live HR Manager" for u in hr_reg)
+    assert "live.hr.manager@corpsec.store" in telemetry.get("system_users_report", "")
+
+    matched_hr = telemetry.get("targeted_database_matches", {}).get("matched_users_and_hr", [])
+    assert any(u.get("email") == "live.hr.manager@corpsec.store" for u in matched_hr)
+
+    ctx = GeminiAIService._build_grounding_context("what about the email of the hr", telemetry)
+    assert "VERIFIED REAL-TIME ERP SYSTEM USERS & HR PERSONNEL DIRECTORY" in ctx
+    assert "live.hr.manager@corpsec.store" in ctx
+    assert "Live HR Manager" in ctx
+
+    fallback_reply = GeminiAIService.generate_grounded_fallback_analysis("what about the email of the hr", telemetry)
+    assert "live.hr.manager@corpsec.store" in fallback_reply
+    assert "Live HR Manager" in fallback_reply
+    assert "John Chege" not in fallback_reply
+    assert "John Kimene Kimani" not in fallback_reply
+

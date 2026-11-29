@@ -1259,6 +1259,17 @@ function updateUserProfileDisplay(userData) {
   if (isAdminUser) {
     refreshAnonymousReportsCount();
   }
+  const btnUploadAdvTop = document.getElementById('btn-upload-advances-top');
+  if (btnUploadAdvTop) btnUploadAdvTop.style.display = 'inline-flex';
+  const btnRunPayrollTop = document.getElementById('btn-run-payroll-top');
+  if (btnRunPayrollTop) btnRunPayrollTop.style.display = 'inline-flex';
+  const finSectionTitle = document.getElementById('sidebar-section-financial');
+  if (finSectionTitle) finSectionTitle.style.display = '';
+  const attNav = document.querySelector(`.nav-item[onclick="switchTab('attendance')"]`);
+  if (attNav) attNav.innerHTML = '⏰ Attendance &amp; Overtime';
+  const scanAnomBtn = document.getElementById('btn-scan-prepayroll-anomalies');
+  if (scanAnomBtn) scanAnomBtn.innerText = '🔍 Scan Pre-Payroll Anomalies';
+
   const promoCard = document.querySelector('.sidebar-promo-card');
   if (promoCard) promoCard.style.display = 'block';
   const supNav = document.querySelector(`.nav-item[onclick="switchTab('supervisors')"]`);
@@ -1293,12 +1304,18 @@ function updateUserProfileDisplay(userData) {
   if (lLbl) lLbl.innerText = 'Pending Leave';
 
   // Adjust for SUPERVISOR
-  if (userData.role === 'SUPERVISOR') {
+  const roleUpper = (userData.role || '').toUpperCase();
+  if (roleUpper === 'SUPERVISOR') {
     const adminOnlyTabs = ['ai-assistant', 'payroll', 'payments', 'salary-advances', 'statutory', 'settings', 'audit', 'documents', 'staff', 'sites', 'shifts', 'invoices', 'clients', 'assets', 'company-history', 'expenses'];
     adminOnlyTabs.forEach(tab => {
       const navItem = document.querySelector(`.nav-item[onclick="switchTab('${tab}')"]`);
       if (navItem) navItem.style.display = 'none';
     });
+    if (btnUploadAdvTop) btnUploadAdvTop.style.display = 'none';
+    if (btnRunPayrollTop) btnRunPayrollTop.style.display = 'none';
+    if (finSectionTitle) finSectionTitle.style.display = 'none';
+    if (attNav) attNav.innerHTML = '⏰ Attendance &amp; Location Audit';
+    if (scanAnomBtn) scanAnomBtn.innerText = '🔍 Scan Shift & Location Anomalies';
     if (supNav) supNav.innerHTML = '🛡️ My Guard Team & Attendance';
     if (supAdminSec) supAdminSec.style.display = 'none';
     if (promoCard) promoCard.style.display = 'none';
@@ -1318,7 +1335,7 @@ function updateUserProfileDisplay(userData) {
     if (aLbl) aLbl.innerText = 'My Team Incidents';
     if (lLbl) lLbl.innerText = 'My Team Pending Leave';
 
-  } else if (userData.role === 'HR') {
+  } else if (roleUpper === 'HR') {
     const hrHiddenTabs = ['ai-assistant', 'settings', 'audit', 'statutory', 'staff'];
     hrHiddenTabs.forEach(tab => {
       const navItem = document.querySelector(`.nav-item[onclick="switchTab('${tab}')"]`);
@@ -1462,7 +1479,7 @@ function normalizeTabId(id) {
 function switchTab(tabId, updateHistory = true) {
   tabId = normalizeTabId(tabId);
   const user = getLoggedInUser();
-  if (user && user.role === 'SUPERVISOR' && (tabId === 'payroll' || tabId === 'payments' || tabId === 'salary-advances' || tabId === 'statutory' || tabId === 'staff' || tabId === 'audit' || tabId === 'documents' || tabId === 'invoices' || tabId === 'clients' || tabId === 'assets' || tabId === 'company-history' || tabId === 'expenses')) {
+  if (user && (user.role || '').toUpperCase() === 'SUPERVISOR' && (tabId === 'payroll' || tabId === 'payments' || tabId === 'salary-advances' || tabId === 'statutory' || tabId === 'staff' || tabId === 'audit' || tabId === 'documents' || tabId === 'invoices' || tabId === 'clients' || tabId === 'assets' || tabId === 'company-history' || tabId === 'expenses')) {
     showToast('Access Denied: Expenses, petty cash, payroll, and finances are restricted to Admin & HR.', 'danger');
     tabId = 'dashboard';
   }
@@ -2548,6 +2565,7 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
       </div>
     </div>
 
+    ${!isSupervisor ? `
     <!-- Card 4: Compensation & Statutory Compliance + Monthly Payroll History -->
     <div class="profile-card">
       <div class="profile-card-header">
@@ -2572,7 +2590,6 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
         </div>
       </div>
 
-      ${!isSupervisor ? `
       <!-- Monthly Payroll & Payslip Records Table -->
       <div style="border-top:1px solid #E2E8F0; padding-top:16px;">
         <h4 style="font-size:14px; font-weight:800; color:#0F172A; margin:0 0 10px 0;">📑 Monthly Payroll Runs & Payslip History (Database)</h4>
@@ -2596,8 +2613,8 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
           </table>
         </div>
       </div>
-      ` : ''}
     </div>
+    ` : ''}
 
     <!-- Card 5: Leave & Off-Day Records -->
     <div class="profile-card" style="margin-top:24px;">
@@ -3675,6 +3692,69 @@ async function handleOverrideSubmit(e) {
 
 let cachedGeofenceAuditEntries = [];
 let currentGeofenceFilter = 'ALL';
+let currentGeofenceThresholdMeters = 500;
+
+function updateGeofenceThresholdLabels(thresholdMeters) {
+  const num = Number(thresholdMeters);
+  if (Number.isFinite(num) && num >= 10 && num <= 50000) {
+    currentGeofenceThresholdMeters = Math.round(num);
+  }
+  const thresh = currentGeofenceThresholdMeters;
+  const inputEl = document.getElementById('geo-threshold-input');
+  if (inputEl && document.activeElement !== inputEl) {
+    inputEl.value = String(thresh);
+  }
+  const subEl = document.getElementById('geo-subtitle-threshold');
+  if (subEl) subEl.innerText = `${thresh}m`;
+  const badgeEl = document.getElementById('geo-perimeter-badge');
+  if (badgeEl) badgeEl.innerText = `${thresh}m Site Perimeter • 2-Min GPS Audit`;
+  const btnOut = document.getElementById('geo-filter-out');
+  if (btnOut) btnOut.innerText = `🚨 Out of Site (>${thresh}m)`;
+  const btnIn = document.getElementById('geo-filter-within');
+  if (btnIn) btnIn.innerText = `✅ Within ${thresh}m`;
+}
+
+async function saveGeofenceThresholdSetting() {
+  const inputEl = document.getElementById('geo-threshold-input');
+  const saveBtn = document.getElementById('geo-threshold-save-btn');
+  const rawVal = inputEl ? parseFloat(inputEl.value) : NaN;
+  if (!Number.isFinite(rawVal) || rawVal < 10 || rawVal > 50000) {
+    alert('Please enter a geofence perimeter between 10 and 50,000 meters.');
+    if (inputEl) inputEl.focus();
+    return;
+  }
+
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.innerText = 'Saving...';
+  }
+  try {
+    const res = await apiFetch('/attendance/geofence-settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threshold_meters: rawVal }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert(data.detail || 'Failed to update geofence perimeter.');
+      return;
+    }
+    updateGeofenceThresholdLabels(data.threshold_meters || rawVal);
+    if (typeof showToast === 'function') {
+      showToast(`Geofence perimeter updated to ${currentGeofenceThresholdMeters}m (${data.reclassified_logs || 0} log(s) re-evaluated).`, 'success');
+    }
+    await loadGeofenceAudit();
+  } catch (err) {
+    alert('Error saving geofence setting: ' + err.message);
+  } finally {
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.innerText = 'Save';
+    }
+  }
+}
+window.saveGeofenceThresholdSetting = saveGeofenceThresholdSetting;
+window.updateGeofenceThresholdLabels = updateGeofenceThresholdLabels;
 
 function setGeofenceAuditFilter(filterType) {
   currentGeofenceFilter = filterType || 'ALL';
@@ -3692,6 +3772,11 @@ function renderGeofenceAuditQueue() {
   const tbody = document.getElementById('geofence-audit-table-body');
   if (!tbody) return;
   tbody.innerHTML = '';
+
+  if (cachedGeofenceAuditEntries && cachedGeofenceAuditEntries.length > 0 && cachedGeofenceAuditEntries[0].threshold_meters) {
+    updateGeofenceThresholdLabels(cachedGeofenceAuditEntries[0].threshold_meters);
+  }
+  const thresh = currentGeofenceThresholdMeters;
 
   const filtered = (cachedGeofenceAuditEntries || []).filter(entry => {
     if (currentGeofenceFilter === 'OUT_OF_SITE') return entry.geofence_status === 'OUT_OF_SITE';
@@ -3716,7 +3801,7 @@ function renderGeofenceAuditQueue() {
     } else if (entry.geofence_status === 'NO_SITE_COORDS') {
       statusHtml = `<span class="badge" style="background:#F1F5F9; color:#475569;">📍 Site Coords Pending</span>`;
     } else {
-      statusHtml = `<span class="badge" style="background:#DCFCE7; color:#166534; border:1px solid #86EFAC;">✅ WITHIN 500m (${maxDistText})</span>`;
+      statusHtml = `<span class="badge" style="background:#DCFCE7; color:#166534; border:1px solid #86EFAC;">✅ WITHIN ${thresh}m (${maxDistText})</span>`;
     }
 
     if (entry.audit_status === 'APPROVED') {
@@ -3777,6 +3862,7 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
   const bodyEl = document.getElementById('gps-trail-table-body');
   const actionsEl = document.getElementById('gps-trail-audit-actions');
 
+  const thresh = Math.round(Number(entry.threshold_meters || currentGeofenceThresholdMeters || 500));
   if (titleEl) titleEl.innerText = `📍 ${entry.alert_id}: ${entry.guard_name}`;
   if (subEl) subEl.innerText = `${entry.site_name} • Shift ${entry.shift_date} (${entry.shift_time})`;
   if (sumEl) {
@@ -3786,7 +3872,7 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
     sumEl.innerHTML = `
       <strong>Assigned Site Coordinates:</strong> ${siteCoords} &nbsp;|&nbsp;
       <strong>Total Pings:</strong> ${entry.total_pings} &nbsp;|&nbsp;
-      <strong>Out-of-Site (&gt;500m):</strong> ${entry.out_of_site_pings} (~${entry.out_of_site_duration_minutes} min)
+      <strong>Out-of-Site (&gt;${thresh}m):</strong> ${entry.out_of_site_pings} (~${entry.out_of_site_duration_minutes} min)
     `;
   }
 
@@ -3795,7 +3881,7 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
       const isOut = p.geofence_status === 'OUT_OF_SITE';
       const badge = isOut
         ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">OUT OF SITE (${Math.round(p.distance_meters || 0)}m)</span>`
-        : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN 500m (${Math.round(p.distance_meters || 0)}m)</span>`;
+        : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN ${thresh}m (${Math.round(p.distance_meters || 0)}m)</span>`;
       const distTxt = p.distance_meters != null ? `${Math.round(p.distance_meters)}m` : '—';
       const accTxt = p.accuracy != null ? `±${Math.round(p.accuracy)}m` : '—';
       const coordUrl = `https://maps.google.com/?q=${p.latitude},${p.longitude}`;
@@ -3882,8 +3968,15 @@ function buildGeofenceAuditQueryString() {
 async function loadGeofenceAudit() {
   try {
     const qs = buildGeofenceAuditQueryString();
-    const res = await apiFetch(`/attendance/geofence-audit${qs ? `?${qs}` : ''}`);
-    cachedGeofenceAuditEntries = res.ok ? await res.json() : [];
+    const [geoRes, cfgRes] = await Promise.all([
+      apiFetch(`/attendance/geofence-audit${qs ? `?${qs}` : ''}`),
+      apiFetch('/attendance/geofence-settings').catch(() => null),
+    ]);
+    if (cfgRes && cfgRes.ok) {
+      const cfg = await cfgRes.json().catch(() => null);
+      if (cfg && cfg.threshold_meters) updateGeofenceThresholdLabels(cfg.threshold_meters);
+    }
+    cachedGeofenceAuditEntries = geoRes.ok ? await geoRes.json() : [];
     renderGeofenceAuditQueue();
   } catch (err) {
     console.error('loadGeofenceAudit error:', err);
@@ -3957,10 +4050,16 @@ window.debounceGeofenceAuditLoad = debounceGeofenceAuditLoad;
 async function loadAttendance() {
   try {
     const geoQs = buildGeofenceAuditQueryString();
-    const [attRes, geoRes] = await Promise.all([
+    const [attRes, geoRes, cfgRes] = await Promise.all([
       apiFetch('/attendance'),
-      apiFetch(`/attendance/geofence-audit${geoQs ? `?${geoQs}` : ''}`)
+      apiFetch(`/attendance/geofence-audit${geoQs ? `?${geoQs}` : ''}`),
+      apiFetch('/attendance/geofence-settings').catch(() => null),
     ]);
+
+    if (cfgRes && cfgRes.ok) {
+      const cfg = await cfgRes.json().catch(() => null);
+      if (cfg && cfg.threshold_meters) updateGeofenceThresholdLabels(cfg.threshold_meters);
+    }
 
     const atts = await attRes.json();
     cachedAttendance = atts;
@@ -4411,7 +4510,7 @@ async function runPrePayrollAnomalyScan() {
           <div style="text-align:center; padding:24px; color:#166534; background:#F0FDF4; border-radius:8px; border:1px solid #BBF7D0;">
             <div style="font-size:24px; margin-bottom:8px;">✅</div>
             <div style="font-weight:700; font-size:14px;">No Attendance or Geofence Anomalies Detected</div>
-            <div style="font-size:12px; color:#15803D; margin-top:4px;">All shift clock-ins, clock-outs, and 500m site location pings passed review.</div>
+            <div style="font-size:12px; color:#15803D; margin-top:4px;">All shift clock-ins, clock-outs, and ${currentGeofenceThresholdMeters}m site location pings passed review.</div>
           </div>
         `;
       } else {
@@ -5687,6 +5786,11 @@ async function getLatestPeriodId() {
 
 /* Run Payroll Confirmation Modal & Calculation */
 function openRunPayrollModal() {
+  const user = getLoggedInUser();
+  if (user && (user.role || '').toUpperCase() === 'SUPERVISOR') {
+    if (typeof showToast === 'function') showToast('Access Denied: Payroll is restricted to Admin & HR.', 'danger');
+    return;
+  }
   const modal = document.getElementById('modal-confirm-payroll');
   if (modal) modal.style.display = 'flex';
 }
@@ -15164,6 +15268,11 @@ async function populateAdvanceModalDropdowns() {
 }
 
 async function openIssueSalaryAdvanceModal(preselectedType = 'GUARD', preselectedId = null, preselectedName = null) {
+  const user = getLoggedInUser();
+  if (user && (user.role || '').toUpperCase() === 'SUPERVISOR') {
+    if (typeof showToast === 'function') showToast('Access Denied: Salary advances are restricted to Admin & HR.', 'danger');
+    return;
+  }
   await populateAdvanceModalDropdowns();
 
   const modal = document.getElementById('modal-issue-advance');
@@ -16984,6 +17093,11 @@ function triggerAdvFilePicker(e) {
 }
 
 function openUploadSalaryAdvancesModal(autoTriggerPicker = false) {
+  const user = getLoggedInUser();
+  if (user && (user.role || '').toUpperCase() === 'SUPERVISOR') {
+    if (typeof showToast === 'function') showToast('Access Denied: Salary advances are restricted to Admin & HR.', 'danger');
+    return;
+  }
   const modal = document.getElementById('modal-upload-advances-excel');
   if (!modal) return;
 
