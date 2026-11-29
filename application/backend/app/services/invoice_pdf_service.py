@@ -422,13 +422,19 @@ def generate_invoice_pdf(invoice: Any, db: Optional[Session] = None) -> bytes:
     issue_date_str = invoice.issue_date.strftime("%d/%m/%Y") if hasattr(invoice.issue_date, 'strftime') else str(invoice.issue_date)
     due_date_str = invoice.due_date.strftime("%d/%m/%Y") if hasattr(invoice.due_date, 'strftime') else str(invoice.due_date)
 
+    is_company_wide = (
+        getattr(invoice, "billing_scope", None) == "COMPANY"
+        or getattr(invoice, "site_id", None) is None
+    )
+
     bill_to_paras = [
         Paragraph("<b>BILLED TO (CLIENT):</b>", section_hdr_style),
         Spacer(1, 3),
         Paragraph(f"<b>{invoice.client_name}</b>", bill_to_name),
-        Paragraph(f"Site: {invoice.site_name}", bill_to_details),
-        Paragraph(billing_address, bill_to_details),
     ]
+    if not is_company_wide and getattr(invoice, "site_name", None):
+        bill_to_paras.append(Paragraph(f"Site: {invoice.site_name}", bill_to_details))
+    bill_to_paras.append(Paragraph(billing_address, bill_to_details))
     if client_email:
         bill_to_paras.append(Paragraph(f"Email: {client_email}", bill_to_details))
     if client_phone:
@@ -485,9 +491,10 @@ def generate_invoice_pdf(invoice: Any, db: Optional[Session] = None) -> bytes:
 
     items = getattr(invoice, 'items', []) or []
     if not items:
+        fallback_target = invoice.client_name if is_company_wide else invoice.site_name
         table_data.append([
             Paragraph("Static Guarding Services", td_item),
-            Paragraph(f"Monthly physical security guarding and access control for {invoice.site_name}", td_desc),
+            Paragraph(f"Monthly physical security guarding and access control for {fallback_target}", td_desc),
             Paragraph("1", td_center),
             Paragraph(f"{invoice.subtotal:,.2f}", td_right),
             Paragraph(f"{invoice.tax_rate:.0f}%", td_center),

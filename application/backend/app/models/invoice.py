@@ -9,9 +9,11 @@ class SiteInvoice(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     invoice_number = Column(String(100), unique=True, index=True, nullable=False)
-    site_id = Column(Integer, ForeignKey("sites.id"), nullable=False)
+    site_id = Column(Integer, ForeignKey("sites.id"), nullable=True)
+    client_id = Column(Integer, ForeignKey("clients.id"), nullable=True)
+    billing_scope = Column(String(32), default="SITE", nullable=False)  # COMPANY or SITE
     client_name = Column(String(255), nullable=False)
-    site_name = Column(String(255), nullable=False)
+    site_name = Column(String(255), nullable=False, default="All Assigned Sites")
     billing_period = Column(String(100), nullable=False)  # e.g. "November 2026"
     issue_date = Column(Date, nullable=False, default=datetime.date.today)
     due_date = Column(Date, nullable=False)
@@ -37,6 +39,7 @@ class SiteInvoice(Base):
     updated_at = Column(DateTime, default=datetime.datetime.now, onupdate=datetime.datetime.now, nullable=False)
 
     site = relationship("Site")
+    client = relationship("Client")
     created_by = relationship("User", foreign_keys=[created_by_user_id])
     items = relationship("InvoiceItem", back_populates="invoice", cascade="all, delete-orphan", order_by="InvoiceItem.id")
 

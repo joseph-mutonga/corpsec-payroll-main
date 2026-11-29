@@ -27,7 +27,7 @@
     html.is-admin-host #guard-root-login-container { display: none !important; }
     html.is-admin-host #unified-login-form { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261129_v10" defer></script>
+  <script src="/static/js/app.js?v=20261129_v11" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -5530,14 +5530,12 @@
         <div
           style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; flex-wrap:wrap; gap:12px;">
           <div>
-            <h2 style="font-size:20px; font-weight:800; color:#0F172A; margin:0 0 4px 0;">🧾 Client Site Invoices &
-              Billing Management</h2>
-            <p style="font-size:13px; color:#64748B; margin:0;">Generate, amend, track, and download commercial billing
-              invoices for client sites and guard deployments</p>
+            <h2 style="font-size:20px; font-weight:800; color:#0F172A; margin:0 0 4px 0;">🧾 Client &amp; Company Invoices</h2>
+            <p style="font-size:13px; color:#64748B; margin:0;">Generate, amend, track, and download consolidated company invoices across all allocated guards and sites</p>
           </div>
           <div style="display:flex; gap:10px; align-items:center;">
             <button class="btn btn-secondary" onclick="loadInvoices()">🔄 Refresh</button>
-            <button class="btn btn-primary" onclick="openGenerateInvoiceModal()">+ Generate Site Invoice</button>
+            <button class="btn btn-primary" onclick="openGenerateInvoiceModal()">+ Generate Invoice</button>
           </div>
         </div>
 
@@ -5585,6 +5583,13 @@
             style="padding:16px 20px; border-bottom:1px solid #E2E8F0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
             <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
               <div style="display:flex; align-items:center; gap:6px;">
+                <label style="font-size:12px; font-weight:700; color:#475569;">Company:</label>
+                <select id="invoice-client-filter" class="dropdown-pill" onchange="loadInvoices()"
+                  style="max-width:200px;">
+                  <option value="">All Companies</option>
+                </select>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
                 <label style="font-size:12px; font-weight:700; color:#475569;">Site:</label>
                 <select id="invoice-site-filter" class="dropdown-pill" onchange="loadInvoices()"
                   style="max-width:200px;">
@@ -5617,7 +5622,7 @@
                 <tr>
                   <th>Invoice #</th>
                   <th>Client / Company</th>
-                  <th>Site Name</th>
+                  <th>Scope / Sites</th>
                   <th>Billing Period</th>
                   <th>Issue & Due Date</th>
                   <th>Subtotal & VAT</th>
@@ -9396,16 +9401,32 @@
     <div class="modal-content" style="max-width: 600px; width:100%; margin:auto;">
       <div class="modal-header"
         style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #E2E8F0; padding-bottom:12px;">
-        <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">🧾 Auto-Generate Site Invoice</h3>
+        <h3 id="gen-inv-modal-title" style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">🧾 Auto-Generate Company Invoice</h3>
         <button type="button" onclick="closeGenerateInvoiceModal()"
           style="background:none; border:none; font-size:18px; cursor:pointer; color:#64748B;">✕</button>
       </div>
       <form id="form-generate-invoice" onsubmit="handleGenerateInvoiceSubmit(event)">
         <div style="display:flex; flex-direction:column; gap:12px; margin-top:16px; margin-bottom:20px;">
           <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Billing Mode *</label>
+            <select id="gen-inv-scope" class="form-control" onchange="handleGenInvoiceScopeChange()">
+              <option value="COMPANY" selected>🏢 Entire Company (Combine All Sites &amp; Allocated Guards)</option>
+              <option value="SITE">📍 Single Specific Site Only</option>
+            </select>
+          </div>
+
+          <div id="gen-inv-company-group">
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Select
+              Client / Company *</label>
+            <select id="gen-inv-company" class="form-control" onchange="handleGenInvoiceCompanyChange()">
+              <option value="">-- Choose Client / Company --</option>
+            </select>
+          </div>
+
+          <div id="gen-inv-site-group" style="display:none;">
             <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Select
               Client Site *</label>
-            <select id="gen-inv-site" class="form-control" required onchange="handleGenInvoiceSiteChange()">
+            <select id="gen-inv-site" class="form-control" onchange="handleGenInvoiceSiteChange()">
               <option value="">-- Choose Client Site --</option>
             </select>
           </div>
@@ -9462,6 +9483,7 @@
             <div style="font-size:12px; font-weight:700; color:#166534; margin-bottom:4px;">📊 Active Deployment & Rate
               Calculation</div>
             <div style="font-size:12px; color:#15803D; line-height:1.5;">
+              Coverage: <strong id="gen-inv-sites-summary">Select a company</strong><br />
               Deployed Active Guards: <strong id="gen-inv-guard-count">0</strong> |
               Monthly Rate: <strong id="gen-inv-salary-hint">KES 15,000</strong>/guard<br />
               Est. Subtotal: <strong id="gen-inv-est-subtotal">KES 0</strong> |
@@ -9527,8 +9549,7 @@
               <input type="text" id="edit-inv-client" class="form-control" required>
             </div>
             <div>
-              <label style="font-size:11px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Site Name
-                *</label>
+              <label style="font-size:11px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Scope / Sites *</label>
               <input type="text" id="edit-inv-site" class="form-control" required>
             </div>
           </div>

@@ -388,6 +388,28 @@ def sync_db_schema():
                         except Exception as l_err:
                             print(f"Notice adding {cname} to guard_location_logs: {l_err}")
 
+            # Sync site_invoices for company-wide consolidated billing
+            if "site_invoices" in existing_tables:
+                inv_col_info = {c["name"]: c for c in insp.get_columns("site_invoices")}
+                inv_sync = [
+                    ("client_id", "INTEGER NULL"),
+                    ("billing_scope", "VARCHAR(32) DEFAULT 'SITE' NOT NULL"),
+                ]
+                for cname, ctype in inv_sync:
+                    if cname not in inv_col_info:
+                        try:
+                            db_conn.execute(text(f"ALTER TABLE site_invoices ADD COLUMN {cname} {ctype};"))
+                            db_conn.commit()
+                        except Exception as i_err:
+                            print(f"Notice adding {cname} to site_invoices: {i_err}")
+                is_mysql = "mysql" in engine.dialect.name.lower()
+                if is_mysql and "site_id" in inv_col_info and not inv_col_info["site_id"].get("nullable", True):
+                    try:
+                        db_conn.execute(text("ALTER TABLE site_invoices MODIFY COLUMN site_id INT NULL;"))
+                        db_conn.commit()
+                    except Exception as m_err:
+                        print(f"Notice making site_invoices.site_id nullable: {m_err}")
+
         Base.metadata.create_all(bind=engine)
     except Exception as ge:
         print(f"Engine-level schema sync notice: {ge}")

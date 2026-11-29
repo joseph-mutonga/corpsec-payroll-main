@@ -34,9 +34,11 @@ class InvoiceItemResponse(InvoiceItemBase):
 
 
 class SiteInvoiceBase(BaseModel):
-    site_id: int
+    site_id: Optional[int] = None
+    client_id: Optional[int] = None
+    billing_scope: str = "SITE"
     client_name: str
-    site_name: str
+    site_name: Optional[str] = "All Assigned Sites"
     billing_period: str
     issue_date: date
     due_date: date
@@ -110,7 +112,10 @@ class SiteInvoiceResponse(SiteInvoiceBase):
 
 
 class GenerateInvoiceRequest(BaseModel):
-    site_id: int
+    site_id: Optional[int] = None
+    client_id: Optional[int] = None
+    client_name: Optional[str] = None
+    billing_scope: Optional[str] = None  # "COMPANY" or "SITE"
     billing_period: str  # e.g. "November 2026"
     issue_date: Optional[date] = None
     due_date: Optional[date] = None

@@ -8,6 +8,7 @@ let cachedAttendance = [];
 let cachedRegions = [];
 let supervisorsCache = [];
 let cachedInvoices = [];
+let cachedInvoiceCompanies = [];
 let currentViewInvoiceId = null;
 let invoiceSearchDebounceTimer = null;
 function escapeHtml(text) {
@@ -2105,12 +2106,19 @@ async function loadGuards() {
       if (activeGuards.length === 0) {
         activeTbody.innerHTML = '<tr id="empty-active-guards-row"><td colspan="8" style="text-align:center; padding:32px; color:#64748B;">No active security personnel registered. Click "+ Add New Guard" to recruit guards.</td></tr>';
       } else {
+        const activeDirUser = getLoggedInUser();
+        const isSupDirUser = Boolean(activeDirUser && (activeDirUser.role || '').toUpperCase() === 'SUPERVISOR');
         activeGuards.forEach(g => {
           const tr = document.createElement('tr');
-          const salDisplay = g.basic_salary ? `KES ${Number(g.basic_salary).toLocaleString()} <span style="font-size:10px; color:#3B5EDB;">(Override)</span>` : `KES ${(Number(g.resolved_basic_salary) || 15000).toLocaleString()} <span style="font-size:10px; color:#64748B;">(Site Default)</span>`;
+          const salDisplay = isSupDirUser
+            ? `<span style="font-size:11px; color:#94A3B8;">Restricted</span>`
+            : (g.basic_salary ? `KES ${Number(g.basic_salary).toLocaleString()} <span style="font-size:10px; color:#3B5EDB;">(Override)</span>` : `KES ${(Number(g.resolved_basic_salary) || 15000).toLocaleString()} <span style="font-size:10px; color:#64748B;">(Site Default)</span>`);
           const relieverBadge = g.is_reliever ? `<span class="badge" style="background:#EEF2FF; color:#4338CA;">🔄 Reliever</span>` : `<span style="font-size:11px; color:#94A3B8;">Regular</span>`;
           const safeName = (g.full_name || '').replace(/'/g, "\\'");
           const safeEmp = (g.employee_number || '').replace(/'/g, "\\'");
+          const deactivateBtnHtml = isSupDirUser
+            ? ''
+            : `<button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; color:#DC2626; border-color:#FCA5A5;" onclick="openDeactivateGuardModal(${g.id}, '${safeName}', '${safeEmp}')">🛑 Deactivate</button>`;
 
           tr.innerHTML = `
             <td><b>${g.employee_number}</b></td>
@@ -2125,7 +2133,8 @@ async function loadGuards() {
             <td><span class="badge badge-active">ACTIVE</span></td>
             <td style="display:flex; gap:6px; flex-wrap:wrap;">
               <button class="btn btn-primary" style="padding:4px 10px; font-size:12px;" onclick="viewGuardFile(${g.id})">📋 View File</button>
-              <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; color:#DC2626; border-color:#FCA5A5;" onclick="openDeactivateGuardModal(${g.id}, '${safeName}', '${safeEmp}')">🛑 Deactivate</button>
+              <button class="btn btn-secondary" style="padding:4px 10px; font-size:12px; color:#1D4ED8; border-color:#BFDBFE;" onclick="openAmendGuardModal(${g.id})">✏️ Amend</button>
+              ${deactivateBtnHtml}
             </td>
           `;
           activeTbody.appendChild(tr);
@@ -2376,9 +2385,11 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
             </div>
           </div>
         </div>
+        ${!isSupervisor ? `
         <button type="button" class="btn" style="background:#FEE2E2; color:#DC2626; border:1px solid #FCA5A5; font-size:12px; font-weight:700; padding:8px 16px; border-radius:8px;" onclick="removeSuperGuardMandate(${g.id})">
           🚫 Remove as Super Guard
         </button>
+        ` : ''}
       </div>
     ` : `
       <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:12px; padding:12px 20px; margin-bottom:20px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
@@ -2388,9 +2399,11 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
             <strong>Standard Guard Status</strong> (No site clock-in mandate assigned).
           </div>
         </div>
+        ${!isSupervisor ? `
         <button type="button" class="btn btn-secondary" style="color:#0369A1; border-color:#BAE6FD; font-size:12px; padding:6px 14px; font-weight:700;" onclick="assignSuperGuardMandate(${g.id})">
           ⭐ Designate as Site Super Guard
         </button>
+        ` : ''}
       </div>
     `}
 
@@ -2928,6 +2941,9 @@ function closeGuardFileModal() {
 }
 
 async function openAmendGuardModal(guardId) {
+  const activeUser = getLoggedInUser();
+  const isSupervisor = Boolean(activeUser && (activeUser.role || '').toUpperCase() === 'SUPERVISOR');
+
   let g = currentViewedGuard && currentViewedGuard.id === guardId
     ? currentViewedGuard
     : (cachedGuards.find(x => x.id === guardId) || currentViewedGuard);
@@ -2937,7 +2953,7 @@ async function openAmendGuardModal(guardId) {
       apiFetch(`/guards/${guardId}`).catch(() => null),
       (!cachedSites || cachedSites.length === 0) ? apiFetch('/sites').catch(() => null) : Promise.resolve(null),
       apiFetch('/shifts').catch(() => null),
-      apiFetch('/supervisors').catch(() => null)
+      isSupervisor ? Promise.resolve(null) : apiFetch('/supervisors').catch(() => null)
     ]);
     if (freshGuardRes && freshGuardRes.ok) {
       g = await freshGuardRes.json();
@@ -2953,15 +2969,34 @@ async function openAmendGuardModal(guardId) {
     return;
   }
 
+  // Hide salary/banking/statutory/supervisory controls in Amend modal for Supervisors
+  [
+    'amend-guard-supervisor-group',
+    'amend-guard-salary-group',
+    'amend-guard-super-guard-group',
+    'amend-guard-pay-banking-section',
+    'amend-guard-statutory-section',
+  ].forEach((secId) => {
+    const secEl = document.getElementById(secId);
+    if (secEl) secEl.style.display = isSupervisor ? 'none' : '';
+  });
+
   // Populate Sites dropdown
   const siteSelect = document.getElementById('amend-guard-site-select');
   if (siteSelect) {
     siteSelect.innerHTML = '<option value="">-- Select Deployment Site --</option>';
-    (cachedSites || []).forEach(s => {
+    const currentSiteId = g.site_id || (g.site && g.site.id) || null;
+    const availableSites = isSupervisor
+      ? (cachedSites || []).filter(s => s.supervisor_id === activeUser.id || s.id === currentSiteId)
+      : (cachedSites || []);
+    availableSites.forEach(s => {
       const opt = document.createElement('option');
       opt.value = s.id;
-      opt.textContent = `${s.site_name}${s.location ? ' (' + s.location + ')' : ''} - KES ${(s.basic_salary || 15000).toLocaleString()}`;
-      if (s.id === g.site_id || (g.site && s.id === g.site.id)) opt.selected = true;
+      const locTxt = s.location ? ' (' + s.location + ')' : '';
+      opt.textContent = isSupervisor
+        ? `${s.site_name}${locTxt}`
+        : `${s.site_name}${locTxt} - KES ${(s.basic_salary || 15000).toLocaleString()}`;
+      if (s.id === currentSiteId) opt.selected = true;
       siteSelect.appendChild(opt);
     });
   }
@@ -2995,7 +3030,10 @@ async function openAmendGuardModal(guardId) {
   // Fill in form values
   document.getElementById('amend-guard-id').value = g.id;
   const empEl = document.getElementById('amend-guard-emp-no');
-  if (empEl) empEl.value = g.employee_number || '';
+  if (empEl) {
+    empEl.value = g.employee_number || '';
+    empEl.readOnly = isSupervisor;
+  }
   document.getElementById('amend-guard-name').value = g.full_name || '';
   document.getElementById('amend-guard-natid').value = g.national_id || '';
   document.getElementById('amend-guard-phone').value = g.phone || '';
@@ -3102,14 +3140,23 @@ async function handleAmendGuardSubmit(e) {
   const emergency_contact_phone = document.getElementById('amend-guard-em-phone')?.value.trim() || null;
   const next_of_kin = document.getElementById('amend-guard-next-of-kin')?.value.trim() || null;
 
-  const payload = {
-    full_name, national_id, phone, email, gender, date_of_birth,
-    site_id, shift_id, supervisor_id, basic_salary, is_reliever, is_super_guard,
-    payment_method, mpesa_number, bank_name, bank_account,
-    kra_pin, nssf_number, shif_number,
-    education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
-  };
-  if (empNoVal) payload.employee_number = empNoVal;
+  const activeUser = getLoggedInUser();
+  const isSupervisor = Boolean(activeUser && (activeUser.role || '').toUpperCase() === 'SUPERVISOR');
+
+  const payload = isSupervisor
+    ? {
+        full_name, national_id, phone, email, gender, date_of_birth,
+        site_id, shift_id, is_reliever,
+        education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
+      }
+    : {
+        full_name, national_id, phone, email, gender, date_of_birth,
+        site_id, shift_id, supervisor_id, basic_salary, is_reliever, is_super_guard,
+        payment_method, mpesa_number, bank_name, bank_account,
+        kra_pin, nssf_number, shif_number,
+        education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
+      };
+  if (!isSupervisor && empNoVal) payload.employee_number = empNoVal;
   if (hire_date) payload.hire_date = hire_date;
 
   try {
@@ -3130,7 +3177,11 @@ async function handleAmendGuardSubmit(e) {
     showToast('Guard file amended and saved to database!', 'success');
     closeAmendGuardModal();
     // Refresh the view & directories from database
-    await Promise.all([viewGuardFile(guardId), loadGuards(), loadSupervisors()]);
+    await Promise.all([
+      viewGuardFile(guardId),
+      loadGuards(),
+      isSupervisor ? loadSupervisorAttendanceRoll() : loadSupervisors(),
+    ]);
   } catch (err) {
     showToast(err.message, 'danger');
   }
@@ -8795,6 +8846,9 @@ async function loadSupervisorAttendanceRoll() {
             <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="viewGuardFile(${r.guard_id})" title="View Guard Personnel File">
               📄 File
             </button>
+            <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; color:#1D4ED8; border-color:#BFDBFE;" onclick="openAmendGuardModal(${r.guard_id})" title="Amend Guard Personnel File">
+              ✏️ Amend
+            </button>
           </div>
         </td>
       `;
@@ -10356,20 +10410,41 @@ async function loadInvoices() {
     tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:#64748B;">Loading site invoices...</td></tr>';
   }
 
-  // Populate Site Filter dropdown if empty
+  // Populate Site & Company Filter dropdowns
   const siteFilter = document.getElementById('invoice-site-filter');
   if (siteFilter && siteFilter.options.length <= 1) {
     const prevVal = siteFilter.value;
     siteFilter.innerHTML = '<option value="">All Sites</option>' +
-      (cachedSites || []).map(s => `<option value="${s.id}">${s.site_name}</option>`).join('');
+      (cachedSites || []).map(s => `<option value="${s.id}">${escapeHtml(s.site_name)}</option>`).join('');
     siteFilter.value = prevVal;
   }
 
+  const clientFilter = document.getElementById('invoice-client-filter');
+  if (clientFilter && clientFilter.options.length <= 1) {
+    try {
+      const compRes = await apiFetch('/invoices/companies');
+      if (compRes.ok) {
+        const compData = await compRes.json();
+        if (Array.isArray(compData)) cachedInvoiceCompanies = compData;
+      }
+    } catch (e) { }
+    const names = Array.from(new Set(
+      (cachedInvoiceCompanies || []).map(c => c.client_name).filter(Boolean)
+        .concat((cachedSites || []).map(s => (s.client_name || '').trim()).filter(Boolean))
+    )).sort((a, b) => a.localeCompare(b));
+    const prevClient = clientFilter.value;
+    clientFilter.innerHTML = '<option value="">All Companies</option>' +
+      names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+    clientFilter.value = prevClient;
+  }
+
+  const clientNameFilter = document.getElementById('invoice-client-filter')?.value || '';
   const siteId = document.getElementById('invoice-site-filter')?.value || '';
   const statusFilter = document.getElementById('invoice-status-filter')?.value || 'ALL';
   const searchTerm = document.getElementById('invoice-search-input')?.value.trim() || '';
 
   const params = new URLSearchParams();
+  if (clientNameFilter) params.append('client_name', clientNameFilter);
   if (siteId) params.append('site_id', siteId);
   if (statusFilter && statusFilter !== 'ALL') params.append('status', statusFilter);
   if (searchTerm) params.append('search', searchTerm);
@@ -10418,7 +10493,7 @@ async function loadInvoices() {
     // Render table rows
     if (tbody) {
       if (cachedInvoices.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:#64748B;">No site invoices found matching current filters. Click "+ Generate Site Invoice" to create one.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:#64748B;">No invoices found matching current filters. Click "+ Generate Invoice" to create one.</td></tr>';
         return;
       }
 
@@ -10456,8 +10531,12 @@ async function loadInvoices() {
           <td>
             <a href="javascript:void(0)" onclick="viewInvoice(${inv.id})" style="font-weight:700; color:#0D7682; text-decoration:none;">${inv.invoice_number}</a>
           </td>
-          <td><b>${inv.client_name || '-'}</b></td>
-          <td>${inv.site_name || '-'}</td>
+          <td><b>${escapeHtml(inv.client_name || '-')}</b></td>
+          <td>${
+            (inv.billing_scope === 'COMPANY' || !inv.site_id)
+              ? `<span class="badge" style="background:#EFF6FF; color:#1D4ED8; font-weight:600;">🏢 ${escapeHtml(inv.site_name || 'All Assigned Sites')}</span>`
+              : escapeHtml(inv.site_name || '-')
+          }</td>
           <td><span class="badge" style="background:#F3E8FF; color:#6B21A8;">${inv.billing_period || '-'}</span></td>
           <td style="font-size:11px; color:#475569;">
             Issued: <b>${issueDateStr}</b><br/>
@@ -10495,16 +10574,89 @@ function debounceInvoiceSearch() {
   }, 350);
 }
 
+function _buildFallbackCompaniesFromCache() {
+  const byKey = {};
+  (cachedSites || []).forEach(s => {
+    const rawName = (s.client_name || '').trim();
+    if (!rawName) return;
+    const key = rawName.toLowerCase();
+    if (!byKey[key]) {
+      byKey[key] = {
+        client_id: s.client_id || null,
+        client_name: rawName,
+        site_count: 0,
+        total_guards: 0,
+        estimated_guard_subtotal: 0,
+        avg_unit_rate: Number(s.basic_salary || 18000),
+        has_supervisor: false,
+        rate_tiers: []
+      };
+    }
+    const entry = byKey[key];
+    entry.site_count += 1;
+    if (s.supervisor_id) entry.has_supervisor = true;
+    const siteGuards = (cachedGuards || []).filter(g =>
+      (g.primary_site_id === s.id || g.site_id === s.id) &&
+      (g.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+    ).length;
+    const rate = Number(s.basic_salary || 18000);
+    entry.total_guards += siteGuards;
+    entry.estimated_guard_subtotal += siteGuards * rate;
+  });
+  return Object.values(byKey).map(item => {
+    if (item.total_guards > 0) {
+      item.avg_unit_rate = item.estimated_guard_subtotal / item.total_guards;
+    } else {
+      item.estimated_guard_subtotal = item.avg_unit_rate;
+    }
+    return item;
+  }).sort((a, b) => a.client_name.localeCompare(b.client_name));
+}
+
+function _getSelectedGenInvoiceCompany() {
+  const rawKey = document.getElementById('gen-inv-company')?.value || '';
+  if (!rawKey) return null;
+  const decoded = decodeURIComponent(rawKey).trim().toLowerCase();
+  return (cachedInvoiceCompanies || []).find(
+    c => (c.client_name || '').trim().toLowerCase() === decoded
+  ) || null;
+}
+
 async function openGenerateInvoiceModal(presetSiteId = null) {
-  // Ensure sites and guards are loaded
-  if (!cachedSites || cachedSites.length === 0) await loadSites();
-  if (!cachedGuards || cachedGuards.length === 0) await loadGuards();
+  try {
+    const [compRes] = await Promise.all([
+      apiFetch('/invoices/companies').catch(() => null),
+      (!cachedSites || cachedSites.length === 0) ? loadSites() : Promise.resolve(),
+      (!cachedGuards || cachedGuards.length === 0) ? loadGuards() : Promise.resolve(),
+    ]);
+    if (compRes && compRes.ok) {
+      const compData = await compRes.json();
+      if (Array.isArray(compData)) cachedInvoiceCompanies = compData;
+    }
+  } catch (e) { }
+
+  if (!cachedInvoiceCompanies || cachedInvoiceCompanies.length === 0) {
+    cachedInvoiceCompanies = _buildFallbackCompaniesFromCache();
+  }
+
+  const companySelect = document.getElementById('gen-inv-company');
+  if (companySelect) {
+    companySelect.innerHTML = '<option value="">-- Choose Client / Company --</option>' +
+      (cachedInvoiceCompanies || []).map(c =>
+        `<option value="${encodeURIComponent(c.client_name)}">${escapeHtml(c.client_name)} (${c.site_count} site${c.site_count !== 1 ? 's' : ''} • ${c.total_guards} guard${c.total_guards !== 1 ? 's' : ''})</option>`
+      ).join('');
+  }
 
   const siteSelect = document.getElementById('gen-inv-site');
   if (siteSelect) {
     siteSelect.innerHTML = '<option value="">-- Choose Client Site --</option>' +
-      (cachedSites || []).map(s => `<option value="${s.id}">${s.site_name} (${s.client_name})</option>`).join('');
+      (cachedSites || []).map(s => `<option value="${s.id}">${escapeHtml(s.site_name)} (${escapeHtml(s.client_name)})</option>`).join('');
     if (presetSiteId) siteSelect.value = presetSiteId;
+  }
+
+  const scopeSelect = document.getElementById('gen-inv-scope');
+  if (scopeSelect) {
+    scopeSelect.value = presetSiteId ? 'SITE' : 'COMPANY';
   }
 
   // Pre-fill current month/year and dates
@@ -10522,7 +10674,7 @@ async function openGenerateInvoiceModal(presetSiteId = null) {
   const dueInput = document.getElementById('gen-inv-due-date');
   if (dueInput) dueInput.value = dueDate.toISOString().split('T')[0];
 
-  handleGenInvoiceSiteChange();
+  handleGenInvoiceScopeChange();
 
   const modal = document.getElementById('modal-generate-invoice');
   if (modal) modal.style.display = 'flex';
@@ -10533,14 +10685,68 @@ function closeGenerateInvoiceModal() {
   if (modal) modal.style.display = 'none';
 }
 
+function handleGenInvoiceScopeChange() {
+  const scope = document.getElementById('gen-inv-scope')?.value || 'COMPANY';
+  const companyGroup = document.getElementById('gen-inv-company-group');
+  const siteGroup = document.getElementById('gen-inv-site-group');
+  const modalTitle = document.getElementById('gen-inv-modal-title');
+
+  if (scope === 'SITE') {
+    if (companyGroup) companyGroup.style.display = 'none';
+    if (siteGroup) siteGroup.style.display = 'block';
+    if (modalTitle) modalTitle.innerText = '🧾 Auto-Generate Site Invoice';
+    handleGenInvoiceSiteChange();
+  } else {
+    if (companyGroup) companyGroup.style.display = 'block';
+    if (siteGroup) siteGroup.style.display = 'none';
+    if (modalTitle) modalTitle.innerText = '🧾 Auto-Generate Company Invoice';
+    handleGenInvoiceCompanyChange();
+  }
+}
+
+function handleGenInvoiceCompanyChange() {
+  const comp = _getSelectedGenInvoiceCompany();
+  const clientInput = document.getElementById('gen-inv-client');
+  const sitesSummaryEl = document.getElementById('gen-inv-sites-summary');
+  const guardCountEl = document.getElementById('gen-inv-guard-count');
+  const salaryHintEl = document.getElementById('gen-inv-salary-hint');
+
+  if (!comp) {
+    if (clientInput) clientInput.value = '';
+    if (sitesSummaryEl) sitesSummaryEl.innerText = 'Select a company';
+    if (guardCountEl) guardCountEl.innerText = '0';
+    if (salaryHintEl) salaryHintEl.innerText = 'KES 0';
+    updateGenInvoiceEstimate();
+    return;
+  }
+
+  if (clientInput) clientInput.value = comp.client_name || '';
+  if (sitesSummaryEl) {
+    sitesSummaryEl.innerText = `All ${comp.site_count} Allocated Site${comp.site_count !== 1 ? 's' : ''} Combined`;
+  }
+  if (guardCountEl) guardCountEl.innerText = comp.total_guards || 0;
+  if (salaryHintEl) {
+    const rateTiers = comp.rate_tiers || [];
+    if (rateTiers.length > 1) {
+      salaryHintEl.innerText = `KES ${Math.round(comp.avg_unit_rate || 0).toLocaleString()} avg (${rateTiers.length} rate tiers)`;
+    } else {
+      salaryHintEl.innerText = `KES ${Math.round(comp.avg_unit_rate || 18000).toLocaleString()}`;
+    }
+  }
+
+  updateGenInvoiceEstimate();
+}
+
 function handleGenInvoiceSiteChange() {
   const siteIdVal = document.getElementById('gen-inv-site')?.value;
   const clientInput = document.getElementById('gen-inv-client');
+  const sitesSummaryEl = document.getElementById('gen-inv-sites-summary');
   const guardCountEl = document.getElementById('gen-inv-guard-count');
   const salaryHintEl = document.getElementById('gen-inv-salary-hint');
 
   if (!siteIdVal) {
     if (clientInput) clientInput.value = '';
+    if (sitesSummaryEl) sitesSummaryEl.innerText = 'Select a site';
     if (guardCountEl) guardCountEl.innerText = '0';
     if (salaryHintEl) salaryHintEl.innerText = 'KES 0';
     updateGenInvoiceEstimate();
@@ -10552,6 +10758,7 @@ function handleGenInvoiceSiteChange() {
   if (!site) return;
 
   if (clientInput) clientInput.value = site.client_name || '';
+  if (sitesSummaryEl) sitesSummaryEl.innerText = `Single Site: ${site.site_name}`;
 
   // Count active guards deployed to site
   const guardsAtSite = (cachedGuards || []).filter(g =>
@@ -10568,31 +10775,46 @@ function handleGenInvoiceSiteChange() {
 }
 
 function updateGenInvoiceEstimate() {
-  const siteIdVal = document.getElementById('gen-inv-site')?.value;
+  const scope = document.getElementById('gen-inv-scope')?.value || 'COMPANY';
   const subtotalEl = document.getElementById('gen-inv-est-subtotal');
   const totalEl = document.getElementById('gen-inv-est-total');
   if (!subtotalEl || !totalEl) return;
 
-  if (!siteIdVal) {
-    subtotalEl.innerText = 'KES 0';
-    totalEl.innerText = 'KES 0';
-    return;
+  let subtotal = 0;
+  let hasSupervision = false;
+
+  if (scope === 'SITE') {
+    const siteIdVal = document.getElementById('gen-inv-site')?.value;
+    if (!siteIdVal) {
+      subtotalEl.innerText = 'KES 0';
+      totalEl.innerText = 'KES 0';
+      return;
+    }
+    const siteId = parseInt(siteIdVal);
+    const site = (cachedSites || []).find(s => s.id === siteId);
+    if (!site) return;
+
+    const guardsAtSite = (cachedGuards || []).filter(g =>
+      (g.primary_site_id === siteId || g.site_id === siteId) &&
+      (g.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+    );
+    const qty = guardsAtSite.length > 0 ? guardsAtSite.length : 1;
+    const unitPrice = Number(site.basic_salary || 18000);
+    subtotal = qty * unitPrice;
+    hasSupervision = Boolean(site.supervisor_id);
+  } else {
+    const comp = _getSelectedGenInvoiceCompany();
+    if (!comp) {
+      subtotalEl.innerText = 'KES 0';
+      totalEl.innerText = 'KES 0';
+      return;
+    }
+    subtotal = Number(comp.estimated_guard_subtotal || 0);
+    hasSupervision = Boolean(comp.has_supervisor);
   }
 
-  const siteId = parseInt(siteIdVal);
-  const site = (cachedSites || []).find(s => s.id === siteId);
-  if (!site) return;
-
-  const guardsAtSite = (cachedGuards || []).filter(g =>
-    (g.primary_site_id === siteId || g.site_id === siteId) &&
-    (g.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
-  );
-  const qty = guardsAtSite.length > 0 ? guardsAtSite.length : 1;
-  const unitPrice = Number(site.basic_salary || 18000);
-  let subtotal = qty * unitPrice;
-
   const includeSup = document.getElementById('gen-inv-supervision')?.checked;
-  if (includeSup && site.supervisor_id) {
+  if (includeSup && hasSupervision) {
     subtotal += 5000.0;
   }
 
@@ -10606,13 +10828,7 @@ function updateGenInvoiceEstimate() {
 
 async function handleGenerateInvoiceSubmit(e) {
   e.preventDefault();
-  const siteIdVal = document.getElementById('gen-inv-site').value;
-  if (!siteIdVal) {
-    showToast('Please select a client site', 'danger');
-    return;
-  }
-
-  const site_id = parseInt(siteIdVal);
+  const scope = document.getElementById('gen-inv-scope')?.value || 'COMPANY';
   const billing_period = document.getElementById('gen-inv-period').value.trim();
   const issue_date = document.getElementById('gen-inv-issue-date').value;
   const due_date = document.getElementById('gen-inv-due-date').value;
@@ -10621,6 +10837,34 @@ async function handleGenerateInvoiceSubmit(e) {
   const custom_notes = document.getElementById('gen-inv-notes').value.trim();
   const custom_payment_terms = document.getElementById('gen-inv-payment-terms').value.trim();
 
+  const reqBody = {
+    billing_scope: scope,
+    billing_period,
+    issue_date,
+    due_date,
+    tax_rate,
+    include_supervision,
+    custom_notes,
+    custom_payment_terms
+  };
+
+  if (scope === 'SITE') {
+    const siteIdVal = document.getElementById('gen-inv-site')?.value;
+    if (!siteIdVal) {
+      showToast('Please select a client site', 'danger');
+      return;
+    }
+    reqBody.site_id = parseInt(siteIdVal);
+  } else {
+    const comp = _getSelectedGenInvoiceCompany();
+    if (!comp) {
+      showToast('Please select a client company', 'danger');
+      return;
+    }
+    reqBody.client_id = comp.client_id || null;
+    reqBody.client_name = comp.client_name;
+  }
+
   const submitBtn = document.getElementById('btn-submit-generate-inv');
   if (submitBtn) { submitBtn.disabled = true; submitBtn.innerText = 'Generating Invoice...'; }
 
@@ -10628,16 +10872,7 @@ async function handleGenerateInvoiceSubmit(e) {
     const res = await apiFetch('/invoices/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        site_id,
-        billing_period,
-        issue_date,
-        due_date,
-        tax_rate,
-        include_supervision,
-        custom_notes,
-        custom_payment_terms
-      })
+      body: JSON.stringify(reqBody)
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Failed to generate invoice');
@@ -10899,9 +11134,19 @@ async function viewInvoice(invoiceId) {
     if (inv.bank_branch) document.getElementById('view-inv-bank-branch').innerText = inv.bank_branch;
     if (inv.mpesa_paybill) document.getElementById('view-inv-paybill-num').innerText = inv.mpesa_paybill;
 
+    const isCompanyWideInv = inv.billing_scope === 'COMPANY' || !inv.site_id;
     document.getElementById('view-inv-number').innerText = inv.invoice_number || '';
     document.getElementById('view-inv-client').innerText = inv.client_name || '';
-    document.getElementById('view-inv-site').innerText = `Site: ${inv.site_name || ''}`;
+    const viewSiteEl = document.getElementById('view-inv-site');
+    if (viewSiteEl) {
+      if (isCompanyWideInv) {
+        viewSiteEl.style.display = 'none';
+        viewSiteEl.innerText = '';
+      } else {
+        viewSiteEl.style.display = '';
+        viewSiteEl.innerText = `Site: ${inv.site_name || ''}`;
+      }
+    }
     document.getElementById('view-inv-address').innerText = inv.billing_address || '—';
     document.getElementById('view-inv-period').innerText = `Billing Period: ${inv.billing_period || ''}`;
     document.getElementById('view-inv-issue-date').innerText = inv.issue_date || '';

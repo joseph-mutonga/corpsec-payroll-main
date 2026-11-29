@@ -241,6 +241,19 @@ def test_subdomain_login_separation_hooks(client):
     assert "corpsec-guard-sync" in sw_resp.text
 
 
+def test_company_wide_invoicing_ui(client):
+    html = client.get("/").text
+    assert 'id="gen-inv-scope"' in html
+    assert 'id="gen-inv-company"' in html
+    assert 'id="invoice-client-filter"' in html
+    assert 'id="gen-inv-sites-summary"' in html
+
+    js_text = client.get("/static/js/app.js").text
+    assert "handleGenInvoiceScopeChange" in js_text
+    assert "handleGenInvoiceCompanyChange" in js_text
+    assert "cachedInvoiceCompanies" in js_text
+
+
 
 
 
