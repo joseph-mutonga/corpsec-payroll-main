@@ -8,8 +8,10 @@
  * - API security: Strict bypass for /api/* (never caches auth/OTP/payroll/personal data).
  */
 
-const GUARD_SW_VERSION = '20261129_v4';
+const GUARD_SW_VERSION = '20261129_v6';
 const GUARD_SHELL_CACHE = `corpsec-guard-shell-${GUARD_SW_VERSION}`;
+const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
+const GUARD_SYNC_TAG = 'corpsec-guard-sync';
 
 const GUARD_APP_SHELL = [
   '/portal',
@@ -66,9 +68,201 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+let swSyncInFlight = null;
+
+function openOfflineDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(GUARD_OFFLINE_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+      if (!db.objectStoreNames.contains('clock_queue')) db.createObjectStore('clock_queue', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('location_queue')) db.createObjectStore('location_queue', { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+  });
+}
+
+async function idbGetMeta(key) {
+  try {
+    const db = await openOfflineDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('meta', 'readonly');
+      const req = tx.objectStore('meta').get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+    });
+  } catch (e) {
+    return null;
+  }
+}
+
+async function idbGetAll(storeName) {
+  try {
+    const db = await openOfflineDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+      tx.oncomplete = () => db.close();
+    });
+  } catch (e) {
+    return [];
+  }
+}
+
+async function idbDeleteIds(storeName, ids) {
+  if (!ids || !ids.length) return;
+  try {
+    const db = await openOfflineDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      ids.forEach((id) => store.delete(id));
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch (e) {}
+}
+
+async function flushOfflineQueuesInSW() {
+  if (swSyncInFlight) return swSyncInFlight;
+  swSyncInFlight = (async () => {
+    const auth = await idbGetMeta('auth');
+    if (!auth || !auth.token) return { syncedClockIds: [], syncedLocationIds: [] };
+
+    const apiBase = auth.apiBase || '/api/v1';
+    const userId = auth.user_id || null;
+    const authHeaders = {
+      Authorization: `Bearer ${auth.token}`,
+    };
+
+    const rawClock = (await idbGetAll('clock_queue'))
+      .filter((x) => !userId || !x.user_id || x.user_id === userId)
+      .sort((a, b) => String(a.captured_at_iso || '').localeCompare(String(b.captured_at_iso || '')));
+    const rawLocations = (await idbGetAll('location_queue'))
+      .filter((x) => !userId || !x.user_id || x.user_id === userId)
+      .sort((a, b) => String(a.recorded_at || '').localeCompare(String(b.recorded_at || '')));
+
+    const syncedClockIds = [];
+    const syncedLocationIds = [];
+
+    const uploadClockItem = async (item) => {
+      const endpointBase = item.action === 'clock_in' ? '/attendance/clock-in' : '/attendance/clock-out';
+      const params = new URLSearchParams();
+      if (item.latitude != null && item.longitude != null) {
+        params.set('latitude', String(item.latitude));
+        params.set('longitude', String(item.longitude));
+      }
+      if (item.accuracy != null) params.set('accuracy', String(item.accuracy));
+      if (item.shift_id) params.set('shift_id', String(item.shift_id));
+      if (item.captured_at_iso) params.set('recorded_at', item.captured_at_iso);
+      params.set('offline_queued', 'true');
+
+      const res = await fetch(`${apiBase}${endpointBase}?${params.toString()}`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      if (res.ok || res.status === 400 || res.status === 409 || res.status === 422) {
+        syncedClockIds.push(item.id);
+        await idbDeleteIds('clock_queue', [item.id]);
+        return true;
+      }
+      throw new Error(`Clock sync deferred (${res.status})`);
+    };
+
+    // 1. Upload queued clock_in actions before GPS trail so shift is open
+    for (const item of rawClock.filter((c) => c.action === 'clock_in')) {
+      try {
+        await uploadClockItem(item);
+      } catch (e) {
+        break;
+      }
+    }
+
+    // 2. Upload offline 2-minute GPS pings in chronological batches
+    for (let i = 0; i < rawLocations.length; i += 50) {
+      const batch = rawLocations.slice(i, i + 50);
+      const cleanPings = batch.map((p) => ({
+        latitude: p.latitude,
+        longitude: p.longitude,
+        accuracy: p.accuracy,
+        recorded_at: p.recorded_at,
+        offline_queued: true,
+        source: p.source || 'AUTO_2MIN',
+      }));
+      try {
+        const res = await fetch(`${apiBase}/attendance/location-ping`, {
+          method: 'POST',
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pings: cleanPings }),
+        });
+        if (res.ok || res.status === 400 || res.status === 422) {
+          const doneIds = batch.map((b) => b.id);
+          syncedLocationIds.push(...doneIds);
+          await idbDeleteIds('location_queue', doneIds);
+        } else {
+          break;
+        }
+      } catch (e) {
+        break;
+      }
+    }
+
+    // 3. Upload queued clock_out actions after location trail is stored
+    for (const item of rawClock.filter((c) => c.action !== 'clock_in')) {
+      try {
+        await uploadClockItem(item);
+      } catch (e) {
+        break;
+      }
+    }
+
+    if (syncedClockIds.length || syncedLocationIds.length) {
+      const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
+      clients.forEach((client) => {
+        client.postMessage({
+          type: 'GUARD_OFFLINE_SYNCED',
+          syncedClockIds,
+          syncedLocationIds,
+          syncedClock: syncedClockIds.length,
+          syncedLocations: syncedLocationIds.length,
+        });
+      });
+    }
+
+    return { syncedClockIds, syncedLocationIds };
+  })().finally(() => {
+    swSyncInFlight = null;
+  });
+
+  return swSyncInFlight;
+}
+
 self.addEventListener('message', (event) => {
   if (event.data && event.data.action === 'SKIP_WAITING') {
     self.skipWaiting();
+  } else if (event.data && event.data.action === 'FLUSH_OFFLINE_SYNC') {
+    event.waitUntil(flushOfflineQueuesInSW());
+  }
+});
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === GUARD_SYNC_TAG) {
+    event.waitUntil(flushOfflineQueuesInSW());
   }
 });
 

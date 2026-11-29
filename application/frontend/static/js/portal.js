@@ -18,6 +18,7 @@ function setToken(token, userDetails) {
     sessionStorage.setItem('guard_user', JSON.stringify(userDetails));
     localStorage.setItem('guard_user', JSON.stringify(userDetails));
   }
+  syncAuthSnapshotToIdb();
 }
 
 function dismissGuardSplash() {
@@ -51,10 +52,109 @@ function getCachedShiftSnapshot(userId) {
 }
 
 const LOCATION_PING_INTERVAL_MS = 120000; // 2 minutes
+const LOCATION_WATCHDOG_CHECK_MS = 15000; // 15s drift-tolerant check against sleep/throttling
+const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
+const GUARD_SYNC_TAG = 'corpsec-guard-sync';
 let clockSyncInFlight = null;
 let locationSyncInFlight = null;
+let fullOfflineSyncInFlight = null;
 let locationTrackingTimer = null;
+let locationWatchId = null;
+let pingCaptureInFlight = null;
+let latestWatchGps = null;
+let reconnectSyncTimers = [];
 let lastServerClockedInState = false;
+
+function openOfflineIdb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(GUARD_OFFLINE_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+      if (!db.objectStoreNames.contains('clock_queue')) db.createObjectStore('clock_queue', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('location_queue')) db.createObjectStore('location_queue', { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB error'));
+  });
+}
+
+async function syncAuthSnapshotToIdb() {
+  const token = getToken();
+  const user = getStoredUser();
+  try {
+    const db = await openOfflineIdb();
+    await new Promise((resolve) => {
+      const tx = db.transaction('meta', 'readwrite');
+      const store = tx.objectStore('meta');
+      if (token) {
+        store.put({
+          key: 'auth',
+          token,
+          apiBase: API_BASE,
+          user_id: user && user.user_id ? user.user_id : null,
+        });
+      } else {
+        store.delete('auth');
+      }
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    });
+  } catch (e) {}
+}
+
+async function replaceStoreItemsForUserInIdb(storeName, userId, items) {
+  try {
+    const db = await openOfflineIdb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      const getAllReq = store.getAll();
+      getAllReq.onsuccess = () => {
+        const existing = Array.isArray(getAllReq.result) ? getAllReq.result : [];
+        existing.forEach((row) => {
+          if (!userId || !row.user_id || row.user_id === userId) {
+            store.delete(row.id);
+          }
+        });
+        (items || []).forEach((item) => {
+          if (item && item.id) {
+            store.put({ ...item, user_id: userId || item.user_id || null });
+          }
+        });
+      };
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    });
+  } catch (e) {}
+}
+
+async function clearAllOfflineIdbForLogout() {
+  try {
+    const db = await openOfflineIdb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(['meta'], 'readwrite');
+      tx.objectStore('meta').delete('auth');
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    });
+  } catch (e) {}
+}
+
+function requestGuardBackgroundSync() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.ready
+    .then((reg) => {
+      if (reg && reg.sync && typeof reg.sync.register === 'function') {
+        return reg.sync.register(GUARD_SYNC_TAG).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
 
 function toKenyaISOString(dateObj = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -101,19 +201,33 @@ function getOfflineClockQueue() {
 
 function saveOfflineClockQueue(items) {
   const key = getOfflineQueueKey();
+  const user = getStoredUser();
   if (!key) return;
+  const normalized = (items || []).map((item) => (
+    item && item.id
+      ? item
+      : { ...item, id: `clk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` }
+  ));
   try {
-    if (!items || items.length === 0) {
+    if (normalized.length === 0) {
       localStorage.removeItem(key);
     } else {
-      localStorage.setItem(key, JSON.stringify(items));
+      localStorage.setItem(key, JSON.stringify(normalized));
     }
   } catch (e) {}
+  replaceStoreItemsForUserInIdb('clock_queue', user ? user.user_id : null, normalized);
+  if (normalized.length > 0) {
+    syncAuthSnapshotToIdb();
+    requestGuardBackgroundSync();
+  }
 }
 
 function enqueueOfflineClockAction(item) {
   const queue = getOfflineClockQueue();
-  queue.push(item);
+  const stamped = item && item.id
+    ? item
+    : { ...item, id: `clk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` };
+  queue.push(stamped);
   saveOfflineClockQueue(queue);
   renderOfflineClockQueueBanner();
 }
@@ -122,6 +236,7 @@ function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
   const el = document.getElementById('dash-offline-sync-banner');
   if (!el) return;
   const queue = getOfflineClockQueue();
+  const locQueue = getOfflineLocationQueue();
   if (syncNote) {
     el.style.display = 'block';
     if (tone === 'success') {
@@ -146,11 +261,20 @@ function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
     const gpsInfo = (latest.latitude != null && latest.longitude != null)
       ? `GPS ±${latest.accuracy || 0}m`
       : 'No GPS';
+    const pingNote = locQueue.length > 0 ? ` + ${locQueue.length} 2-min GPS ping(s)` : '';
     el.style.display = 'block';
     el.style.background = '#FFFBEB';
     el.style.borderColor = '#FDE68A';
     el.style.color = '#92400E';
-    el.textContent = `📡 ${queue.length} offline record(s) queued (${label} at ${latest.captured_display}, ${gpsInfo}). Will sync automatically once signal returns.`;
+    el.textContent = `📡 ${queue.length} offline record(s)${pingNote} queued (${label} at ${latest.captured_display}, ${gpsInfo}). Will sync automatically once signal returns.`;
+    return;
+  }
+  if (locQueue.length > 0) {
+    el.style.display = 'block';
+    el.style.background = '#FFFBEB';
+    el.style.borderColor = '#FDE68A';
+    el.style.color = '#92400E';
+    el.textContent = `📡 ${locQueue.length} offline 2-minute GPS trail point(s) saved on device. Will upload automatically as soon as internet reconnects.`;
     return;
   }
   el.style.display = 'none';
@@ -194,56 +318,76 @@ function applyOfflineQueueUiState() {
   return false;
 }
 
-async function syncOfflineClockQueue() {
+async function uploadClockActionList(actionsToRun) {
+  let syncedCount = 0;
+  let lastError = null;
+  for (const item of actionsToRun) {
+    if (!navigator.onLine) break;
+    const endpointBase = item.action === 'clock_in' ? '/attendance/clock-in' : '/attendance/clock-out';
+    const params = new URLSearchParams();
+    if (item.latitude != null && item.longitude != null) {
+      params.set('latitude', String(item.latitude));
+      params.set('longitude', String(item.longitude));
+    }
+    if (item.accuracy != null) params.set('accuracy', String(item.accuracy));
+    if (item.shift_id) params.set('shift_id', String(item.shift_id));
+    if (item.captured_at_iso) params.set('recorded_at', item.captured_at_iso);
+    params.set('offline_queued', 'true');
+
+    try {
+      const res = await apiFetch(`${endpointBase}?${params.toString()}`, { method: 'POST' });
+      if (res.ok) {
+        const cur = getOfflineClockQueue().filter((q) => q.id !== item.id);
+        saveOfflineClockQueue(cur);
+        syncedCount += 1;
+        continue;
+      }
+      const errData = await res.json().catch(() => ({}));
+      lastError = errData.detail || `Server rejected queued ${item.action}`;
+      // Drop malformed/duplicate validation rejections, but preserve on 401/403/408/429/5xx
+      if (res.status === 400 || res.status === 409 || res.status === 422) {
+        const cur = getOfflineClockQueue().filter((q) => q.id !== item.id);
+        saveOfflineClockQueue(cur);
+      } else {
+        break;
+      }
+    } catch (e) {
+      break;
+    }
+  }
+  return { synced: syncedCount, error: lastError };
+}
+
+async function syncOfflineClockQueue({ skipLocationFollowup = false } = {}) {
   if (clockSyncInFlight) return clockSyncInFlight;
   const token = getToken();
   const queue = getOfflineClockQueue();
   if (!token || !navigator.onLine || queue.length === 0) return { synced: 0 };
 
   clockSyncInFlight = (async () => {
-    let syncedCount = 0;
-    let remaining = [...getOfflineClockQueue()];
-    let lastError = null;
+    const ordered = [...getOfflineClockQueue()].sort((a, b) =>
+      String(a.captured_at_iso || '').localeCompare(String(b.captured_at_iso || ''))
+    );
+    const clockIns = ordered.filter((x) => x.action === 'clock_in');
+    const clockOuts = ordered.filter((x) => x.action !== 'clock_in');
 
-    while (remaining.length > 0 && navigator.onLine) {
-      const item = remaining[0];
-      const endpointBase = item.action === 'clock_in' ? '/attendance/clock-in' : '/attendance/clock-out';
-      const params = new URLSearchParams();
-      if (item.latitude != null && item.longitude != null) {
-        params.set('latitude', String(item.latitude));
-        params.set('longitude', String(item.longitude));
-      }
-      if (item.accuracy != null) params.set('accuracy', String(item.accuracy));
-      if (item.shift_id) params.set('shift_id', String(item.shift_id));
-      if (item.captured_at_iso) params.set('recorded_at', item.captured_at_iso);
-      params.set('offline_queued', 'true');
+    // 1. Sync clock_in entries first so backend opens shift
+    const inRes = await uploadClockActionList(clockIns);
 
-      try {
-        const res = await apiFetch(`${endpointBase}?${params.toString()}`, { method: 'POST' });
-        if (res.ok) {
-          remaining.shift();
-          saveOfflineClockQueue(remaining);
-          syncedCount += 1;
-          continue;
-        }
-        const errData = await res.json().catch(() => ({}));
-        lastError = errData.detail || `Server rejected queued ${item.action}`;
-        // Server validation/geofence rejection: drop rejected item so queue never stalls indefinitely
-        if (res.status >= 400 && res.status < 500) {
-          remaining.shift();
-          saveOfflineClockQueue(remaining);
-        }
-        break;
-      } catch (e) {
-        // Network still unstable or session expired: keep item queued for next reconnect
-        break;
-      }
+    // 2. Upload queued 2-min GPS pings BEFORE closing shift with queued clock_out
+    if (!skipLocationFollowup && getOfflineLocationQueue().length > 0 && navigator.onLine) {
+      await syncOfflineLocationQueue({ skipClockPrecheck: true });
     }
 
-  if (syncedCount > 0) {
+    // 3. Sync clock_out entries after GPS trail is safely stored
+    const outRes = await uploadClockActionList(clockOuts);
+
+    const syncedCount = inRes.synced + outRes.synced;
+    const lastError = inRes.error || outRes.error || null;
+
+    if (syncedCount > 0) {
       renderOfflineClockQueueBanner(`✅ Synced ${syncedCount} offline clock record(s) with captured GPS location and time.`, 'success');
       updateOfflineBanner();
-      syncOfflineLocationQueue();
       if (!dashboardInFlight) {
         loadDashboard();
       }
@@ -263,6 +407,31 @@ async function syncOfflineClockQueue() {
 // -------------------------------------------------------------
 // 2-MINUTE BACKGROUND GPS LOCATION TRACKING + OFFLINE QUEUE
 // -------------------------------------------------------------
+function getLastPingRecordedMsKey() {
+  const user = getStoredUser();
+  if (!user || !user.user_id) return null;
+  return `guard_last_gps_ping_ms_v1_${user.user_id}`;
+}
+
+function getLastPingRecordedMs() {
+  const key = getLastPingRecordedMsKey();
+  if (!key) return 0;
+  try {
+    const val = Number(localStorage.getItem(key) || '0');
+    return Number.isFinite(val) ? val : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function markLastPingRecordedMs(tsMs = Date.now()) {
+  const key = getLastPingRecordedMsKey();
+  if (!key) return;
+  try {
+    localStorage.setItem(key, String(tsMs));
+  } catch (e) {}
+}
+
 function getOfflineLocationQueueKey() {
   const user = getStoredUser();
   if (!user || !user.user_id) return null;
@@ -283,23 +452,37 @@ function getOfflineLocationQueue() {
 
 function saveOfflineLocationQueue(items) {
   const key = getOfflineLocationQueueKey();
+  const user = getStoredUser();
   if (!key) return;
+  const normalized = (items || []).map((p) => (
+    p && p.id
+      ? p
+      : { ...p, id: `ping_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` }
+  ));
+  const trimmed = normalized.length > 1000 ? normalized.slice(-1000) : normalized;
   try {
-    if (!items || items.length === 0) {
+    if (trimmed.length === 0) {
       localStorage.removeItem(key);
     } else {
-      // Cap at 1000 recent points (~33 hours of 2-min pings) to protect device storage
-      const trimmed = items.length > 1000 ? items.slice(-1000) : items;
       localStorage.setItem(key, JSON.stringify(trimmed));
     }
   } catch (e) {}
+  replaceStoreItemsForUserInIdb('location_queue', user ? user.user_id : null, trimmed);
+  if (trimmed.length > 0) {
+    syncAuthSnapshotToIdb();
+    requestGuardBackgroundSync();
+  }
 }
 
 function enqueueOfflineLocationPing(pingItem) {
   const queue = getOfflineLocationQueue();
-  queue.push(pingItem);
+  const stamped = pingItem && pingItem.id
+    ? pingItem
+    : { ...pingItem, id: `ping_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` };
+  queue.push(stamped);
   saveOfflineLocationQueue(queue);
   updateOfflineBanner();
+  renderOfflineClockQueueBanner();
 }
 
 function isGuardCurrentlyClockedIn() {
@@ -314,18 +497,38 @@ function isGuardCurrentlyClockedIn() {
   return Boolean(snap && snap.today_shift && snap.today_shift.is_clocked_in);
 }
 
-function readCurrentSatellitePosition(timeoutMs = 15000) {
+function readCurrentSatellitePosition(timeoutMs = 12000) {
   return new Promise((resolve) => {
     if (!navigator.geolocation) return resolve(null);
     navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-        accuracy: Math.round(pos.coords.accuracy || 0),
-        recorded_at: toKenyaISOString(new Date()),
-      }),
-      () => resolve(null),
-      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 }
+      (pos) => {
+        const fix = {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy || 0),
+          recorded_at: toKenyaISOString(new Date()),
+        };
+        latestWatchGps = {
+          latitude: fix.latitude,
+          longitude: fix.longitude,
+          accuracy: fix.accuracy,
+          capturedAtMs: Date.now(),
+        };
+        resolve(fix);
+      },
+      () => {
+        if (latestWatchGps && (Date.now() - latestWatchGps.capturedAtMs) <= 95000) {
+          resolve({
+            latitude: latestWatchGps.latitude,
+            longitude: latestWatchGps.longitude,
+            accuracy: latestWatchGps.accuracy,
+            recorded_at: toKenyaISOString(new Date()),
+          });
+        } else {
+          resolve(null);
+        }
+      },
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 15000 }
     );
   });
 }
@@ -334,10 +537,12 @@ async function captureAndSendLocationPing() {
   if (!getToken() || !isGuardCurrentlyClockedIn()) {
     return { captured: false, reason: 'not_clocked_in' };
   }
-  const gps = await readCurrentSatellitePosition(15000);
+  const gps = await readCurrentSatellitePosition(12000);
   if (!gps) return { captured: false, reason: 'gps_unavailable' };
 
+  markLastPingRecordedMs(Date.now());
   const pingItem = {
+    id: `ping_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     latitude: gps.latitude,
     longitude: gps.longitude,
     accuracy: gps.accuracy,
@@ -354,12 +559,19 @@ async function captureAndSendLocationPing() {
   try {
     const res = await apiFetch('/attendance/location-ping', {
       method: 'POST',
-      body: JSON.stringify(pingItem),
+      body: JSON.stringify({
+        latitude: pingItem.latitude,
+        longitude: pingItem.longitude,
+        accuracy: pingItem.accuracy,
+        recorded_at: pingItem.recorded_at,
+        offline_queued: false,
+        source: pingItem.source,
+      }),
     });
     if (res.ok) {
       return { captured: true, queued: false, ping: pingItem };
     }
-    if (res.status >= 500) {
+    if (res.status >= 500 || res.status === 408 || res.status === 429) {
       pingItem.offline_queued = true;
       enqueueOfflineLocationPing(pingItem);
       return { captured: true, queued: true, ping: pingItem };
@@ -372,14 +584,32 @@ async function captureAndSendLocationPing() {
   }
 }
 
-async function syncOfflineLocationQueue() {
+async function maybeRecordScheduledLocationPing({ force = false } = {}) {
+  if (!getToken() || !isGuardCurrentlyClockedIn()) {
+    stopLocationTrackingLoop();
+    return { captured: false, reason: 'not_clocked_in' };
+  }
+  if (pingCaptureInFlight) return pingCaptureInFlight;
+
+  const elapsed = Date.now() - getLastPingRecordedMs();
+  if (!force && elapsed < (LOCATION_PING_INTERVAL_MS - 2000)) {
+    return { captured: false, reason: 'interval_not_elapsed' };
+  }
+
+  pingCaptureInFlight = captureAndSendLocationPing().finally(() => {
+    pingCaptureInFlight = null;
+  });
+  return pingCaptureInFlight;
+}
+
+async function syncOfflineLocationQueue({ skipClockPrecheck = false } = {}) {
   if (locationSyncInFlight) return locationSyncInFlight;
   const token = getToken();
   const initialQueue = getOfflineLocationQueue();
   if (!token || !navigator.onLine || initialQueue.length === 0) return { synced: 0 };
 
-  if (getOfflineClockQueue().length > 0) {
-    await syncOfflineClockQueue();
+  if (!skipClockPrecheck && getOfflineClockQueue().some((c) => c.action === 'clock_in')) {
+    await syncOfflineClockQueue({ skipLocationFollowup: true });
   }
 
   locationSyncInFlight = (async () => {
@@ -390,23 +620,32 @@ async function syncOfflineLocationQueue() {
       if (!currentQueue.length) break;
 
       const batch = currentQueue.slice(0, 50);
+      const cleanBatch = batch.map((p) => ({
+        latitude: p.latitude,
+        longitude: p.longitude,
+        accuracy: p.accuracy,
+        recorded_at: p.recorded_at,
+        offline_queued: true,
+        source: p.source || 'AUTO_2MIN',
+      }));
       try {
         const res = await apiFetch('/attendance/location-ping', {
           method: 'POST',
-          body: JSON.stringify({ pings: batch }),
+          body: JSON.stringify({ pings: cleanBatch }),
         });
         if (res.ok) {
           const syncData = await res.json().catch(() => ({}));
           outOfSiteSynced += Number(syncData.out_of_site_count || 0);
-          const latestQueue = getOfflineLocationQueue();
-          latestQueue.splice(0, batch.length);
+          const doneIds = new Set(batch.map((b) => b.id));
+          const latestQueue = getOfflineLocationQueue().filter((item) => !doneIds.has(item.id));
           saveOfflineLocationQueue(latestQueue);
           syncedCount += batch.length;
           continue;
         }
-        if (res.status >= 400 && res.status < 500) {
-          const latestQueue = getOfflineLocationQueue();
-          latestQueue.splice(0, batch.length);
+        // Only drop permanently malformed payload batches (400/422); preserve on auth/rate/server errors
+        if (res.status === 400 || res.status === 422) {
+          const doneIds = new Set(batch.map((b) => b.id));
+          const latestQueue = getOfflineLocationQueue().filter((item) => !doneIds.has(item.id));
           saveOfflineLocationQueue(latestQueue);
         }
         break;
@@ -423,6 +662,9 @@ async function syncOfflineLocationQueue() {
           : `📍 Uploaded ${syncedCount} offline GPS location ping(s) chronologically.`;
         renderOfflineClockQueueBanner(alertNote, outOfSiteSynced > 0 ? 'warning' : 'success');
       }
+      if (!dashboardInFlight) {
+        loadDashboard();
+      }
     }
     return { synced: syncedCount, out_of_site_count: outOfSiteSynced };
   })().finally(() => {
@@ -432,19 +674,80 @@ async function syncOfflineLocationQueue() {
   return locationSyncInFlight;
 }
 
+async function syncAllOfflineQueues() {
+  if (fullOfflineSyncInFlight) return fullOfflineSyncInFlight;
+  if (!getToken() || !navigator.onLine) return { clock: { synced: 0 }, locations: { synced: 0 } };
+  if (getOfflineClockQueue().length === 0 && getOfflineLocationQueue().length === 0) {
+    return { clock: { synced: 0 }, locations: { synced: 0 } };
+  }
+
+  fullOfflineSyncInFlight = (async () => {
+    let clockRes = { synced: 0 };
+    let locRes = { synced: 0 };
+    if (getOfflineClockQueue().length > 0) {
+      clockRes = await syncOfflineClockQueue();
+    }
+    if (getOfflineLocationQueue().length > 0 && navigator.onLine) {
+      locRes = await syncOfflineLocationQueue({ skipClockPrecheck: true });
+    }
+    return { clock: clockRes, locations: locRes };
+  })().finally(() => {
+    fullOfflineSyncInFlight = null;
+  });
+
+  return fullOfflineSyncInFlight;
+}
+
+function scheduleReconnectSync() {
+  reconnectSyncTimers.forEach((t) => clearTimeout(t));
+  reconnectSyncTimers = [];
+  if (!getToken()) return;
+  syncAllOfflineQueues();
+  [1500, 5000, 12000].forEach((delayMs) => {
+    const tid = setTimeout(() => {
+      if (navigator.onLine && getToken()) {
+        syncAllOfflineQueues();
+      }
+    }, delayMs);
+    reconnectSyncTimers.push(tid);
+  });
+}
+
 function startLocationTrackingLoop({ captureImmediately = false } = {}) {
   if (!getToken() || !isGuardCurrentlyClockedIn()) return;
+
+  if (navigator.geolocation && locationWatchId === null) {
+    try {
+      locationWatchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          latestWatchGps = {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: Math.round(pos.coords.accuracy || 0),
+            capturedAtMs: Date.now(),
+          };
+          maybeRecordScheduledLocationPing();
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 }
+      );
+    } catch (e) {}
+  }
+
   if (!locationTrackingTimer) {
     locationTrackingTimer = setInterval(() => {
       if (!getToken() || !isGuardCurrentlyClockedIn()) {
         stopLocationTrackingLoop();
         return;
       }
-      captureAndSendLocationPing();
-    }, LOCATION_PING_INTERVAL_MS);
+      maybeRecordScheduledLocationPing();
+    }, LOCATION_WATCHDOG_CHECK_MS);
   }
+
   if (captureImmediately) {
-    captureAndSendLocationPing();
+    maybeRecordScheduledLocationPing({ force: true });
+  } else {
+    maybeRecordScheduledLocationPing({ force: false });
   }
 }
 
@@ -453,12 +756,20 @@ function stopLocationTrackingLoop() {
     clearInterval(locationTrackingTimer);
     locationTrackingTimer = null;
   }
+  if (locationWatchId !== null && navigator.geolocation) {
+    try {
+      navigator.geolocation.clearWatch(locationWatchId);
+    } catch (e) {}
+    locationWatchId = null;
+  }
 }
 
 window.__corpsecLocationTracker = {
   intervalMs: LOCATION_PING_INTERVAL_MS,
   captureAndSendLocationPing,
+  maybeRecordScheduledLocationPing,
   syncOfflineLocationQueue,
+  syncAllOfflineQueues,
   getOfflineLocationQueue,
   startLocationTrackingLoop,
   stopLocationTrackingLoop,
@@ -490,6 +801,7 @@ function saveCachedShiftSnapshot(userId, data) {
 function clearToken() {
   stopLocationTrackingLoop();
   lastServerClockedInState = false;
+  clearAllOfflineIdbForLogout();
   sessionStorage.removeItem('guard_auth_token');
   sessionStorage.removeItem('guard_user');
   localStorage.removeItem('guard_auth_token');
@@ -798,25 +1110,80 @@ function setupInstallPrompt() {
 // App Initialization
 document.addEventListener('DOMContentLoaded', () => {
   updateOfflineBanner();
+  syncAuthSnapshotToIdb();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (event) => {
+      const msg = event && event.data;
+      if (!msg || msg.type !== 'GUARD_OFFLINE_SYNCED') return;
+      const doneClockIds = new Set(msg.syncedClockIds || []);
+      const doneLocIds = new Set(msg.syncedLocationIds || []);
+      if (doneClockIds.size > 0) {
+        saveOfflineClockQueue(getOfflineClockQueue().filter((c) => !doneClockIds.has(c.id)));
+      }
+      if (doneLocIds.size > 0) {
+        saveOfflineLocationQueue(getOfflineLocationQueue().filter((l) => !doneLocIds.has(l.id)));
+      }
+      updateOfflineBanner();
+      const total = Number(msg.syncedCount || (doneClockIds.size + doneLocIds.size));
+      if (total > 0) {
+        renderOfflineClockQueueBanner(`✅ Automatically synced ${total} offline record(s) on reconnect.`, 'success');
+        if (getToken() && !dashboardInFlight) {
+          loadDashboard();
+        }
+      }
+    });
+  }
+
   window.addEventListener('online', () => {
     updateOfflineBanner();
-    syncOfflineClockQueue().then(() => syncOfflineLocationQueue());
-  });
-  window.addEventListener('offline', () => updateOfflineBanner());
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && navigator.onLine && getToken()) {
-      syncOfflineClockQueue().then(() => syncOfflineLocationQueue());
+    scheduleReconnectSync();
+    if (getToken() && isGuardCurrentlyClockedIn()) {
+      maybeRecordScheduledLocationPing();
     }
   });
+  window.addEventListener('offline', () => {
+    updateOfflineBanner();
+    renderOfflineClockQueueBanner();
+  });
+
+  const netConn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (netConn && typeof netConn.addEventListener === 'function') {
+    netConn.addEventListener('change', () => {
+      updateOfflineBanner();
+      if (navigator.onLine && getToken()) {
+        scheduleReconnectSync();
+        if (isGuardCurrentlyClockedIn()) maybeRecordScheduledLocationPing();
+      }
+    });
+  }
+
+  const handlePortalWake = () => {
+    if (!getToken()) return;
+    if (isGuardCurrentlyClockedIn()) {
+      startLocationTrackingLoop();
+      maybeRecordScheduledLocationPing();
+    }
+    if (navigator.onLine) {
+      syncAllOfflineQueues();
+    }
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      handlePortalWake();
+    }
+  });
+  window.addEventListener('focus', handlePortalWake);
+  window.addEventListener('pageshow', handlePortalWake);
+
   setInterval(() => {
     if (navigator.onLine && getToken()) {
-      if (getOfflineClockQueue().length > 0) {
-        syncOfflineClockQueue().then(() => syncOfflineLocationQueue());
-      } else if (getOfflineLocationQueue().length > 0) {
-        syncOfflineLocationQueue();
+      if (getOfflineClockQueue().length > 0 || getOfflineLocationQueue().length > 0) {
+        syncAllOfflineQueues();
       }
     }
-  }, 30000);
+  }, 10000);
 
   registerPortalServiceWorker();
   setupInstallPrompt();
@@ -833,7 +1200,7 @@ document.addEventListener('DOMContentLoaded', () => {
         startLocationTrackingLoop();
       }
       if (navigator.onLine) {
-        syncOfflineClockQueue().then(() => syncOfflineLocationQueue());
+        syncAllOfflineQueues();
       }
     }
   } else {
@@ -1342,7 +1709,7 @@ async function loadDashboard() {
 
     // Render Scheduled Off Days in Dashboard
     renderScheduledOffDays(data);
-    if (getOfflineClockQueue().length > 0) {
+    if (getOfflineClockQueue().length > 0 || getOfflineLocationQueue().length > 0) {
       applyOfflineQueueUiState();
     }
 
@@ -1352,6 +1719,9 @@ async function loadDashboard() {
     dismissGuardSplash();
     if (cachedSnap && cachedSnap.today_shift && !currentShiftId) {
       currentShiftId = cachedSnap.today_shift.shift_id || null;
+    }
+    if (isGuardCurrentlyClockedIn()) {
+      startLocationTrackingLoop();
     }
     const handledByQueue = applyOfflineQueueUiState();
     const clockStatus = document.getElementById('dash-clock-status');
@@ -1380,8 +1750,8 @@ async function loadDashboard() {
   }
   })();
 
-  if (navigator.onLine && getOfflineClockQueue().length > 0) {
-    syncOfflineClockQueue();
+  if (navigator.onLine && (getOfflineClockQueue().length > 0 || getOfflineLocationQueue().length > 0)) {
+    syncAllOfflineQueues();
   }
 
   return dashboardInFlight;
@@ -1429,7 +1799,8 @@ async function handleClockIn(shiftId) {
         });
         applyOfflineQueueUiState();
         updateOfflineBanner();
-        startLocationTrackingLoop({ captureImmediately: true });
+        markLastPingRecordedMs(tappedAt.getTime());
+        startLocationTrackingLoop({ captureImmediately: false });
       };
 
       if (!navigator.onLine) {
@@ -1468,7 +1839,8 @@ async function handleClockIn(shiftId) {
         }
 
         lastServerClockedInState = true;
-        startLocationTrackingLoop({ captureImmediately: true });
+        markLastPingRecordedMs(tappedAt.getTime());
+        startLocationTrackingLoop({ captureImmediately: false });
         alert(`✅ Clocked In Successfully!\n\nDevice GPS verified within site perimeter (Accuracy: ±${accuracy}m). Have a safe shift!`);
         loadDashboard();
       } catch (err) {

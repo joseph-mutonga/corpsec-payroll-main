@@ -100,6 +100,13 @@ def _record_gps_log(
                 Attendance.actual_clock_in.isnot(None),
                 Attendance.actual_clock_out.is_(None),
             ).order_by(Attendance.id.desc()).first()
+        if not matched_att:
+            matched_att = db.query(Attendance).filter(
+                Attendance.guard_id == guard.id,
+                Attendance.actual_clock_in.isnot(None),
+                Attendance.actual_clock_in <= rec_at,
+                Attendance.actual_clock_out >= rec_at,
+            ).order_by(Attendance.id.desc()).first()
         if matched_att:
             resolved_att_id = matched_att.id
     else:

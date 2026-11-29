@@ -14,7 +14,20 @@
   <link rel="stylesheet" href="/static/css/styles.css?v=20261129_v2">
   <link rel="stylesheet" href="/static/css/call-center.css?v=20261128_v2">
   <link rel="stylesheet" href="/static/css/ai-assistant.css?v=20261128_v2">
-  <script src="/static/js/app.js?v=20261129_v6" defer></script>
+  <script>
+    (function () {
+      var host = (window.location.hostname || '').toLowerCase();
+      var path = (window.location.pathname || '').toLowerCase();
+      if (host.indexOf('admin.') === 0 || path === '/admin' || path === '/management') {
+        document.documentElement.classList.add('is-admin-host');
+      }
+    })();
+  </script>
+  <style>
+    html.is-admin-host #guard-root-login-container { display: none !important; }
+    html.is-admin-host #unified-login-form { display: block !important; }
+  </style>
+  <script src="/static/js/app.js?v=20261129_v7" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -78,10 +91,7 @@
             </button>
 
             <div class="login-switch-footer" style="margin-top:16px; text-align:center;">
-              <div style="font-size:12px; color:#64748B; margin-bottom:10px;">Forgot password? Contact HR or System Admin for assistance.</div>
-              <div style="padding-top:10px; border-top:1px solid #E2E8F0;">
-                Management staff? <a href="/admin" id="link-open-admin-login" onclick="switchRootLoginMode('admin', event)" style="color:#2563EB; font-weight:700; text-decoration:underline;">Administration Sign In</a>
-              </div>
+              <div style="font-size:12px; color:#64748B;">Forgot password? Contact HR or System Admin for assistance.</div>
             </div>
           </form>
         </div>

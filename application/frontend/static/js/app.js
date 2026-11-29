@@ -91,13 +91,45 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  updateLoginPortalLinks();
   checkAuthStatus();
 });
 
 let isAuthSessionVerified = false;
 let isSubmittingGuardRootLogin = false;
 
+function getCurrentHost() {
+  return (window.location.hostname || '').toLowerCase();
+}
+
+function isCorpsecPublicDomain() {
+  const host = getCurrentHost();
+  return host === 'corpsec.store' || host.endsWith('.corpsec.store');
+}
+
+function isAdminSubdomain() {
+  return getCurrentHost().startsWith('admin.');
+}
+
+function isRootGuardOnlyDomain() {
+  const host = getCurrentHost();
+  return host === 'corpsec.store' || host === 'www.corpsec.store';
+}
+
+function updateLoginPortalLinks() {
+  const adminLink = document.getElementById('link-open-admin-login');
+  const guardLink = document.getElementById('link-open-guard-login');
+  if (isCorpsecPublicDomain()) {
+    if (adminLink) adminLink.setAttribute('href', 'https://admin.corpsec.store/');
+    if (guardLink) guardLink.setAttribute('href', 'https://corpsec.store/');
+  } else {
+    if (adminLink) adminLink.setAttribute('href', '/admin');
+    if (guardLink) guardLink.setAttribute('href', '/');
+  }
+}
+
 function wantsAdminLoginMode() {
+  if (isAdminSubdomain()) return true;
   const path = (window.location.pathname || '').toLowerCase();
   const params = new URLSearchParams(window.location.search || '');
   const hash = (window.location.hash || '').toLowerCase();
@@ -130,8 +162,13 @@ function updateGuardRootResumeBanner() {
 }
 
 function switchRootLoginMode(mode = 'guard', event = null) {
+  if (event && isCorpsecPublicDomain()) {
+    // Allow cross-subdomain navigation on corpsec.store <-> admin.corpsec.store
+    return;
+  }
   if (event && event.preventDefault) event.preventDefault();
-  const targetMode = mode === 'admin' ? 'admin' : 'guard';
+  updateLoginPortalLinks();
+  const targetMode = (isAdminSubdomain() || mode === 'admin') ? 'admin' : 'guard';
 
   const guardWrap = document.getElementById('guard-root-login-container');
   const adminForm = document.getElementById('unified-login-form');
@@ -159,6 +196,7 @@ function switchRootLoginMode(mode = 'guard', event = null) {
     }
     if (titleEl) titleEl.innerText = 'Log in to your account';
     if (subtitleEl) subtitleEl.innerText = 'System Admin, HR, Staff & Supervisors';
+    document.documentElement.classList.remove('is-admin-host');
     const idInput = document.getElementById('unified-login-id');
     if (idInput) setTimeout(() => idInput.focus(), 40);
   } else {
@@ -171,6 +209,7 @@ function switchRootLoginMode(mode = 'guard', event = null) {
     }
     if (titleEl) titleEl.innerText = 'Log in to your account';
     if (subtitleEl) subtitleEl.innerText = 'Sign in with your registered phone number.';
+    document.documentElement.classList.remove('is-admin-host');
     updateGuardRootResumeBanner();
     const phoneInput = document.getElementById('guard-root-phone');
     if (phoneInput) setTimeout(() => phoneInput.focus(), 40);
@@ -283,6 +322,11 @@ async function checkAuthStatus() {
       window.history.replaceState({}, '', '/');
     }
   };
+
+  if (isRootGuardOnlyDomain() && !wantsAdminLoginMode()) {
+    showSignedOutScreen();
+    return;
+  }
 
   if (!token || token === 'null' || token === 'undefined' || token.trim() === '' || token.length <= 20) {
     showSignedOutScreen();
@@ -1338,6 +1382,7 @@ function logout() {
     }).catch(() => { });
   }
 
+  updateLoginPortalLinks();
   checkAuthStatus();
   setTimeout(() => { isLoggingOut = false; }, 400);
 }

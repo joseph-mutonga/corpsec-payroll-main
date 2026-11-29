@@ -137,20 +137,21 @@ def test_guards_directory_download_application_section(client):
     p_html = portal_resp.text
     assert "Download &amp; Install Guard App" in p_html
     assert "triggerPortalPwaInstall()" in p_html
-    assert 'href="/admin"' in p_html
+    assert "Administration Sign In" not in p_html
 
 
-def test_root_defaults_to_guard_login_with_admin_link(client):
+def test_root_defaults_to_guard_login_without_admin_link(client):
     root_resp = client.get("/")
     assert root_resp.status_code == 200
     html = root_resp.text
 
-    # Guard Login section appears first by default; Administration login is linked at bottom
+    # Guard Login section appears first by default and does not link to administration
     guard_pos = html.find('id="guard-root-login-container"')
     admin_form_pos = html.find('id="unified-login-form"')
-    admin_link_pos = html.find('id="link-open-admin-login"')
-    assert guard_pos != -1 and admin_form_pos != -1 and admin_link_pos != -1
-    assert guard_pos < admin_link_pos < admin_form_pos
+    assert guard_pos != -1 and admin_form_pos != -1
+    assert guard_pos < admin_form_pos
+    assert 'id="link-open-admin-login"' not in html
+    assert "Administration Sign In" not in html
     assert '<form id="unified-login-form" onsubmit="handleUnifiedLogin(event)" style="display:none;">' in html
 
     # Dedicated /admin and /management routes serve cleanly
@@ -186,6 +187,41 @@ def test_geofence_audit_replaces_overtime_queue_ui(client):
     assert "openGpsTrailModal" in js_resp.text
     assert "submitGeofenceDecision" in js_resp.text
     assert "OUT_OF_SITE_GEOFENCE" in js_resp.text
+
+
+def test_subdomain_login_separation_hooks(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    html = response.text
+    assert "is-admin-host" in html
+    assert "host.indexOf('admin.') === 0" in html
+
+    js_resp = client.get("/static/js/app.js")
+    assert js_resp.status_code == 200
+    js_text = js_resp.text
+    assert "isAdminSubdomain" in js_text
+    assert "isRootGuardOnlyDomain" in js_text
+    assert "https://admin.corpsec.store/" in js_text
+    assert "https://corpsec.store/" in js_text
+
+    portal_resp = client.get("/portal")
+    assert portal_resp.status_code == 200
+    assert 'id="portal-admin-signin-link"' not in portal_resp.text
+    assert "Administration Sign In" not in portal_resp.text
+
+    portal_js_resp = client.get("/static/js/portal.js")
+    assert portal_js_resp.status_code == 200
+    p_js = portal_js_resp.text
+    assert "maybeRecordScheduledLocationPing" in p_js
+    assert "syncAllOfflineQueues" in p_js
+    assert "scheduleReconnectSync" in p_js
+    assert "GUARD_OFFLINE_SYNCED" in p_js
+    assert "watchPosition" in p_js
+
+    sw_resp = client.get("/guard-sw.js")
+    assert sw_resp.status_code == 200
+    assert "flushOfflineQueuesInSW" in sw_resp.text
+    assert "corpsec-guard-sync" in sw_resp.text
 
 
 
