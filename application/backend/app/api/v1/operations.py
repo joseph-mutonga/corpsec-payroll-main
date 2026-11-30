@@ -21,7 +21,14 @@ from application.backend.app.models.guard_welfare import GuardWelfareCase
 from application.backend.app.models.training import TrainingRecord
 from application.backend.app.models.user import User
 from application.backend.app.models.audit import AuditLog
-from application.backend.app.services.attendance_service import get_active_open_attendance, process_expired_shifts_with_grace
+from application.backend.app.services.attendance_service import (
+    analyze_habitual_lateness,
+    get_active_open_attendance,
+    get_habitual_lateness_settings,
+    process_expired_shifts_with_grace,
+    report_habitual_lateness_to_admin,
+    save_habitual_lateness_settings,
+)
 
 router = APIRouter(prefix="/operations", tags=["Operational Manager Command & Welfare"])
 
@@ -62,6 +69,20 @@ class TrainingRecordUpdate(BaseModel):
     completion_date: Optional[str] = None
     expiry_date: Optional[str] = None
     status: Optional[str] = None
+
+
+class HabitualLatenessSettingsUpdate(BaseModel):
+    min_late_minutes: int = Field(30, ge=5, le=480)
+    min_late_days: int = Field(3, ge=2, le=30)
+    lookback_days: int = Field(30, ge=7, le=365)
+
+
+class HabitualLatenessEscalateRequest(BaseModel):
+    escalation_note: Optional[str] = None
+    create_disciplinary_case: bool = True
+    lookback_days: Optional[int] = Field(None, ge=7, le=365)
+    min_late_minutes: Optional[int] = Field(None, ge=5, le=480)
+    min_late_days: Optional[int] = Field(None, ge=2, le=30)
 
 
 def _parse_date_opt(val: Optional[str]) -> Optional[datetime.date]:
@@ -276,6 +297,18 @@ def get_operational_manager_dashboard(
 
     open_incidents = db.query(Incident).filter(Incident.status == "OPEN").count()
     open_welfare = db.query(GuardWelfareCase).filter(GuardWelfareCase.status.in_(["OPEN", "UNDER_REVIEW"])).count()
+    lateness_summary = analyze_habitual_lateness(db, include_watchlist=False)
+    late_offenders = lateness_summary.get("offenders") or []
+    if late_offenders:
+        win = lateness_summary["window"]
+        report_habitual_lateness_to_admin(
+            db,
+            late_offenders,
+            lookback_days=win["lookback_days"],
+            min_late_minutes=win["min_late_minutes"],
+            min_late_days=win["min_late_days"],
+            force_report=False,
+        )
 
     return {
         "as_of_date": today.isoformat(),
@@ -303,7 +336,9 @@ def get_operational_manager_dashboard(
             "guards_awaiting_deployment": len(awaiting_deployment),
             "open_incidents": open_incidents,
             "open_welfare_cases": open_welfare,
+            "habitual_late_offenders": len(late_offenders),
         },
+        "habitual_lateness_preview": late_offenders[:10],
         "awaiting_deployment_guards": [
             {
                 "guard_id": g.id,
@@ -562,4 +597,149 @@ def create_training_record(
         "completion_date": rec.completion_date.isoformat(),
         "expiry_date": rec.expiry_date.isoformat() if rec.expiry_date else None,
         "status": rec.status,
+    }
+
+
+@router.get("/habitual-lateness")
+def get_habitual_lateness_report(
+    lookback_days: Optional[int] = Query(None, ge=7, le=365),
+    min_late_minutes: Optional[int] = Query(None, ge=5, le=480),
+    min_late_days: Optional[int] = Query(None, ge=2, le=30),
+    site_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+    include_watchlist: bool = Query(True),
+    auto_report: bool = Query(True),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_operations_access)
+):
+    """
+    Identify guards repeatedly clocking in late (Admin, HR, and Operational Manager only)
+    and automatically alert System Admin when a guard crosses the habitual lateness threshold.
+    """
+    result = analyze_habitual_lateness(
+        db,
+        lookback_days=lookback_days,
+        min_late_minutes=min_late_minutes,
+        min_late_days=min_late_days,
+        site_id=site_id,
+        search=search,
+        include_watchlist=include_watchlist,
+    )
+    if auto_report and result["offenders"]:
+        win = result["window"]
+        newly_reported = report_habitual_lateness_to_admin(
+            db,
+            result["offenders"],
+            lookback_days=win["lookback_days"],
+            min_late_minutes=win["min_late_minutes"],
+            min_late_days=win["min_late_days"],
+            force_report=False,
+        )
+        if newly_reported:
+            result = analyze_habitual_lateness(
+                db,
+                lookback_days=lookback_days,
+                min_late_minutes=min_late_minutes,
+                min_late_days=min_late_days,
+                site_id=site_id,
+                search=search,
+                include_watchlist=include_watchlist,
+            )
+    result["saved_settings"] = get_habitual_lateness_settings(db)
+    return result
+
+
+@router.post("/habitual-lateness/settings")
+def update_habitual_lateness_rules(
+    payload: HabitualLatenessSettingsUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_operations_access)
+):
+    """Save default habitual lateness thresholds and trigger a fresh System Admin evaluation."""
+    updated_by = current_user.full_name or current_user.email
+    saved = save_habitual_lateness_settings(
+        db,
+        min_late_minutes=payload.min_late_minutes,
+        min_late_days=payload.min_late_days,
+        lookback_days=payload.lookback_days,
+        updated_by=updated_by,
+    )
+    db.add(AuditLog(
+        user_id=current_user.id,
+        user_name=current_user.email,
+        role=current_user.role,
+        action="UPDATE_HABITUAL_LATENESS_RULES",
+        target_entity="Setting",
+        target_id="habitual_lateness",
+        new_values=f">={saved['min_late_minutes']}m on >={saved['min_late_days']}d in {saved['lookback_days']}d",
+        reason="Updated habitual lateness monitoring thresholds",
+    ))
+    db.commit()
+
+    scan = analyze_habitual_lateness(db, include_watchlist=False)
+    if scan["offenders"]:
+        report_habitual_lateness_to_admin(
+            db,
+            scan["offenders"],
+            lookback_days=saved["lookback_days"],
+            min_late_minutes=saved["min_late_minutes"],
+            min_late_days=saved["min_late_days"],
+            force_report=False,
+        )
+    return {
+        "status": "updated",
+        "saved_settings": saved,
+        "chronic_offenders_count": len(scan["offenders"]),
+    }
+
+
+@router.post("/habitual-lateness/{guard_id}/report-admin")
+def escalate_habitual_lateness_to_admin(
+    guard_id: int,
+    payload: Optional[HabitualLatenessEscalateRequest] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_operations_access)
+):
+    """
+    Explicitly report/escalate a latecoming guard to System Admin with an operational note
+    and optionally open a Disciplinary Warning case.
+    """
+    guard = db.query(Guard).filter(Guard.id == guard_id).first()
+    if not guard:
+        raise HTTPException(status_code=404, detail="Guard not found")
+
+    req = payload or HabitualLatenessEscalateRequest()
+    analysis = analyze_habitual_lateness(
+        db,
+        lookback_days=req.lookback_days,
+        min_late_minutes=req.min_late_minutes,
+        min_late_days=req.min_late_days,
+        guard_id=guard_id,
+        include_watchlist=True,
+    )
+    candidates = analysis["offenders"] or analysis["watchlist"]
+    if not candidates:
+        raise HTTPException(
+            status_code=400,
+            detail="No late clock-in records matching the configured threshold were found for this guard in the selected window.",
+        )
+
+    win = analysis["window"]
+    reports = report_habitual_lateness_to_admin(
+        db,
+        candidates,
+        lookback_days=win["lookback_days"],
+        min_late_minutes=win["min_late_minutes"],
+        min_late_days=win["min_late_days"],
+        force_report=True,
+        custom_note=req.escalation_note,
+        reported_by_user=current_user,
+        create_disciplinary_case=req.create_disciplinary_case,
+    )
+    return {
+        "status": "reported",
+        "guard_id": guard_id,
+        "guard_name": guard.full_name,
+        "report": reports[0] if reports else None,
+        "disciplinary_case_requested": req.create_disciplinary_case,
     }

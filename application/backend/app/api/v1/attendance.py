@@ -27,6 +27,7 @@ from application.backend.app.services.attendance_service import (
     calculate_haversine_meters,
     calculate_shift_hours,
     compute_shift_end_datetime,
+    evaluate_habitual_lateness_on_clock_in,
     evaluate_site_geofence,
     get_active_open_attendance,
     get_geofence_audit_threshold_meters,
@@ -34,6 +35,7 @@ from application.backend.app.services.attendance_service import (
     resolve_effective_shift_date,
     scan_pre_payroll_anomalies,
     sync_overtime_claim,
+    tag_attendance_lateness_on_clock_in,
     process_expired_shifts_with_grace,
 )
 
@@ -364,6 +366,7 @@ def clock_in(
         existing.status = "PRESENT"
         existing.notes = notes_val
 
+    tag_attendance_lateness_on_clock_in(db, existing)
     db.commit()
     db.refresh(existing)
     if latitude is not None and longitude is not None:
@@ -373,6 +376,7 @@ def clock_in(
             bool(offline_queued or was_timestamp_supplied), "CLOCK_IN",
         ):
             db.commit()
+    evaluate_habitual_lateness_on_clock_in(db, guard.id)
     return existing
 
 
@@ -678,6 +682,7 @@ def list_attendance_notifications(
 
     role_upper = (current_user.role or "").upper()
     if role_upper == UserRole.SUPERVISOR.value:
+        query = query.filter(SystemNotification.notification_type != "HABITUAL_LATENESS")
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if assigned_gids:
             query = query.filter(
@@ -699,6 +704,7 @@ def mark_all_attendance_notifications_read(
     query = db.query(SystemNotification).filter(SystemNotification.is_read.is_(False))
     role_upper = (current_user.role or "").upper()
     if role_upper == UserRole.SUPERVISOR.value:
+        query = query.filter(SystemNotification.notification_type != "HABITUAL_LATENESS")
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if assigned_gids:
             query = query.filter(
@@ -1564,9 +1570,11 @@ def super_guard_mandate_clock_in(
         target_id=str(target_guard.id),
         reason=f"Super Guard clocked in {target_guard.full_name} at site {site.site_name if site else ''}"
     )
+    tag_attendance_lateness_on_clock_in(db, att)
     db.add(audit)
     db.commit()
     db.refresh(att)
+    evaluate_habitual_lateness_on_clock_in(db, target_guard.id)
 
     return {
         "message": f"Successfully clocked in {target_guard.full_name} under Super Guard mandate.",

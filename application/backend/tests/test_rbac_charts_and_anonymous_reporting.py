@@ -31,6 +31,7 @@ def setup_rbac_users():
     users_data = [
         ("rbac_admin@corpsec.co.ke", UserRole.ADMIN.value, "+254711000001", "RBAC Admin"),
         ("rbac_hr@corpsec.co.ke", UserRole.HR.value, "+254711000002", "RBAC HR"),
+        ("rbac_opmgr@corpsec.co.ke", UserRole.OPERATIONAL_MANAGER.value, "+254711000006", "RBAC OpMgr"),
         ("rbac_supervisor@corpsec.co.ke", UserRole.SUPERVISOR.value, "+254711000003", "RBAC Supervisor"),
         ("rbac_staff@corpsec.co.ke", UserRole.STAFF.value, "+254711000004", "RBAC Staff"),
         ("rbac_guard@corpsec.co.ke", UserRole.GUARD.value, "+254711000005", "RBAC Guard"),
@@ -71,13 +72,12 @@ def setup_rbac_users():
 
 def test_chart_analytics_authorized_roles(client, setup_rbac_users):
     """
-    Ensures System Admin, HR, Supervisor, and Staff can all access chart analytics endpoints.
+    Ensures ONLY System Admin and HR can access Chart Analytics endpoints;
+    Operational Manager, Supervisor, and Staff receive 403 Forbidden.
     """
     authorized_roles = [
         UserRole.ADMIN.value,
         UserRole.HR.value,
-        UserRole.SUPERVISOR.value,
-        UserRole.STAFF.value
     ]
 
     for role in authorized_roles:
@@ -101,6 +101,22 @@ def test_chart_analytics_authorized_roles(client, setup_rbac_users):
         res_sites = client.get("/api/v1/chart-analytics/site-distribution", headers=headers)
         assert res_sites.status_code == 200, f"Role {role} failed on site-distribution: {res_sites.text}"
         assert "distribution" in res_sites.json()
+
+    forbidden_non_admin_roles = [
+        UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.SUPERVISOR.value,
+        UserRole.STAFF.value,
+    ]
+    for role in forbidden_non_admin_roles:
+        headers = {"Authorization": f"Bearer {setup_rbac_users[role]}"}
+        for ep in (
+            "/api/v1/chart-analytics/dashboard",
+            "/api/v1/chart-analytics/monthly-trends",
+            "/api/v1/chart-analytics/site-distribution",
+            "/api/v1/reports/analytics",
+        ):
+            res = client.get(ep, headers=headers)
+            assert res.status_code == 403, f"Expected 403 for {role} on {ep}, got {res.status_code}: {res.text}"
 
 
 def test_chart_analytics_guard_forbidden(client, setup_rbac_users):

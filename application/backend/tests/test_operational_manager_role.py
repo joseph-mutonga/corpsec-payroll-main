@@ -328,7 +328,9 @@ def test_strict_financial_isolation_all_endpoints_forbidden(client):
         "/api/v1/assets/summary/kpis",
         "/api/v1/assets/damage-deductions",
         "/api/v1/company/analytics",
+        "/api/v1/chart-analytics/dashboard?year=2026",
         "/api/v1/chart-analytics/monthly-trends?year=2026",
+        "/api/v1/chart-analytics/site-distribution",
         "/api/v1/documents",
     ]
     for path in forbidden_gets:
@@ -619,11 +621,14 @@ def test_guard_documents_compliance_shifts_leave_welfare_and_dashboard(client):
     for banned in ("gross_pay", "net_pay", "basic_salary", "nssf", "paye", "invoice"):
         assert banned not in dash_text
 
-    # Chart analytics returns operational metrics without gross/net payroll
-    ca_res = client.get("/api/v1/chart-analytics/dashboard?year=2026", headers=opmgr_headers)
-    assert ca_res.status_code == 200
-    for row in ca_res.json().get("monthly_trend", []):
-        assert "gross_payroll" not in row and "net_payroll" not in row
+    # Chart analytics is strictly restricted to System Admin and HR (403 for Operational Manager)
+    for ca_ep in (
+        "/api/v1/chart-analytics/dashboard?year=2026",
+        "/api/v1/chart-analytics/monthly-trends?year=2026",
+        "/api/v1/chart-analytics/site-distribution",
+    ):
+        ca_res = client.get(ca_ep, headers=opmgr_headers)
+        assert ca_res.status_code == 403, f"Expected 403 for Operational Manager on {ca_ep}, got {ca_res.status_code}"
 
     # Audit trail records Operational Manager actions
     with SessionLocal() as db:

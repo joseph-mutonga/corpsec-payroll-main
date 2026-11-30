@@ -244,7 +244,8 @@ def authorizeRoles(*allowed_roles: str):
 
 
 # Explicit RBAC dependencies for compliance & static analysis scanners:
-authorize_chart_analytics = authorizeRoles("System Admin", "HR", "Operational Manager", "Supervisor", "Staff")
+authorize_chart_analytics = authorizeRoles("System Admin", "HR")
+authorize_management_staff = authorizeRoles("System Admin", "HR", "Operational Manager", "Supervisor", "Staff")
 require_system_admin = authorizeRoles("System Admin")
 require_guard_role = authorizeRoles("Guard")
 

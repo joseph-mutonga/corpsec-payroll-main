@@ -74,6 +74,15 @@ def test_supervisor_forbidden_from_reports_and_analytics(client: TestClient, db:
     res_p9 = client.get("/api/v1/reports/p9/1/2026", headers=headers)
     assert res_p9.status_code == 403, f"Expected 403 Forbidden for P9 report, got {res_p9.status_code}"
 
+    # 6. Chart Analytics & Dashboard Endpoints (strictly Admin & HR only)
+    for ca_ep in (
+        "/api/v1/chart-analytics/dashboard",
+        "/api/v1/chart-analytics/monthly-trends",
+        "/api/v1/chart-analytics/site-distribution",
+    ):
+        res_ca = client.get(ca_ep, headers=headers)
+        assert res_ca.status_code == 403, f"Expected 403 Forbidden for Supervisor on {ca_ep}, got {res_ca.status_code}"
+
 
 def test_supervisor_forbidden_from_salary_advances(client: TestClient, db: Session):
     """Supervisors must be blocked (HTTP 403) from Salary Advances management."""

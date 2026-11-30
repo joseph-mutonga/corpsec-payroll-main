@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr, get_current_user, authorize_chart_analytics
+from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr, get_current_user
 from application.backend.app.models.payroll import PayrollPeriod, PayrollRecord
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site

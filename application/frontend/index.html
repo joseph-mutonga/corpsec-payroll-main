@@ -27,7 +27,7 @@
     html.is-admin-host #guard-root-login-container { display: none !important; }
     html.is-admin-host #unified-login-form { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261130_v15" defer></script>
+  <script src="/static/js/app.js?v=20261130_v17" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -317,7 +317,7 @@
         <span class="badge"
           style="background:linear-gradient(135deg, #4F46E5, #7C3AED); color:#FFF; font-size:10px; font-weight:800; padding:2px 7px; border-radius:10px;">GEMINI</span>
       </li>
-      <li class="nav-item" onclick="switchTab('reports')">📈 Chart Analytics & Reports</li>
+      <li class="nav-item" id="nav-item-reports" onclick="switchTab('reports')" style="display:none;">📈 Chart Analytics & Reports</li>
       <li class="nav-item" id="nav-item-team-chat"
         onclick="switchTab('team-chat'); if (typeof initWhatsAppChat === 'function') initWhatsAppChat();"
         style="display:flex; align-items:center; justify-content:space-between;"><span>💬 Team Chat</span><span
@@ -337,6 +337,12 @@
         style="display:flex; align-items:center; justify-content:space-between;">
         <span>📄 Guard Documents &amp; Welfare</span>
         <span id="guard-docs-alert-badge" class="badge"
+          style="display:none; background:#DC2626; color:#FFF; font-size:10px; font-weight:800; padding:2px 7px; border-radius:10px;">0</span>
+      </li>
+      <li class="nav-item" id="nav-item-habitual-lateness" onclick="switchTab('habitual-lateness')"
+        style="display:none; align-items:center; justify-content:space-between;">
+        <span>⏱️ Habitual Lateness Alerts</span>
+        <span id="habitual-late-nav-badge" class="badge"
           style="display:none; background:#DC2626; color:#FFF; font-size:10px; font-weight:800; padding:2px 7px; border-radius:10px;">0</span>
       </li>
       <li class="nav-item" onclick="switchTab('supervisors')">👨‍💼 Supervisors</li>
@@ -576,6 +582,7 @@
             <button class="btn btn-secondary" onclick="switchTab('shifts')">📅 Manage Shift Roster</button>
             <button class="btn btn-secondary" onclick="switchTab('leave')">🏖️ Review Leave Requests</button>
             <button class="btn btn-secondary" onclick="switchTab('attendance')">📍 Audit GPS &amp; Attendance</button>
+            <button class="btn btn-secondary" style="border-color:#EF4444; color:#B91C1C; background:#FEF2F2;" onclick="switchTab('habitual-lateness')">⏱️ Habitual Latecomers</button>
             <button class="btn btn-secondary" onclick="switchTab('guard-documents'); switchGuardDocsSubTab('welfare'); openWelfareCaseModal();">⚖️ Log Welfare / Disciplinary</button>
           </div>
 
@@ -2186,6 +2193,163 @@
       </section>
 
       <!-- Tab Panel 5: Attendance & Shift Location Audit -->
+      <!-- Tab Panel: Habitual Lateness Detection & Admin Reporting (Admin, HR, Operational Manager ONLY) -->
+      <section id="panel-habitual-lateness" style="display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:12px;">
+          <div>
+            <h2 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">⏱️ Habitual Lateness Detection &amp; System Admin Alerts</h2>
+            <p style="font-size:12.5px; color:#64748B; margin:4px 0 0 0;">Automatically identifies guards who repeatedly clock in late after their scheduled shift start, notifies System Admin, and tracks disciplinary escalations.</p>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-secondary" onclick="loadHabitualLatenessPanel()">🔄 Rescan Attendance Logs</button>
+            <button class="btn btn-primary" onclick="saveHabitualLatenessRules()">💾 Save Rules &amp; Scan Now</button>
+          </div>
+        </div>
+
+        <!-- Detection Threshold Rules & Filters -->
+        <div style="background:#FFF; border:1px solid #CBD5E1; border-radius:12px; padding:14px 18px; margin-bottom:18px; display:flex; gap:12px; flex-wrap:wrap; align-items:end;">
+          <div>
+            <label style="font-size:11px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">Min Delay After Shift Start</label>
+            <select id="late-rule-minutes" class="form-control" style="min-width:165px;" onchange="loadHabitualLatenessPanel()">
+              <option value="15">≥ 15 minutes late</option>
+              <option value="30" selected>≥ 30 minutes late</option>
+              <option value="45">≥ 45 minutes late</option>
+              <option value="60">≥ 60 minutes (1 hour)</option>
+              <option value="90">≥ 90 minutes (1.5 hrs)</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:11px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">Minimum Late Days (Flag Rule)</label>
+            <select id="late-rule-days" class="form-control" style="min-width:140px;" onchange="loadHabitualLatenessPanel()">
+              <option value="2">≥ 2 days</option>
+              <option value="3" selected>≥ 3 days</option>
+              <option value="4">≥ 4 days</option>
+              <option value="5">≥ 5 days</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:11px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">Rolling Window</label>
+            <select id="late-rule-lookback" class="form-control" style="min-width:130px;" onchange="loadHabitualLatenessPanel()">
+              <option value="14">Last 14 days</option>
+              <option value="30" selected>Last 30 days</option>
+              <option value="60">Last 60 days</option>
+              <option value="90">Last 90 days</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:11px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">Client Site</label>
+            <select id="late-filter-site" class="form-control" style="min-width:160px;" onchange="loadHabitualLatenessPanel()">
+              <option value="">All Client Sites</option>
+            </select>
+          </div>
+          <div style="flex:1; min-width:190px;">
+            <label style="font-size:11px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">Search Guard</label>
+            <input type="text" id="late-filter-search" class="form-control" placeholder="Search guard name or ID..." oninput="debounceHabitualLatenessLoad()">
+          </div>
+        </div>
+
+        <!-- KPI Strip -->
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:12px; margin-bottom:18px;">
+          <div style="background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; padding:14px 16px;">
+            <div style="font-size:11px; font-weight:700; color:#991B1B; text-transform:uppercase;">Habitual Latecomers</div>
+            <div style="font-size:26px; font-weight:800; color:#DC2626;" id="late-kpi-offenders">0</div>
+            <div style="font-size:11px; color:#7F1D1D;">Crossed configured threshold</div>
+          </div>
+          <div style="background:#FFFBEB; border:1px solid #FDE68A; border-radius:12px; padding:14px 16px;">
+            <div style="font-size:11px; font-weight:700; color:#92400E; text-transform:uppercase;">Early Watchlist</div>
+            <div style="font-size:26px; font-weight:800; color:#D97706;" id="late-kpi-watchlist">0</div>
+            <div style="font-size:11px; color:#78350F;">1–2 late arrivals in window</div>
+          </div>
+          <div style="background:#FFF; border:1px solid #E2E8F0; border-radius:12px; padding:14px 16px;">
+            <div style="font-size:11px; font-weight:700; color:#475569; text-transform:uppercase;">Total Late Clock-Ins</div>
+            <div style="font-size:26px; font-weight:800; color:#0F172A;" id="late-kpi-events">0</div>
+            <div style="font-size:11px; color:#64748B;">Late shifts inside window</div>
+          </div>
+          <div style="background:#EFF6FF; border:1px solid #BFDBFE; border-radius:12px; padding:14px 16px;">
+            <div style="font-size:11px; font-weight:700; color:#1E40AF; text-transform:uppercase;">Reported to System Admin</div>
+            <div style="font-size:26px; font-weight:800; color:#2563EB;" id="late-kpi-reported">0</div>
+            <div style="font-size:11px; color:#1E3A8A;">Auto-alerts &amp; formal escalations</div>
+          </div>
+        </div>
+
+        <!-- Flagged Chronic Latecomers Table -->
+        <div class="table-container" style="margin-bottom:20px;">
+          <div style="padding:14px 18px; border-bottom:1px solid #E2E8F0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <span style="font-weight:800; color:#991B1B;">🚨 Flagged Chronic Latecomers (Automatically Reported to System Admin)</span>
+            <span id="late-window-label" style="font-size:11.5px; color:#64748B;"></span>
+          </div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Guard</th>
+                <th>Assigned Site &amp; Shift</th>
+                <th>Late Frequency</th>
+                <th>Avg / Max Delay</th>
+                <th>Recent Late Clock-In Breakdown</th>
+                <th>Admin Report Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="habitual-lateness-body"></tbody>
+          </table>
+        </div>
+
+        <!-- Watchlist & Recent System Admin Reports Grid -->
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(360px, 1fr)); gap:18px;">
+          <div class="table-container" style="margin-bottom:0;">
+            <div style="padding:14px 18px; border-bottom:1px solid #E2E8F0; font-weight:800; color:#92400E;">
+              👀 Early Lateness Watchlist (Below Threshold)
+            </div>
+            <div style="max-height:320px; overflow-y:auto;">
+              <table class="data-table" style="font-size:12px;">
+                <thead>
+                  <tr>
+                    <th>Guard &amp; Site</th>
+                    <th>Late Days</th>
+                    <th>Recent Incident</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="habitual-watchlist-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="table-container" style="margin-bottom:0;">
+            <div style="padding:14px 18px; border-bottom:1px solid #E2E8F0; font-weight:800; color:#1E3A8A;">
+              📣 Chronic Lateness Reports Sent to System Admin
+            </div>
+            <div id="habitual-admin-reports-list" style="padding:14px 18px; max-height:320px; overflow-y:auto;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Modal: Escalate / Report Latecomer to System Admin -->
+      <div id="modal-escalate-latecomer" class="modal" style="display:none;">
+        <div class="modal-content" style="max-width:480px;">
+          <div class="modal-header">
+            <h3 style="margin:0;">📣 Report Habitual Latecomer to System Admin</h3>
+            <span class="close" onclick="closeEscalateLatecomerModal()">&times;</span>
+          </div>
+          <form onsubmit="submitEscalateLatecomerToAdmin(event)">
+            <input type="hidden" id="escalate-late-guard-id">
+            <div id="escalate-late-guard-summary" style="background:#FEF2F2; border:1px solid #FECACA; border-radius:8px; padding:10px 12px; font-size:12.5px; color:#7F1D1D; margin-bottom:12px;"></div>
+            <div class="form-group">
+              <label>Operational / Disciplinary Escalation Note</label>
+              <textarea id="escalate-late-note" class="form-control" rows="3" placeholder="e.g. Guard warned twice by supervisor; repeated 1-hour late arrivals reported to System Admin for formal action."></textarea>
+            </div>
+            <div class="form-group" style="display:flex; align-items:center; gap:8px;">
+              <input type="checkbox" id="escalate-late-disciplinary" checked>
+              <label for="escalate-late-disciplinary" style="margin:0; font-size:12.5px; cursor:pointer;">Also open a Disciplinary Warning case under Guard Welfare</label>
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:14px;">
+              <button type="button" class="btn btn-secondary" onclick="closeEscalateLatecomerModal()">Cancel</button>
+              <button type="submit" class="btn btn-primary">Send Report to System Admin</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
       <section id="panel-attendance" style="display:none;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
           <div>

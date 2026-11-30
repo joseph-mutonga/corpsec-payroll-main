@@ -1236,6 +1236,24 @@ function updateUserProfileDisplay(userData) {
   // Reset all nav-items and supervisor sections
   document.querySelectorAll('.nav-item').forEach(el => el.style.display = '');
   const isAdminUser = (userData.role === 'ADMIN' || userData.role === 'Admin' || userData.role === 'System Admin');
+  const canViewChartReports = !isFinancialRestrictedUser(userData);
+  const navReportsItem = document.getElementById('nav-item-reports') || document.querySelector(`.nav-item[onclick="switchTab('reports')"]`);
+  if (navReportsItem) {
+    navReportsItem.style.display = canViewChartReports ? '' : 'none';
+  }
+  if (!canViewChartReports) {
+    const reportsPanelEl = document.getElementById('panel-reports');
+    if (reportsPanelEl) reportsPanelEl.style.display = 'none';
+  }
+  const canViewHabitualLate = canViewChartReports || isOperationalManagerUser(userData);
+  const navHabitLate = document.getElementById('nav-item-habitual-lateness');
+  if (navHabitLate) {
+    navHabitLate.style.display = canViewHabitualLate ? 'flex' : 'none';
+  }
+  if (!canViewHabitualLate) {
+    const latePanelEl = document.getElementById('panel-habitual-lateness');
+    if (latePanelEl) latePanelEl.style.display = 'none';
+  }
   const navAnon = document.getElementById('nav-item-anonymous');
   if (navAnon) {
     navAnon.style.display = isAdminUser ? 'flex' : 'none';
@@ -1361,7 +1379,7 @@ function updateUserProfileDisplay(userData) {
 
   // Adjust for SUPERVISOR
   if (roleUpper === 'SUPERVISOR') {
-    const adminOnlyTabs = ['ai-assistant', 'reports', 'payroll', 'payments', 'salary-advances', 'statutory', 'settings', 'audit', 'documents', 'staff', 'sites', 'shifts', 'invoices', 'clients', 'assets', 'company-history', 'expenses'];
+    const adminOnlyTabs = ['ai-assistant', 'reports', 'habitual-lateness', 'payroll', 'payments', 'salary-advances', 'statutory', 'settings', 'audit', 'documents', 'staff', 'sites', 'shifts', 'invoices', 'clients', 'assets', 'company-history', 'expenses'];
     adminOnlyTabs.forEach(tab => {
       const navItem = document.querySelector(`.nav-item[onclick="switchTab('${tab}')"]`);
       if (navItem) navItem.style.display = 'none';
@@ -1489,6 +1507,7 @@ async function initApp(preloadedUser = null) {
         loadAdminIncidents(),
         loadAdminLeave(),
         loadSystemNotifications(),
+        loadHabitualLatenessBadgeCount(),
         (user && (user.role === 'ADMIN' || user.role === 'HR')) ? loadPayrollReview() : loadSupervisorAttendanceRoll(),
         (user && user.role === 'ADMIN') ? loadAuditLogs() : Promise.resolve()
       ]).catch(() => {});
@@ -1549,6 +1568,14 @@ function switchTab(tabId, updateHistory = true) {
   tabId = normalizeTabId(tabId);
   const user = getLoggedInUser();
   const userRoleUp = (user && user.role ? user.role : '').toUpperCase();
+  if (tabId === 'habitual-lateness' && user && isFinancialRestrictedUser(user) && !isOperationalManagerUser(user)) {
+    showToast('Access Denied: Habitual Lateness Monitoring is restricted to System Admin, HR, and Operational Manager.', 'danger');
+    tabId = 'dashboard';
+  }
+  if (tabId === 'reports' && user && isFinancialRestrictedUser(user)) {
+    showToast('Access Denied: Chart Analytics & Reports are restricted exclusively to System Admin and HR.', 'danger');
+    tabId = 'dashboard';
+  }
   const finRestrictedTabs = ['reports', 'payroll', 'payments', 'salary-advances', 'statutory', 'staff', 'audit', 'documents', 'invoices', 'clients', 'assets', 'company-history', 'expenses', 'settings'];
   if (user && (userRoleUp === 'SUPERVISOR' || isOperationalManagerUser(user)) && finRestrictedTabs.includes(tabId)) {
     showToast('Access Denied: Financial, payroll, and system-admin modules are restricted.', 'danger');
@@ -1590,7 +1617,8 @@ function switchTab(tabId, updateHistory = true) {
     'expenses': 'Firm Expenses, Petty Cash & Recurring Expenditure',
     'download-app': 'Download & Install Desktop Application in Your Machine',
     'anonymous': 'Anonymous Guard Reports & Whistleblower Feed',
-    'supervisor-reports': 'Field Supervisor Operational Reports (PDF)'
+    'supervisor-reports': 'Field Supervisor Operational Reports (PDF)',
+    'habitual-lateness': 'Habitual Lateness Detection & System Admin Reporting'
   };
 
   if (tabId === 'documents') {
@@ -1673,6 +1701,7 @@ function switchTab(tabId, updateHistory = true) {
   if (tabId === 'supervisor-reports') loadSupervisorReports();
   if (tabId === 'documents') loadCompanyDocuments();
   if (tabId === 'guard-documents') loadGuardDocumentsWorkspace();
+  if (tabId === 'habitual-lateness') loadHabitualLatenessPanel();
   if (tabId === 'staff') loadStaffMembers();
   if (tabId === 'invoices') loadInvoices();
   if (tabId === 'clients') loadClients();
@@ -6980,9 +7009,11 @@ function updateAdminNotifications() {
     } else {
       systemAlerts.forEach(alert => {
         const timeStr = alert.created_at ? String(alert.created_at).replace('T', ' ').slice(0, 16) + ' EAT' : '';
+        const targetTab = alert.notification_type === 'HABITUAL_LATENESS' ? 'habitual-lateness' : 'attendance';
+        const iconChar = alert.notification_type === 'HABITUAL_LATENESS' ? '🚨' : '⏰';
         notifHtml += `
-          <div class="notification-item" onclick="switchTab('attendance'); const m = document.getElementById('dropdown-notifications'); if(m) m.style.display='none';">
-            <div class="notification-item-title">⏰ ${escapeHtml(alert.title)}</div>
+          <div class="notification-item" onclick="switchTab('${targetTab}'); const m = document.getElementById('dropdown-notifications'); if(m) m.style.display='none';">
+            <div class="notification-item-title">${iconChar} ${escapeHtml(alert.title)}</div>
             <div style="font-size:11px; color:#475569;">${escapeHtml(alert.message)}</div>
             <div class="notification-item-time">${escapeHtml(timeStr)}</div>
           </div>
@@ -11400,44 +11431,6 @@ async function downloadInvoicePdf(invoiceId) {
     window.URL.revokeObjectURL(downloadUrl);
     showToast('✅ Invoice PDF downloaded successfully!', 'success');
   } catch (err) {
-    showToast('Error downloading PDF: ' + err.message, 'danger');
-  }
-}
-
-async function quickMarkInvoicePaid(invoiceId) {
-  try {
-    const res = await apiFetch(`/invoices/${invoiceId}/status?new_status=PAID`, {
-      method: 'POST'
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Failed to update invoice status');
-
-    showToast('✅ Invoice marked as PAID!', 'success');
-    loadInvoices();
-  } catch (err) {
-    showToast('Error updating status: ' + err.message, 'danger');
-  }
-}
-
-async function deleteInvoice(invoiceId) {
-  if (!confirm('Are you sure you want to delete this invoice? This action cannot be undone.')) {
-    return;
-  }
-  try {
-    const res = await apiFetch(`/invoices/${invoiceId}`, {
-      method: 'DELETE'
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Failed to delete invoice');
-
-    showToast('✅ Invoice deleted successfully', 'success');
-    loadInvoices();
-  } catch (err) {
-    showToast('Error deleting invoice: ' + err.message, 'danger');
-  }
-}
-
-// Window function exports
 window.loadInvoices = loadInvoices;
 window.debounceInvoiceSearch = debounceInvoiceSearch;
 window.openGenerateInvoiceModal = openGenerateInvoiceModal;
@@ -19571,6 +19564,12 @@ async function loadOperationalManagerDashboard(forceReload = false) {
 
     setTxt('op-kpi-awaiting-deploy', k.guards_awaiting_deployment ?? 0);
     setTxt('op-kpi-coverage-split', `${k.total_sites ?? 0} Sites • ${k.understaffed_sites ?? 0} Unstaffed • ${k.open_incidents ?? 0} Open Incidents`);
+    const lateBadge = document.getElementById('habitual-late-nav-badge');
+    if (lateBadge) {
+      const lc = k.habitual_late_offenders || 0;
+      lateBadge.style.display = lc > 0 ? 'inline-block' : 'none';
+      lateBadge.innerText = lc;
+    }
 
     // 1. Site Coverage Table
     const covBody = document.getElementById('op-dash-coverage-body');
@@ -19640,7 +19639,14 @@ async function loadOperationalManagerDashboard(forceReload = false) {
     if (laEl) {
       const leaves = data.pending_leave_preview || [];
       const irregs = data.irregularities_today || [];
+      const chronicLate = data.habitual_lateness_preview || [];
       let html = '';
+      chronicLate.forEach(o => {
+        html += `<div style="padding:8px 10px; border:1px solid #FCA5A5; background:#FEF2F2; border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div><b style="color:#991B1B;">🚨 Habitual Lateness: ${escapeHtml(o.full_name)}</b><div style="font-size:11px; color:#7F1D1D;">${o.late_days_count} late days • Avg +${o.avg_late_minutes} min (${escapeHtml(o.site_name)})</div></div>
+          <button class="btn btn-primary" style="font-size:11px; padding:4px 8px;" onclick="switchTab('habitual-lateness')">Inspect</button>
+        </div>`;
+      });
       leaves.forEach(l => {
         html += `<div style="padding:8px 10px; border:1px solid #FED7AA; background:#FFF7ED; border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <div><b>Leave: ${escapeHtml(l.guard_name)}</b><div style="font-size:11px; color:#9A3412;">${escapeHtml(l.leave_type)} • ${escapeHtml(l.start_date)} to ${escapeHtml(l.end_date)}</div></div>
@@ -20040,3 +20046,265 @@ window.resolveWelfareCase = resolveWelfareCase;
 window.openAddTrainingModal = openAddTrainingModal;
 window.closeAddTrainingModal = closeAddTrainingModal;
 window.handleAddTrainingSubmit = handleAddTrainingSubmit;
+
+let cachedHabitualLateData = null;
+let _habitLateRulesInitialized = false;
+let _habitLateSearchTimer = null;
+
+function _formatLateMinsLabel(mins) {
+  const m = Number(mins || 0);
+  if (m >= 60) {
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    return rem ? `${h}h ${rem}m (+${m}m)` : `${h}h 00m (+${m}m)`;
+  }
+  return `+${m} min`;
+}
+
+async function loadHabitualLatenessBadgeCount() {
+  const user = getLoggedInUser();
+  if (!user || (isFinancialRestrictedUser(user) && !isOperationalManagerUser(user))) return;
+  try {
+    const res = await apiFetch('/operations/habitual-lateness?include_watchlist=false&auto_report=true');
+    if (!res.ok) return;
+    const data = await res.json();
+    const count = (data.summary && data.summary.chronic_offenders_count) || 0;
+    const badge = document.getElementById('habitual-late-nav-badge');
+    if (badge) {
+      badge.style.display = count > 0 ? 'inline-block' : 'none';
+      badge.innerText = count;
+    }
+  } catch (e) { }
+}
+
+function debounceHabitualLatenessLoad() {
+  if (_habitLateSearchTimer) clearTimeout(_habitLateSearchTimer);
+  _habitLateSearchTimer = setTimeout(() => loadHabitualLatenessPanel(), 280);
+}
+
+async function loadHabitualLatenessPanel() {
+  const user = getLoggedInUser();
+  if (!user || (isFinancialRestrictedUser(user) && !isOperationalManagerUser(user))) return;
+
+  if (!cachedSites || !cachedSites.length) {
+    try { await loadSites(); } catch (e) { }
+  }
+  const siteSelect = document.getElementById('late-filter-site');
+  if (siteSelect && cachedSites && cachedSites.length) {
+    const prevVal = siteSelect.value;
+    siteSelect.innerHTML = '<option value="">All Client Sites</option>' +
+      cachedSites.map(s => `<option value="${s.id}">${escapeHtml(s.site_name)}</option>`).join('');
+    if (prevVal) siteSelect.value = prevVal;
+  }
+
+  const minsEl = document.getElementById('late-rule-minutes');
+  const daysEl = document.getElementById('late-rule-days');
+  const lookEl = document.getElementById('late-rule-lookback');
+  const searchEl = document.getElementById('late-filter-search');
+
+  const params = new URLSearchParams();
+  if (_habitLateRulesInitialized) {
+    if (minsEl && minsEl.value) params.set('min_late_minutes', minsEl.value);
+    if (daysEl && daysEl.value) params.set('min_late_days', daysEl.value);
+    if (lookEl && lookEl.value) params.set('lookback_days', lookEl.value);
+  }
+  if (siteSelect && siteSelect.value) params.set('site_id', siteSelect.value);
+  if (searchEl && searchEl.value.trim()) params.set('search', searchEl.value.trim());
+
+  const res = await apiFetch(`/operations/habitual-lateness?${params.toString()}`);
+  if (!res.ok) {
+    showToast('Failed to load habitual lateness monitoring', 'danger');
+    return;
+  }
+  const data = await res.json();
+  cachedHabitualLateData = data;
+
+  const win = data.window || {};
+  const saved = data.saved_settings || win;
+  if (!_habitLateRulesInitialized) {
+    if (minsEl && saved.min_late_minutes) minsEl.value = String(saved.min_late_minutes);
+    if (daysEl && saved.min_late_days) daysEl.value = String(saved.min_late_days);
+    if (lookEl && saved.lookback_days) lookEl.value = String(saved.lookback_days);
+    _habitLateRulesInitialized = true;
+  }
+
+  const sum = data.summary || {};
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+  setTxt('late-kpi-offenders', sum.chronic_offenders_count ?? 0);
+  setTxt('late-kpi-watchlist', sum.watchlist_count ?? 0);
+  setTxt('late-kpi-events', sum.total_late_events ?? 0);
+  setTxt('late-kpi-reported', sum.reported_to_admin_count ?? 0);
+  setTxt('late-window-label', `Rule: ≥ ${win.min_late_minutes || 30} min late on ≥ ${win.min_late_days || 3} days (${win.start_date || ''} to ${win.end_date || ''})`);
+
+  const navBadge = document.getElementById('habitual-late-nav-badge');
+  if (navBadge) {
+    const cnt = sum.chronic_offenders_count || 0;
+    navBadge.style.display = cnt > 0 ? 'inline-block' : 'none';
+    navBadge.innerText = cnt;
+  }
+
+  // Render chronic offenders table
+  const tbody = document.getElementById('habitual-lateness-body');
+  const offenders = data.offenders || [];
+  if (tbody) {
+    if (!offenders.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:22px; color:#059669; font-weight:600;">✅ No guards crossed the chronic lateness threshold in this window.</td></tr>';
+    } else {
+      tbody.innerHTML = offenders.map(o => {
+        const lvlColor = o.habit_level === 'CRITICAL' ? '#991B1B' : '#B91C1C';
+        const lvlBg = o.habit_level === 'CRITICAL' ? '#FEE2E2' : '#FEF2F2';
+        const recentHtml = (o.recent_late_incidents || []).slice(0, 4).map(ev =>
+          `<div style="font-size:11px; color:#334155; margin-bottom:2px;">• <b>${escapeHtml(ev.shift_date)}</b>: In <code>${escapeHtml(ev.actual_clock_in)}</code> vs <code>${escapeHtml(ev.scheduled_start)}</code> <span style="color:#DC2626; font-weight:700;">(${_formatLateMinsLabel(ev.late_minutes)})</span></div>`
+        ).join('');
+        const reportBadge = o.reported_to_admin
+          ? `<span class="badge" style="background:#DBEAFE; color:#1E40AF;">📣 Reported (${o.admin_report_count})</span><div style="font-size:10.5px; color:#64748B; margin-top:3px;">${o.last_reported_at ? escapeHtml(String(o.last_reported_at).replace('T', ' ').slice(0, 16)) : ''}</div>`
+          : `<span class="badge" style="background:#FEF3C7; color:#92400E;">Pending Report</span>`;
+        const discBadge = o.open_disciplinary_case_id
+          ? `<div style="margin-top:4px;"><span class="badge" style="background:#FEE2E2; color:#991B1B; font-size:10px;">⚖️ Disciplinary Open</span></div>`
+          : '';
+        return `<tr>
+          <td><b>${escapeHtml(o.full_name)}</b><br><span style="font-size:11px; color:#64748B;">ID: ${escapeHtml(o.employee_number)} • ${escapeHtml(o.phone || '')}</span></td>
+          <td><b>${escapeHtml(o.site_name)}</b><br><span style="font-size:11px; color:#64748B;">${escapeHtml(o.shift_name)} (Starts ${escapeHtml(o.shift_start)})</span></td>
+          <td><span class="badge" style="background:${lvlBg}; color:${lvlColor}; font-weight:800;">${o.late_days_count} Late Days</span><div style="font-size:10.5px; color:#64748B; margin-top:2px;">${escapeHtml(o.habit_level)}</div></td>
+          <td><b>Avg:</b> ${_formatLateMinsLabel(o.avg_late_minutes)}<br><span style="font-size:11px; color:#DC2626;"><b>Max:</b> ${_formatLateMinsLabel(o.max_late_minutes)}</span></td>
+          <td>${recentHtml}</td>
+          <td>${reportBadge}${discBadge}</td>
+          <td>
+            <div style="display:flex; flex-direction:column; gap:5px;">
+              <button class="btn btn-primary" style="font-size:11px; padding:4px 9px;" onclick="openEscalateLatecomerModal(${o.guard_id})">📣 Report to Admin</button>
+              <button class="btn btn-secondary" style="font-size:11px; padding:4px 9px;" onclick="viewGuardFile(${o.guard_id})">📁 Guard Profile</button>
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+  }
+
+  // Render watchlist table
+  const watchBody = document.getElementById('habitual-watchlist-body');
+  const watchList = data.watchlist || [];
+  if (watchBody) {
+    if (!watchList.length) {
+      watchBody.innerHTML = '<tr><td colspan="4" style="text-align:center; padding:16px; color:#64748B;">No early watchlist guards in this period.</td></tr>';
+    } else {
+      watchBody.innerHTML = watchList.map(w => {
+        const lastEv = (w.recent_late_incidents && w.recent_late_incidents[0]) || {};
+        return `<tr>
+          <td><b>${escapeHtml(w.full_name)}</b><br><span style="font-size:11px; color:#64748B;">${escapeHtml(w.site_name)} (${escapeHtml(w.shift_start)})</span></td>
+          <td><span class="badge" style="background:#FEF3C7; color:#92400E;">${w.late_days_count} day(s)</span></td>
+          <td>${escapeHtml(lastEv.shift_date || '')}<br><span style="font-size:11px; color:#B45309;">In ${escapeHtml(lastEv.actual_clock_in || '')} (${_formatLateMinsLabel(lastEv.late_minutes || 0)})</span></td>
+          <td><button class="btn btn-secondary" style="font-size:11px; padding:3px 8px;" onclick="openEscalateLatecomerModal(${w.guard_id})">📣 Flag Admin</button></td>
+        </tr>`;
+      }).join('');
+    }
+  }
+
+  // Render System Admin reports feed
+  const repEl = document.getElementById('habitual-admin-reports-list');
+  const reports = data.recent_admin_reports || [];
+  if (repEl) {
+    if (!reports.length) {
+      repEl.innerHTML = '<div style="text-align:center; padding:18px; color:#64748B;">No chronic lateness escalations sent to System Admin yet.</div>';
+    } else {
+      repEl.innerHTML = reports.map(r => `
+        <div style="padding:10px 12px; border:1px solid ${r.is_read ? '#E2E8F0' : '#FCA5A5'}; background:${r.is_read ? '#F8FAFC' : '#FEF2F2'}; border-radius:8px; margin-bottom:8px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <b style="font-size:12px; color:#991B1B;">${escapeHtml(r.title)}</b>
+            <span class="badge" style="font-size:10px; background:${r.is_read ? '#E2E8F0' : '#DC2626'}; color:${r.is_read ? '#475569' : '#FFF'};">${r.is_read ? 'Reviewed' : 'Unread by Admin'}</span>
+          </div>
+          <div style="font-size:11.5px; color:#334155; margin-top:4px;">${escapeHtml(r.message)}</div>
+          <div style="font-size:10.5px; color:#64748B; margin-top:4px;">${r.created_at ? escapeHtml(String(r.created_at).replace('T', ' ').slice(0, 16)) + ' EAT' : ''}</div>
+        </div>
+      `).join('');
+    }
+  }
+}
+
+async function saveHabitualLatenessRules() {
+  const minLateMinutes = parseInt(document.getElementById('late-rule-minutes')?.value || '30', 10);
+  const minLateDays = parseInt(document.getElementById('late-rule-days')?.value || '3', 10);
+  const lookbackDays = parseInt(document.getElementById('late-rule-lookback')?.value || '30', 10);
+
+  const res = await apiFetch('/operations/habitual-lateness/settings', {
+    method: 'POST',
+    body: JSON.stringify({
+      min_late_minutes: minLateMinutes,
+      min_late_days: minLateDays,
+      lookback_days: lookbackDays
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.detail || 'Failed to save lateness rules', 'danger');
+    return;
+  }
+  showToast(`Rules saved (≥${minLateMinutes}m on ≥${minLateDays}d). Flagged ${data.chronic_offenders_count || 0} chronic offender(s).`, 'success');
+  await loadHabitualLatenessPanel();
+  try { await loadSystemNotifications(); } catch (e) { }
+}
+
+function openEscalateLatecomerModal(guardId) {
+  const modal = document.getElementById('modal-escalate-latecomer');
+  const hid = document.getElementById('escalate-late-guard-id');
+  const sumBox = document.getElementById('escalate-late-guard-summary');
+  const noteEl = document.getElementById('escalate-late-note');
+  if (!modal || !hid) return;
+
+  hid.value = String(guardId);
+  if (noteEl) noteEl.value = '';
+  const allRows = [
+    ...((cachedHabitualLateData && cachedHabitualLateData.offenders) || []),
+    ...((cachedHabitualLateData && cachedHabitualLateData.watchlist) || [])
+  ];
+  const row = allRows.find(r => Number(r.guard_id) === Number(guardId));
+  if (sumBox) {
+    sumBox.innerHTML = row
+      ? `<b>${escapeHtml(row.full_name)} (${escapeHtml(row.employee_number)})</b> • Site: ${escapeHtml(row.site_name)}<br>${row.late_days_count} late arrival(s) detected • Avg delay: ${_formatLateMinsLabel(row.avg_late_minutes)}`
+      : `Guard #${guardId}`;
+  }
+  modal.style.display = 'flex';
+}
+
+function closeEscalateLatecomerModal() {
+  const modal = document.getElementById('modal-escalate-latecomer');
+  if (modal) modal.style.display = 'none';
+}
+
+async function submitEscalateLatecomerToAdmin(event) {
+  if (event) event.preventDefault();
+  const guardId = document.getElementById('escalate-late-guard-id')?.value;
+  if (!guardId) return;
+  const note = document.getElementById('escalate-late-note')?.value || '';
+  const createDisc = Boolean(document.getElementById('escalate-late-disciplinary')?.checked);
+  const minLateMinutes = parseInt(document.getElementById('late-rule-minutes')?.value || '30', 10);
+  const minLateDays = parseInt(document.getElementById('late-rule-days')?.value || '3', 10);
+  const lookbackDays = parseInt(document.getElementById('late-rule-lookback')?.value || '30', 10);
+
+  const res = await apiFetch(`/operations/habitual-lateness/${guardId}/report-admin`, {
+    method: 'POST',
+    body: JSON.stringify({
+      escalation_note: note,
+      create_disciplinary_case: createDisc,
+      min_late_minutes: minLateMinutes,
+      min_late_days: minLateDays,
+      lookback_days: lookbackDays
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.detail || 'Failed to report guard to System Admin', 'danger');
+    return;
+  }
+  closeEscalateLatecomerModal();
+  showToast(`Formal lateness escalation for ${data.guard_name || 'guard'} sent to System Admin!`, 'success');
+  await loadHabitualLatenessPanel();
+  try { await loadSystemNotifications(); } catch (e) { }
+}
+
+window.loadHabitualLatenessPanel = loadHabitualLatenessPanel;
+window.loadHabitualLatenessBadgeCount = loadHabitualLatenessBadgeCount;
+window.debounceHabitualLatenessLoad = debounceHabitualLatenessLoad;
+window.saveHabitualLatenessRules = saveHabitualLatenessRules;
+window.openEscalateLatecomerModal = openEscalateLatecomerModal;
+window.closeEscalateLatecomerModal = closeEscalateLatecomerModal;
+window.submitEscalateLatecomerToAdmin = submitEscalateLatecomerToAdmin;

@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, desc, func
 
-from application.backend.app.api.deps import get_db, authorize_chart_analytics
+from application.backend.app.api.deps import get_db, authorize_management_staff
 from application.backend.app.models.user import User, UserRole
 from application.backend.app.models.site import Site
 from application.backend.app.models.guard import Guard
@@ -68,7 +68,7 @@ def format_chat_last_message(
 
 @router.get("/contacts")
 def getChatContacts(
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
     db: Session = Depends(get_db)
 ):
     """
@@ -322,7 +322,7 @@ def getChatContacts(
 
 @router.get("/unread-count")
 def getUnreadCount(
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
     db: Session = Depends(get_db)
 ):
     """
@@ -365,7 +365,7 @@ def getUnreadCount(
 @router.post("/mark-read")
 def markMessagesAsRead(
     payload: MarkReadRequest,
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
     db: Session = Depends(get_db)
 ):
     """
@@ -405,7 +405,7 @@ def getTeamMessages(
     receiver_id: Optional[int] = Query(None, description="Optional target user ID for 1-on-1 direct messages; None for group"),
     limit: int = 100,
     auto_mark_read: bool = Query(True, description="Automatically mark incoming messages as read"),
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
     db: Session = Depends(get_db)
 ):
     """
@@ -474,7 +474,7 @@ def getTeamMessages(
 @router.post("/upload", response_model=ChatAttachmentUploadResponse)
 async def uploadChatAttachment(
     file: UploadFile = File(...),
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
 ):
     """
     Upload an attachment (image, photo, PDF, spreadsheet, document) for Team Chat.
@@ -532,7 +532,7 @@ async def uploadChatAttachment(
 def getChatAttachment(
     file_name: str,
     download: bool = Query(False),
-    current_user: User = Depends(authorize_chart_analytics)
+    current_user: User = Depends(authorize_management_staff)
 ):
     """
     Serves a team chat attachment securely.
@@ -559,7 +559,7 @@ def getChatAttachment(
 @router.post("/messages", response_model=TeamMessageResponse, status_code=status.HTTP_201_CREATED)
 def postTeamMessage(
     payload: TeamMessageCreate,
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
     db: Session = Depends(get_db)
 ):
     """
@@ -600,7 +600,7 @@ def postTeamMessage(
 @router.delete("/messages/{message_id}", status_code=status.HTTP_200_OK)
 def deleteTeamMessage(
     message_id: int,
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
     db: Session = Depends(get_db)
 ):
     """
@@ -627,7 +627,7 @@ def deleteTeamMessage(
 @router.post("/messages/{message_id}/pin")
 def togglePinMessage(
     message_id: int,
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
     db: Session = Depends(get_db)
 ):
     """
@@ -651,7 +651,7 @@ def togglePinMessage(
 @router.get("/pinned-messages", response_model=List[TeamMessageResponse])
 def getPinnedMessages(
     receiver_id: Optional[int] = Query(None, description="Optional target user ID for direct messages; None for group"),
-    current_user: User = Depends(authorize_chart_analytics),
+    current_user: User = Depends(authorize_management_staff),
     db: Session = Depends(get_db)
 ):
     """

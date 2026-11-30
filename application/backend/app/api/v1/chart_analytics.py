@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from application.backend.app.api.deps import (
-    get_db, authorize_chart_analytics, is_financial_restricted_role, is_operational_manager_role
+    get_db, authorize_chart_analytics, is_financial_restricted_role
 )
 from application.backend.app.models.user import User
 from application.backend.app.models.guard import Guard
@@ -24,8 +24,8 @@ def getChartAnalyticsDashboard(
 ):
     """
     Role-Restricted Charting & System Metrics Dashboard Endpoint.
-    Authorized Roles: 'System Admin', 'HR', 'Supervisor', 'Staff'.
-    Guards are strictly forbidden (403 Forbidden).
+    Authorized Roles: 'System Admin' and 'HR' only.
+    All other roles receive 403 Forbidden.
     """
     target_year = year or 2026
 
@@ -104,14 +104,9 @@ def getChartMonthlyTrends(
 ):
     """
     Retrieves monthly trends for charting.
-    Authorized Roles: 'System Admin', 'HR', 'Supervisor', 'Staff'.
-    Guards: 403 Forbidden.
+    Authorized Roles: 'System Admin' and 'HR' only.
+    All other roles receive 403 Forbidden.
     """
-    if is_operational_manager_role(current_user.role):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Payroll trend metrics are restricted to System Admin and HR."
-        )
     hide_financial = is_financial_restricted_role(current_user.role)
     periods = db.query(PayrollPeriod).filter(PayrollPeriod.year == year).order_by(PayrollPeriod.month.asc()).all()
     month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -145,8 +140,8 @@ def getChartSiteDistribution(
 ):
     """
     Retrieves site guard distribution for charting.
-    Authorized Roles: 'System Admin', 'HR', 'Supervisor', 'Staff'.
-    Guards: 403 Forbidden.
+    Authorized Roles: 'System Admin' and 'HR' only.
+    All other roles receive 403 Forbidden.
     """
     sites = db.query(Site).all()
     distribution = []
