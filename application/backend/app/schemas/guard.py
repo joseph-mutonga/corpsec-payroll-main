@@ -95,7 +95,7 @@ class GuardResponse(BaseModel):
     resolved_basic_salary: Optional[float] = None
     is_reliever: bool = False
     is_super_guard: bool = False
-    payment_method: str
+    payment_method: Optional[str] = None
     bank_name: Optional[str] = None
     bank_account: Optional[str] = None
     mpesa_number: Optional[str] = None
@@ -118,8 +118,8 @@ class SiteMinimal(BaseModel):
     id: int
     site_name: str
     location: str
-    daily_rate: float
-    basic_salary: float = 15000.0
+    daily_rate: Optional[float] = None
+    basic_salary: Optional[float] = 15000.0
     model_config = ConfigDict(from_attributes=True)
 
 

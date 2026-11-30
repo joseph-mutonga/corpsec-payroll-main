@@ -77,11 +77,11 @@ class SiteResponse(BaseModel):
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     geofence_radius: float = 200.0
-    basic_salary: float = 15000.0
-    daily_rate: float
-    night_allowance: float
-    transport_allowance: float
-    housing_allowance: float
+    basic_salary: Optional[float] = 15000.0
+    daily_rate: Optional[float] = None
+    night_allowance: Optional[float] = None
+    transport_allowance: Optional[float] = None
+    housing_allowance: Optional[float] = None
     guard_count: int = 0
     created_at: datetime
 

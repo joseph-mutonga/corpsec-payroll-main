@@ -3,7 +3,9 @@ from fastapi import APIRouter, Depends, Query, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from application.backend.app.api.deps import get_db, authorize_chart_analytics
+from application.backend.app.api.deps import (
+    get_db, authorize_chart_analytics, is_financial_restricted_role, is_operational_manager_role
+)
 from application.backend.app.models.user import User
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
@@ -33,26 +35,30 @@ def getChartAnalyticsDashboard(
     total_incidents = db.query(Incident).count()
     total_overtime_claims = db.query(OvertimeClaim).count()
 
-    # 2. Monthly Trend Records for Line/Bar Charts
+    # 2. Monthly Trend Records for Line/Bar Charts (financial totals excluded for non-Admin/HR roles)
+    hide_financial = is_financial_restricted_role(current_user.role)
     periods = db.query(PayrollPeriod).filter(PayrollPeriod.year == target_year).order_by(PayrollPeriod.month.asc()).all()
     monthly_trend = []
     month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
     for p in periods:
         records = db.query(PayrollRecord).filter(PayrollRecord.payroll_period_id == p.id).all()
-        gross_sum = sum(r.gross_pay or 0.0 for r in records)
-        net_sum = sum(r.net_pay or 0.0 for r in records)
         shifts_sum = sum(getattr(r, "days_worked", 0) or 0 for r in records)
         m_label = month_names[p.month - 1] if 1 <= p.month <= 12 else f"M{p.month}"
-        monthly_trend.append({
+        entry = {
             "period_id": p.id,
             "month": p.month,
             "label": m_label,
-            "gross_payroll": round(gross_sum, 2),
-            "net_payroll": round(net_sum, 2),
             "shifts_count": shifts_sum,
-            "guards_paid": len(records)
-        })
+            "guards_tracked": len(records),
+        }
+        if not hide_financial:
+            gross_sum = sum(r.gross_pay or 0.0 for r in records)
+            net_sum = sum(r.net_pay or 0.0 for r in records)
+            entry["gross_payroll"] = round(gross_sum, 2)
+            entry["net_payroll"] = round(net_sum, 2)
+            entry["guards_paid"] = len(records)
+        monthly_trend.append(entry)
 
     # 3. Guard Distribution by Site (for Pie/Donut Chart)
     site_counts = (
@@ -101,22 +107,30 @@ def getChartMonthlyTrends(
     Authorized Roles: 'System Admin', 'HR', 'Supervisor', 'Staff'.
     Guards: 403 Forbidden.
     """
+    if is_operational_manager_role(current_user.role):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Payroll trend metrics are restricted to System Admin and HR."
+        )
+    hide_financial = is_financial_restricted_role(current_user.role)
     periods = db.query(PayrollPeriod).filter(PayrollPeriod.year == year).order_by(PayrollPeriod.month.asc()).all()
     month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     trends = []
 
     for p in periods:
         records = db.query(PayrollRecord).filter(PayrollRecord.payroll_period_id == p.id).all()
-        gross = sum(r.gross_pay or 0.0 for r in records)
-        net = sum(r.net_pay or 0.0 for r in records)
-        trends.append({
+        entry = {
             "period_id": p.id,
             "month": p.month,
             "label": month_names[p.month - 1] if 1 <= p.month <= 12 else f"Month {p.month}",
-            "gross_payroll": round(gross, 2),
-            "net_payroll": round(net, 2),
             "guard_count": len(records)
-        })
+        }
+        if not hide_financial:
+            gross = sum(r.gross_pay or 0.0 for r in records)
+            net = sum(r.net_pay or 0.0 for r in records)
+            entry["gross_payroll"] = round(gross, 2)
+            entry["net_payroll"] = round(net, 2)
+        trends.append(entry)
 
     return {
         "year": year,

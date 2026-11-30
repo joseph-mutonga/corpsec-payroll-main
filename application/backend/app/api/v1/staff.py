@@ -71,8 +71,13 @@ def list_staff_members(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin)
 ):
-    """List all corporate staff members (HR, Supervisors, Administrators) with optional status filtering."""
-    staff_roles = [UserRole.ADMIN.value, UserRole.HR.value, UserRole.SUPERVISOR.value]
+    """List all corporate staff members (Admin, HR, Operational Manager, Supervisors) with optional status filtering."""
+    staff_roles = [
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.SUPERVISOR.value,
+    ]
     query = db.query(User).filter(User.role.in_(staff_roles))
 
     if role_filter:
@@ -96,8 +101,13 @@ def get_staff_member(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin)
 ):
-    """Retrieve details for a specific corporate staff member (Admin, HR, or Supervisor)."""
-    staff_roles = [UserRole.ADMIN.value, UserRole.HR.value, UserRole.SUPERVISOR.value]
+    """Retrieve details for a specific corporate staff member (Admin, HR, Operational Manager, or Supervisor)."""
+    staff_roles = [
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.SUPERVISOR.value,
+    ]
     u = db.query(User).filter(User.id == user_id, User.role.in_(staff_roles)).first()
     if not u:
         raise HTTPException(
@@ -113,8 +123,13 @@ def create_staff_member(
     db: Session = Depends(get_db),
     admin: User = Depends(require_admin)
 ):
-    """System Admin creates a new corporate staff member, including HR Officers and Supervisors."""
-    allowed_roles = [UserRole.ADMIN.value, UserRole.HR.value, UserRole.SUPERVISOR.value]
+    """System Admin creates a new corporate staff member, including Operational Managers, HR Officers and Supervisors."""
+    allowed_roles = [
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.SUPERVISOR.value,
+    ]
     target_role = payload.role.upper().strip()
     if target_role not in allowed_roles:
         raise HTTPException(
@@ -276,7 +291,12 @@ def get_staff_monitoring_overview(
     """
     now = datetime.now()
     today_start = datetime.combine(now.date(), datetime.min.time())
-    staff_roles = [UserRole.ADMIN.value, UserRole.HR.value, UserRole.SUPERVISOR.value]
+    staff_roles = [
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.SUPERVISOR.value,
+    ]
     users = db.query(User).filter(User.role.in_(staff_roles)).order_by(User.role, User.full_name).all()
 
     overview = []

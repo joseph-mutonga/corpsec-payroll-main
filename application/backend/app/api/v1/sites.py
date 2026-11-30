@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
-from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr, get_current_user
+from application.backend.app.api.deps import (
+    get_db, require_admin, require_admin_or_hr, get_current_user, is_financial_restricted_role
+)
 from application.backend.app.models.site import Site
 from application.backend.app.models.region import Region
 from application.backend.app.models.guard import Guard
@@ -17,7 +19,7 @@ from application.backend.app.schemas.site import (
 router = APIRouter(prefix="/sites", tags=["Client Sites & Billing Rates"])
 
 
-def _format_site(site: Site) -> dict:
+def _format_site(site: Site, strip_financial: bool = False) -> dict:
     sup_name = None
     sup_email = None
     if getattr(site, "supervisor", None):
@@ -59,11 +61,11 @@ def _format_site(site: Site) -> dict:
         "latitude": site.latitude,
         "longitude": site.longitude,
         "geofence_radius": site.geofence_radius if site.geofence_radius is not None else 200.0,
-        "basic_salary": site.basic_salary,
-        "daily_rate": site.daily_rate,
-        "night_allowance": site.night_allowance,
-        "transport_allowance": site.transport_allowance,
-        "housing_allowance": site.housing_allowance,
+        "basic_salary": None if strip_financial else site.basic_salary,
+        "daily_rate": None if strip_financial else site.daily_rate,
+        "night_allowance": None if strip_financial else site.night_allowance,
+        "transport_allowance": None if strip_financial else site.transport_allowance,
+        "housing_allowance": None if strip_financial else site.housing_allowance,
         "guard_count": site.guard_count,
         "created_at": site.created_at
     }
@@ -175,7 +177,8 @@ def list_client_sites(
             (Site.location.ilike(f"%{search}%"))
         )
     sites = query.order_by(Site.id.desc()).all()
-    return [_format_site(s) for s in sites]
+    strip_fin = is_financial_restricted_role(current_user.role)
+    return [_format_site(s, strip_financial=strip_fin) for s in sites]
 
 
 @router.get("/{site_id}", response_model=SiteResponse)
@@ -188,7 +191,7 @@ def get_site_details(
     site = db.query(Site).options(joinedload(Site.region), joinedload(Site.supervisor)).filter(Site.id == site_id).first()
     if not site:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
-    return _format_site(site)
+    return _format_site(site, strip_financial=is_financial_restricted_role(current_user.role))
 
 
 @router.put("/{site_id}", response_model=SiteResponse)

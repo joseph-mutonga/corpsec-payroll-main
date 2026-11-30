@@ -1396,7 +1396,7 @@ def list_attendance_records(
 
 def _resolve_super_guard(db: Session, current_user: User):
     """Helper to verify caller is a Super Guard and get their assigned site."""
-    if current_user.role in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value]:
+    if current_user.role in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.OPERATIONAL_MANAGER.value]:
         first_site = db.query(Site).first()
         acting_guard = db.query(Guard).first()
         return (acting_guard, first_site)
@@ -1495,7 +1495,7 @@ def super_guard_mandate_clock_in(
     if not target_guard:
         raise HTTPException(status_code=404, detail="Guard not found")
 
-    if site and target_guard.primary_site_id != site.id and current_user.role not in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value]:
+    if site and target_guard.primary_site_id != site.id and current_user.role not in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.OPERATIONAL_MANAGER.value]:
         raise HTTPException(
             status_code=403,
             detail=f"Guard '{target_guard.full_name}' is stationed at another site. You only have mandate for {site.site_name}."
@@ -1592,7 +1592,7 @@ def super_guard_mandate_clock_out(
     if not target_guard:
         raise HTTPException(status_code=404, detail="Guard not found")
 
-    if site and target_guard.primary_site_id != site.id and current_user.role not in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value]:
+    if site and target_guard.primary_site_id != site.id and current_user.role not in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.OPERATIONAL_MANAGER.value]:
         raise HTTPException(
             status_code=403,
             detail=f"Guard '{target_guard.full_name}' is stationed at another site. You only have mandate for {site.site_name}."

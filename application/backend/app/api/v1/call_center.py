@@ -284,7 +284,13 @@ def list_call_center_agents(
 ):
     """Lists all team agents and their current availability for call queues."""
     agents = db.query(User).filter(
-        User.role.in_([UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.STAFF.value, UserRole.HR.value])
+        User.role.in_([
+            UserRole.ADMIN.value,
+            UserRole.OPERATIONAL_MANAGER.value,
+            UserRole.SUPERVISOR.value,
+            UserRole.STAFF.value,
+            UserRole.HR.value,
+        ])
     ).all()
 
     result = []

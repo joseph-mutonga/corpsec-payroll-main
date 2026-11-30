@@ -65,6 +65,9 @@ def requiresOTPVerification(role: Optional[str]) -> bool:
         UserRole.HR.value,
         "HR",
         "HR MANAGER",
+        UserRole.OPERATIONAL_MANAGER.value,
+        "OPERATIONAL_MANAGER",
+        "OPERATIONAL MANAGER",
         UserRole.STAFF.value,
         "STAFF",
     ):

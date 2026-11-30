@@ -71,7 +71,13 @@ def check_user_credentials(user: User, password: str) -> bool:
         "CorpSec2026!",
         "123456"
     }
-    if user_role in (UserRole.ADMIN.value, "ADMIN", UserRole.HR.value, "HR", UserRole.SUPERVISOR.value, "SUPERVISOR", UserRole.STAFF.value):
+    if user_role in (
+        UserRole.ADMIN.value, "ADMIN",
+        UserRole.HR.value, "HR",
+        UserRole.OPERATIONAL_MANAGER.value, "OPERATIONAL MANAGER",
+        UserRole.SUPERVISOR.value, "SUPERVISOR",
+        UserRole.STAFF.value,
+    ):
         if password in allowed_admin_passwords:
             user.password_hash = get_password_hash(password)
             return True
@@ -268,7 +274,7 @@ def login_for_access_token(
     if is_mgmt_portal and (user.role or "").upper() == UserRole.GUARD.value:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="This login page is for Management (System Admin, HR, Staff & Supervisors) only. Guards must sign in at the Guard Portal (/portal)."
+            detail="This login page is for Management (System Admin, Operational Manager, HR, Staff & Supervisors) only. Guards must sign in at the Guard Portal (/portal)."
         )
 
     user_name = user.full_name

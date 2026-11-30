@@ -13,7 +13,9 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 import secrets
 
-from application.backend.app.api.deps import get_db, require_admin, require_admin_or_supervisor, require_admin_or_hr, get_current_user
+from application.backend.app.api.deps import (
+    get_db, require_admin, require_admin_or_supervisor, require_admin_or_hr, require_operations_access, get_current_user
+)
 from application.backend.app.core.security import get_password_hash
 from application.backend.app.core.timezone import now_eat, today_eat
 from application.backend.app.models.guard import Guard
@@ -140,7 +142,7 @@ def _get_assignable_manager(db: Session, manager_id: int) -> Optional[User]:
 @router.get("", response_model=List[SupervisorResponse])
 def list_supervisors(
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """List all supervisor and HR user accounts with assigned sites and guards."""
     supervisors = db.query(User).filter(
@@ -245,7 +247,7 @@ def assign_sites_to_supervisor(
     supervisor_id: int,
     payload: AssignSitesRequest,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """
     Assign a list of site IDs to a supervisor.
@@ -307,7 +309,7 @@ def assign_sites_to_supervisor(
 def get_supervisor_sites(
     supervisor_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """List sites currently assigned to a supervisor."""
     sites = db.query(Site).filter(Site.supervisor_id == supervisor_id).all()
@@ -329,7 +331,7 @@ def get_supervisor_sites(
 def list_assignable_guards_for_manager(
     supervisor_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """
     Return only active guards who do not have another supervisor/HR assigned
@@ -371,7 +373,7 @@ def assign_guards_to_supervisor(
     supervisor_id: int,
     payload: AssignGuardsRequest,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """
     Assign a list of guard IDs to a supervisor.
@@ -450,7 +452,7 @@ def get_my_assigned_guards(
 def list_supervisor_guards(
     supervisor_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """List all guards assigned to a specific supervisor (directly or via assigned sites)."""
     sup = _get_assignable_manager(db, supervisor_id)

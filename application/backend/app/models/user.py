@@ -8,6 +8,7 @@ from application.backend.app.core.database import Base
 class UserRole(str, PyEnum):
     ADMIN = "ADMIN"
     HR = "HR"
+    OPERATIONAL_MANAGER = "OPERATIONAL_MANAGER"
     SUPERVISOR = "SUPERVISOR"
     GUARD = "GUARD"
     STAFF = "STAFF"

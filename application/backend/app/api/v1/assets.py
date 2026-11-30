@@ -227,9 +227,9 @@ def allocate_asset(asset_id: int, payload: AssetAllocationCreate, db: Session = 
     is_staff = alloc_type == "STAFF" or (payload.staff_id and not payload.guard_id)
     is_guard = alloc_type in ["EMPLOYEE", "GUARD"] or (payload.guard_id and not payload.staff_id)
 
-    if current_user.role == UserRole.SUPERVISOR.value:
+    if current_user.role in [UserRole.SUPERVISOR.value, UserRole.OPERATIONAL_MANAGER.value]:
         if is_staff or payload.staff_id or not is_guard or not payload.guard_id:
-            raise HTTPException(status_code=403, detail="Supervisors are authorized to issue equipment to security guards only.")
+            raise HTTPException(status_code=403, detail="Operations roles are authorized to issue equipment to security guards only.")
 
     # Deactivate existing active allocations for this asset
     existing_actives = db.query(AssetAllocation).filter(

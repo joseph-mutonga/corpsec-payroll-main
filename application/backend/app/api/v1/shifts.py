@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
 from sqlalchemy.orm import Session
 import pandas as pd
 
-from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr, get_current_user
+from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr, require_operations_access, get_current_user
 from application.backend.app.models.shift import Shift
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.attendance import Attendance
@@ -28,7 +28,7 @@ def list_shifts(
 def create_shift(
     payload: ShiftCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """Create a new shift definition."""
     clean_name = payload.name.strip()
@@ -67,7 +67,7 @@ def update_shift(
     shift_id: int,
     payload: ShiftUpdate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """Update an existing shift definition."""
     shift = db.query(Shift).filter(Shift.id == shift_id).first()
@@ -111,7 +111,7 @@ def update_shift(
 def delete_shift(
     shift_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """Delete an unused shift definition."""
     shift = db.query(Shift).filter(Shift.id == shift_id).first()

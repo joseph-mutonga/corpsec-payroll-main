@@ -3,7 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from application.backend.app.api.deps import get_db, require_admin, require_admin_or_supervisor, get_current_user
+from application.backend.app.api.deps import get_db, require_admin, require_admin_or_supervisor, require_operations_access, get_current_user
 from application.backend.app.models.off_day import OffDayAllowance, OffDayRequest, RelieverAssignment
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
@@ -26,9 +26,9 @@ router = APIRouter(prefix="/off-days", tags=["Off Days & Relievers"])
 def set_off_day_allowance(
     payload: OffDayAllowanceCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin)
+    admin: User = Depends(require_operations_access)
 ):
-    """HR / Admin sets a guard's off-day allowance for a specific month/year."""
+    """Admin, HR, or Operational Manager sets a guard's off-day allowance for a specific month/year."""
     guard = db.query(Guard).filter(Guard.id == payload.guard_id).first()
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")

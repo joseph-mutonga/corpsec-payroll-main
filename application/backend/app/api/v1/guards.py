@@ -7,7 +7,9 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from application.backend.app.api.deps import (
-    get_db, require_admin, require_admin_or_hr, require_admin_or_supervisor, get_current_user
+    get_db, require_admin, require_admin_or_hr, require_operations_access,
+    require_admin_or_supervisor, get_current_user,
+    is_financial_restricted_role, is_operational_manager_role
 )
 from application.backend.app.core.phone import validate_kenyan_phone, kenyan_phone_variants, normalize_kenyan_phone
 from application.backend.app.core.security import get_password_hash
@@ -125,7 +127,7 @@ def calculate_next_pure_number(db: Session) -> str:
     return candidate
 
 
-def _format_guard(guard: Guard) -> dict:
+def _format_guard(guard: Guard, strip_financial: bool = False) -> dict:
     return {
         "id": guard.id,
         "employee_number": guard.employee_number,
@@ -140,17 +142,17 @@ def _format_guard(guard: Guard) -> dict:
         "supervisor_id": guard.supervisor_id,
         "supervisor_email": guard.supervisor.email if guard.supervisor else None,
         "hire_date": guard.hire_date,
-        "basic_salary": guard.basic_salary,
-        "resolved_basic_salary": guard.effective_basic_salary,
+        "basic_salary": None if strip_financial else guard.basic_salary,
+        "resolved_basic_salary": None if strip_financial else guard.effective_basic_salary,
         "is_reliever": guard.is_reliever,
         "is_super_guard": bool(getattr(guard, "is_super_guard", False)),
-        "payment_method": guard.payment_method,
-        "bank_name": guard.bank_name,
-        "bank_account": guard.bank_account,
-        "mpesa_number": guard.mpesa_number,
-        "nssf_number": guard.nssf_number,
-        "shif_number": guard.shif_number,
-        "kra_pin": guard.kra_pin,
+        "payment_method": None if strip_financial else guard.payment_method,
+        "bank_name": None if strip_financial else guard.bank_name,
+        "bank_account": None if strip_financial else guard.bank_account,
+        "mpesa_number": None if strip_financial else guard.mpesa_number,
+        "nssf_number": None if strip_financial else guard.nssf_number,
+        "shif_number": None if strip_financial else guard.shif_number,
+        "kra_pin": None if strip_financial else guard.kra_pin,
         "status": guard.status,
         "deactivation_reason": guard.deactivation_reason,
         "education_level": guard.education_level,
@@ -162,9 +164,18 @@ def _format_guard(guard: Guard) -> dict:
     }
 
 
-def _format_guard_detail(guard: Guard) -> dict:
-    res = _format_guard(guard)
-    res["site"] = guard.site
+def _format_guard_detail(guard: Guard, strip_financial: bool = False) -> dict:
+    res = _format_guard(guard, strip_financial=strip_financial)
+    if guard.site and strip_financial:
+        res["site"] = {
+            "id": guard.site.id,
+            "site_name": guard.site.site_name,
+            "location": guard.site.location,
+            "daily_rate": None,
+            "basic_salary": None,
+        }
+    else:
+        res["site"] = guard.site
     res["shift"] = guard.shift
     return res
 
@@ -173,7 +184,7 @@ def _format_guard_detail(guard: Guard) -> dict:
 def create_guard_profile(
     payload: GuardCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """Create a new guard profile with automatic incremental employee number."""
     emp_no = (payload.employee_number or "").strip()
@@ -237,6 +248,7 @@ def create_guard_profile(
     if payload.supervisor_id:
         _validate_supervisor_user(db, payload.supervisor_id)
 
+    is_op_mgr = is_operational_manager_role(admin.role)
     guard = Guard(
         employee_number=emp_no,
         full_name=payload.full_name,
@@ -249,16 +261,16 @@ def create_guard_profile(
         shift_id=payload.shift_id,
         supervisor_id=payload.supervisor_id,
         hire_date=payload.hire_date,
-        basic_salary=payload.basic_salary,
+        basic_salary=None if is_op_mgr else payload.basic_salary,
         is_reliever=payload.is_reliever,
         is_super_guard=payload.is_super_guard,
-        payment_method=payload.payment_method,
-        bank_name=payload.bank_name,
-        bank_account=payload.bank_account,
-        mpesa_number=payload.mpesa_number,
-        nssf_number=payload.nssf_number,
-        shif_number=payload.shif_number,
-        kra_pin=payload.kra_pin,
+        payment_method="Bank Transfer" if is_op_mgr else payload.payment_method,
+        bank_name=None if is_op_mgr else payload.bank_name,
+        bank_account=None if is_op_mgr else payload.bank_account,
+        mpesa_number=None if is_op_mgr else payload.mpesa_number,
+        nssf_number=None if is_op_mgr else payload.nssf_number,
+        shif_number=None if is_op_mgr else payload.shif_number,
+        kra_pin=None if is_op_mgr else payload.kra_pin,
         education_level=payload.education_level,
         emergency_contact_name=payload.emergency_contact_name,
         emergency_contact_phone=payload.emergency_contact_phone,
@@ -301,7 +313,7 @@ def create_guard_profile(
     db.commit()
     db.refresh(guard)
 
-    return _format_guard(guard)
+    return _format_guard(guard, strip_financial=is_financial_restricted_role(admin.role))
 
 
 @router.get("", response_model=List[GuardResponse])
@@ -350,7 +362,8 @@ def list_guards(
         )
 
     guards = query.order_by(Guard.id.desc()).all()
-    return [_format_guard(g) for g in guards]
+    strip_fin = is_financial_restricted_role(current_user.role)
+    return [_format_guard(g, strip_financial=strip_fin) for g in guards]
 
 
 @router.get("/next-employee-number", response_model=NextEmployeeNumberResponse)
@@ -408,7 +421,7 @@ def get_guard_detail(
         if not _is_guard_assigned_to_supervisor(db, guard, current_user.id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to view profiles of guards not assigned to you")
 
-    return _format_guard_detail(guard)
+    return _format_guard_detail(guard, strip_financial=is_financial_restricted_role(current_user.role))
 
 
 @router.put("/{guard_id}", response_model=GuardDetailResponse)
@@ -428,6 +441,7 @@ def update_guard_profile(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
 
     is_supervisor = (actor.role or "").upper() == UserRole.SUPERVISOR.value
+    is_op_mgr = is_operational_manager_role(actor.role)
     if is_supervisor and not _is_guard_assigned_to_supervisor(db, guard, actor.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -436,14 +450,18 @@ def update_guard_profile(
 
     update_data = payload.model_dump(exclude_unset=True)
 
-    # Supervisors cannot alter payroll/compensation, banking, statutory, or supervisory assignments
-    if is_supervisor:
-        restricted_supervisor_fields = {
+    # Financial, banking, and statutory fields cannot be altered by Supervisors or Operational Managers
+    if is_supervisor or is_op_mgr:
+        financial_fields = {
             "basic_salary", "payment_method", "mpesa_number", "bank_name", "bank_account",
-            "kra_pin", "nssf_number", "shif_number", "supervisor_id", "is_super_guard",
-            "employee_number",
+            "kra_pin", "nssf_number", "shif_number",
         }
-        for rf in restricted_supervisor_fields:
+        for rf in financial_fields:
+            update_data.pop(rf, None)
+
+    # Supervisors additionally cannot reassign supervision, super-guard status, employee number, or external sites
+    if is_supervisor:
+        for rf in ("supervisor_id", "is_super_guard", "employee_number"):
             update_data.pop(rf, None)
 
         if "site_id" in update_data and update_data["site_id"] is not None:
@@ -585,7 +603,7 @@ def update_guard_profile(
         joinedload(Guard.supervisor)
     ).filter(Guard.id == guard_id).first()
 
-    return _format_guard_detail(guard)
+    return _format_guard_detail(guard, strip_financial=is_financial_restricted_role(actor.role))
 
 
 @router.post("/{guard_id}/deactivate", response_model=GuardResponse)
@@ -593,9 +611,9 @@ def deactivate_guard(
     guard_id: int,
     payload: GuardDeactivateRequest,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_admin_or_hr)
+    actor: User = Depends(require_operations_access)
 ):
-    """Deactivate a guard profile (Admin or HR)."""
+    """Deactivate a guard profile (Admin, HR, or Operational Manager)."""
     guard = db.query(Guard).options(joinedload(Guard.site)).filter(Guard.id == guard_id).first()
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
@@ -629,7 +647,51 @@ def deactivate_guard(
     db.commit()
     db.refresh(guard)
 
-    return _format_guard(guard)
+    return _format_guard(guard, strip_financial=is_financial_restricted_role(actor.role))
+
+
+@router.post("/{guard_id}/suspend", response_model=GuardResponse)
+def suspend_guard(
+    guard_id: int,
+    payload: GuardDeactivateRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_operations_access)
+):
+    """Suspend a guard operationally (Admin, HR, or Operational Manager)."""
+    guard = db.query(Guard).options(joinedload(Guard.site)).filter(Guard.id == guard_id).first()
+    if not guard:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
+
+    if guard.status == "SUSPENDED":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Guard is already suspended.")
+
+    guard.status = "SUSPENDED"
+    guard.deactivation_reason = payload.reason
+    guard.is_super_guard = False
+    guard.updated_at = datetime.now()
+    db.query(Site).filter(Site.super_guard_id == guard.id).update(
+        {Site.super_guard_id: None},
+        synchronize_session=False
+    )
+
+    user_acc = db.query(User).filter(User.guard_id == guard.id).first()
+    if user_acc:
+        user_acc.status = UserStatus.SUSPENDED.value
+
+    audit_entry = AuditLog(
+        user_id=actor.id,
+        user_name=actor.email,
+        role=actor.role,
+        action="SUSPEND_GUARD",
+        target_entity="Guard",
+        target_id=str(guard.id),
+        reason=payload.reason
+    )
+    db.add(audit_entry)
+    db.commit()
+    db.refresh(guard)
+
+    return _format_guard(guard, strip_financial=is_financial_restricted_role(actor.role))
 
 
 @router.post("/{guard_id}/reactivate", response_model=GuardResponse)
@@ -637,9 +699,9 @@ def deactivate_guard(
 def reactivate_guard(
     guard_id: int,
     db: Session = Depends(get_db),
-    actor: User = Depends(require_admin_or_hr)
+    actor: User = Depends(require_operations_access)
 ):
-    """Reactivate a previously deactivated guard profile (Admin or HR)."""
+    """Reactivate a previously deactivated or suspended guard profile (Admin, HR, or Operational Manager)."""
     guard = db.query(Guard).options(joinedload(Guard.site)).filter(Guard.id == guard_id).first()
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
@@ -662,13 +724,13 @@ def reactivate_guard(
         action="REACTIVATE_GUARD",
         target_entity="Guard",
         target_id=str(guard.id),
-        reason=f"Administrative reactivation ({actor.role})"
+        reason=f"Operational reactivation ({actor.role})"
     )
     db.add(audit_entry)
     db.commit()
     db.refresh(guard)
 
-    return _format_guard(guard)
+    return _format_guard(guard, strip_financial=is_financial_restricted_role(actor.role))
 
 
 
@@ -676,7 +738,7 @@ def reactivate_guard(
 def remove_super_guard_mandate(
     guard_id: int,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
     """Explicitly remove Super Guard designation from a guard and unassign from any sites."""
     guard = db.query(Guard).options(joinedload(Guard.site)).filter(Guard.id == guard_id).first()
@@ -703,7 +765,7 @@ def remove_super_guard_mandate(
     db.add(audit_entry)
     db.commit()
     db.refresh(guard)
-    return _format_guard(guard)
+    return _format_guard(guard, strip_financial=is_financial_restricted_role(admin.role))
 
 
 @router.post("/{guard_id}/assign-super-guard", response_model=GuardResponse)
@@ -751,7 +813,7 @@ def assign_super_guard_mandate(
     db.add(audit_entry)
     db.commit()
     db.refresh(guard)
-    return _format_guard(guard)
+    return _format_guard(guard, strip_financial=is_financial_restricted_role(admin.role))
 
 
 @router.post("/{guard_id}/reset-password")

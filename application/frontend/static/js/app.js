@@ -1131,10 +1131,12 @@ function updateUserProfileDisplay(userData) {
     el.innerText = displayName;
   });
 
-  const roleTitle = userData.role === 'ADMIN' ? 'System Admin' :
-    (userData.role === 'SUPERVISOR' ? 'Field Supervisor' :
-      (userData.role === 'HR' ? 'HR Manager' :
-        (userData.role === 'GUARD' ? 'Security Guard' : (userData.role || 'Personnel'))));
+  const roleUpperBadge = (userData.role || '').toUpperCase();
+  const roleTitle = roleUpperBadge === 'ADMIN' ? 'System Admin' :
+    (roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER' ? 'Operational Manager' :
+      (roleUpperBadge === 'SUPERVISOR' ? 'Field Supervisor' :
+        (roleUpperBadge === 'HR' ? 'HR Manager' :
+          (roleUpperBadge === 'GUARD' ? 'Security Guard' : (userData.role || 'Personnel')))));
 
   const avatarRoles = document.querySelectorAll('.avatar-role');
   avatarRoles.forEach(el => {
@@ -1160,10 +1162,11 @@ function updateUserProfileDisplay(userData) {
 
   const profTitle = document.getElementById('profile-modal-title');
   if (profTitle) {
-    profTitle.innerText = userData.role === 'ADMIN' ? 'CorpSec System Administrator' :
-      (userData.role === 'HR' ? 'CorpSec Human Resources Manager' :
-        (userData.role === 'SUPERVISOR' ? 'CorpSec Field Operations Supervisor' :
-          (userData.role === 'GUARD' ? 'CorpSec Security Guard' : 'CorpSec Security Personnel')));
+    profTitle.innerText = roleUpperBadge === 'ADMIN' ? 'CorpSec System Administrator' :
+      ((roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') ? 'CorpSec Senior Operational Manager' :
+        (roleUpperBadge === 'HR' ? 'CorpSec Human Resources Manager' :
+          (roleUpperBadge === 'SUPERVISOR' ? 'CorpSec Field Operations Supervisor' :
+            (roleUpperBadge === 'GUARD' ? 'CorpSec Security Guard' : 'CorpSec Security Personnel'))));
   }
 
   const profEmail = document.getElementById('profile-modal-email');
@@ -1174,24 +1177,27 @@ function updateUserProfileDisplay(userData) {
 
   const profRole = document.getElementById('profile-modal-role');
   if (profRole) {
-    profRole.innerText = userData.role === 'ADMIN' ? 'System Administrator (ADMIN)' :
-      (userData.role === 'HR' ? 'Human Resources Manager (HR)' :
-        (userData.role === 'SUPERVISOR' ? 'Field Supervisor (SUPERVISOR)' :
-          (userData.role === 'GUARD' ? 'Security Guard (GUARD)' : userData.role)));
+    profRole.innerText = roleUpperBadge === 'ADMIN' ? 'System Administrator (ADMIN)' :
+      ((roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') ? 'Operational Manager (OPERATIONAL_MANAGER)' :
+        (roleUpperBadge === 'HR' ? 'Human Resources Manager (HR)' :
+          (roleUpperBadge === 'SUPERVISOR' ? 'Field Supervisor (SUPERVISOR)' :
+            (roleUpperBadge === 'GUARD' ? 'Security Guard (GUARD)' : userData.role))));
   }
 
   const profDept = document.getElementById('profile-modal-dept') || document.getElementById('profile-modal-department');
   if (profDept) {
-    profDept.innerText = userData.role === 'ADMIN' ? 'Executive & Information Security' :
-      (userData.role === 'HR' ? 'Human Capital & Statutory Payroll' :
-        (userData.role === 'SUPERVISOR' ? 'Field Security & Guard Operations' : 'Guarding Services Division'));
+    profDept.innerText = roleUpperBadge === 'ADMIN' ? 'Executive & Information Security' :
+      ((roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') ? 'Global Guard & Security Operations' :
+        (roleUpperBadge === 'HR' ? 'Human Capital & Statutory Payroll' :
+          (roleUpperBadge === 'SUPERVISOR' ? 'Field Security & Guard Operations' : 'Guarding Services Division')));
   }
 
   const profClearance = document.getElementById('profile-modal-clearance');
   if (profClearance) {
-    profClearance.innerText = userData.role === 'ADMIN' ? 'Tier 1 - Master System Administrator' :
-      (userData.role === 'HR' ? 'Tier 2 - Personnel & Payroll Controller' :
-        (userData.role === 'SUPERVISOR' ? 'Tier 3 - Field Supervision Operations' : 'Tier 4 - Duty Guard Access'));
+    profClearance.innerText = roleUpperBadge === 'ADMIN' ? 'Tier 1 - Master System Administrator' :
+      ((roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') ? 'Tier 2 - Global Guard Operations Manager' :
+        (roleUpperBadge === 'HR' ? 'Tier 2 - Personnel & Payroll Controller' :
+          (roleUpperBadge === 'SUPERVISOR' ? 'Tier 3 - Field Supervision Operations' : 'Tier 4 - Duty Guard Access')));
   }
 
   const profLastLogin = document.getElementById('profile-modal-last-login');
@@ -1214,9 +1220,10 @@ function updateUserProfileDisplay(userData) {
 
   const profileOption = document.getElementById('user-profile-option-label');
   if (profileOption) {
-    if (userData.role === 'ADMIN') profileOption.innerText = 'Admin Profile';
-    else if (userData.role === 'HR') profileOption.innerText = 'HR Profile';
-    else if (userData.role === 'SUPERVISOR') profileOption.innerText = 'Supervisor Profile';
+    if (roleUpperBadge === 'ADMIN') profileOption.innerText = 'Admin Profile';
+    else if (roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') profileOption.innerText = 'Operational Manager Profile';
+    else if (roleUpperBadge === 'HR') profileOption.innerText = 'HR Profile';
+    else if (roleUpperBadge === 'SUPERVISOR') profileOption.innerText = 'Supervisor Profile';
     else if (userData.role === 'GUARD') profileOption.innerText = 'Guard Profile';
     else profileOption.innerText = 'My Profile';
   }
@@ -1304,8 +1311,51 @@ function updateUserProfileDisplay(userData) {
   const lLbl = document.getElementById('dash-card-leave-label');
   if (lLbl) lLbl.innerText = 'Pending Leave';
 
-  // Adjust for SUPERVISOR
   const roleUpper = (userData.role || '').toUpperCase();
+  const isOpMgrRole = (roleUpper === 'OPERATIONAL_MANAGER' || roleUpper === 'OPERATIONAL MANAGER');
+  const isFinRestricted = (roleUpper === 'SUPERVISOR' || isOpMgrRole);
+
+  const opMgrDashEl = document.getElementById('dash-op-mgr-view');
+  const stdDashEl = document.getElementById('dash-standard-view');
+  if (opMgrDashEl) opMgrDashEl.style.display = isOpMgrRole ? 'block' : 'none';
+  if (stdDashEl) stdDashEl.style.display = isOpMgrRole ? 'none' : 'block';
+
+  // Reset Guard Directory salary header & Client Sites columns/actions
+  const thGuardsSal = document.getElementById('th-guards-salary');
+  if (thGuardsSal) thGuardsSal.style.display = isFinRestricted ? 'none' : '';
+  const sitesAdminActs = document.getElementById('sites-admin-actions');
+  if (sitesAdminActs) sitesAdminActs.style.display = isFinRestricted ? 'none' : 'flex';
+  const sitesHeading = document.getElementById('sites-panel-heading');
+  if (sitesHeading) sitesHeading.innerText = isFinRestricted ? 'Client Sites & Guard Deployment Coverage' : 'Client Site Directory & Regional Salaries';
+  ['th-sites-salary', 'th-sites-rate', 'th-sites-night', 'th-sites-actions'].forEach(tid => {
+    const thEl = document.getElementById(tid);
+    if (thEl) thEl.style.display = isFinRestricted ? 'none' : '';
+  });
+  const dropdownSysSettingsBtn = document.getElementById('dropdown-profile-settings-btn');
+  if (dropdownSysSettingsBtn) dropdownSysSettingsBtn.style.display = isAdminUser ? '' : 'none';
+
+  if (isOpMgrRole) {
+    const opMgrHiddenTabs = [
+      'ai-assistant', 'ai-insights', 'reports', 'documents', 'staff',
+      'expenses', 'invoices', 'clients', 'assets', 'company-history',
+      'salary-advances', 'payroll', 'payments', 'statutory', 'audit', 'settings', 'anonymous'
+    ];
+    opMgrHiddenTabs.forEach(tab => {
+      const navItem = document.querySelector(`.nav-item[onclick="switchTab('${tab}')"]`);
+      if (navItem) navItem.style.display = 'none';
+    });
+    if (btnUploadAdvTop) btnUploadAdvTop.style.display = 'none';
+    if (btnRunPayrollTop) btnRunPayrollTop.style.display = 'none';
+    if (finSectionTitle) finSectionTitle.style.display = 'none';
+    if (attNav) attNav.innerHTML = '⏰ Attendance &amp; GPS Audit';
+    if (scanAnomBtn) scanAnomBtn.innerText = '🔍 Scan Attendance &amp; GPS Anomalies';
+    if (supNav) supNav.innerHTML = '👨‍💼 Supervisors &amp; Roll Call';
+    if (promoCard) promoCard.style.display = 'none';
+    const addSupBtn = document.querySelector('#supervisor-admin-management-section button[onclick="openAddSupervisorModal()"]');
+    if (addSupBtn) addSupBtn.style.display = 'none';
+  }
+
+  // Adjust for SUPERVISOR
   if (roleUpper === 'SUPERVISOR') {
     const adminOnlyTabs = ['ai-assistant', 'payroll', 'payments', 'salary-advances', 'statutory', 'settings', 'audit', 'documents', 'staff', 'sites', 'shifts', 'invoices', 'clients', 'assets', 'company-history', 'expenses'];
     adminOnlyTabs.forEach(tab => {
@@ -1351,10 +1401,10 @@ function updateUserProfileDisplay(userData) {
   const supReportsHeaderSub = document.getElementById('sup-reports-header-sub');
 
   if (supReportsNav) supReportsNav.style.display = 'flex';
-  if (isAdminUser) {
+  if (isAdminUser || isOpMgrRole) {
     if (supReportsFilterWrap) supReportsFilterWrap.style.display = 'block';
     if (supReportsHeaderTitle) supReportsHeaderTitle.innerText = '📋 Field Supervisor Reports (PDF)';
-    if (supReportsHeaderSub) supReportsHeaderSub.innerText = 'Operational site inspections, patrol summaries, and incident dossiers dispatched to System Administration in PDF format.';
+    if (supReportsHeaderSub) supReportsHeaderSub.innerText = 'Operational site inspections, patrol summaries, and incident dossiers dispatched by Field Supervisors in PDF format.';
     try { populateSupervisorFilterOptions(); } catch (e) { }
   } else if (userData.role === 'SUPERVISOR') {
     if (supReportsFilterWrap) supReportsFilterWrap.style.display = 'none';
@@ -1435,7 +1485,7 @@ async function initApp(preloadedUser = null) {
         loadAdminIncidents(),
         loadAdminLeave(),
         loadSystemNotifications(),
-        (!user || user.role !== 'SUPERVISOR') ? loadPayrollReview() : loadSupervisorAttendanceRoll(),
+        (user && (user.role === 'ADMIN' || user.role === 'HR')) ? loadPayrollReview() : loadSupervisorAttendanceRoll(),
         (user && user.role === 'ADMIN') ? loadAuditLogs() : Promise.resolve()
       ]).catch(() => {});
     }, 150);
@@ -1472,16 +1522,32 @@ function normalizeTabId(id) {
     'companyhistory': 'company-history',
     'company_history': 'company-history',
     'downloadapp': 'download-app',
-    'download_app': 'download-app'
+    'download_app': 'download-app',
+    'guarddocuments': 'guard-documents',
+    'guard_documents': 'guard-documents'
   };
   return aliasMap[clean] || clean;
+}
+
+function isOperationalManagerUser(user = null) {
+  const u = user || getLoggedInUser();
+  const r = (u && u.role ? u.role : '').toUpperCase();
+  return r === 'OPERATIONAL_MANAGER' || r === 'OPERATIONAL MANAGER';
+}
+
+function isFinancialRestrictedUser(user = null) {
+  const u = user || getLoggedInUser();
+  const r = (u && u.role ? u.role : '').toUpperCase();
+  return r !== 'ADMIN' && r !== 'SYSTEM ADMIN' && r !== 'SUPER ADMIN' && r !== 'HR' && r !== 'HR MANAGER';
 }
 
 function switchTab(tabId, updateHistory = true) {
   tabId = normalizeTabId(tabId);
   const user = getLoggedInUser();
-  if (user && (user.role || '').toUpperCase() === 'SUPERVISOR' && (tabId === 'payroll' || tabId === 'payments' || tabId === 'salary-advances' || tabId === 'statutory' || tabId === 'staff' || tabId === 'audit' || tabId === 'documents' || tabId === 'invoices' || tabId === 'clients' || tabId === 'assets' || tabId === 'company-history' || tabId === 'expenses')) {
-    showToast('Access Denied: Expenses, petty cash, payroll, and finances are restricted to Admin & HR.', 'danger');
+  const userRoleUp = (user && user.role ? user.role : '').toUpperCase();
+  const finRestrictedTabs = ['payroll', 'payments', 'salary-advances', 'statutory', 'staff', 'audit', 'documents', 'invoices', 'clients', 'assets', 'company-history', 'expenses', 'settings'];
+  if (user && (userRoleUp === 'SUPERVISOR' || isOperationalManagerUser(user)) && (finRestrictedTabs.includes(tabId) || (isOperationalManagerUser(user) && tabId === 'reports'))) {
+    showToast('Access Denied: Financial, payroll, and system-admin modules are restricted.', 'danger');
     tabId = 'dashboard';
   }
   if (user && user.role !== 'ADMIN' && user.role !== 'Admin' && user.role !== 'System Admin' && tabId === 'anonymous') {
@@ -1602,6 +1668,7 @@ function switchTab(tabId, updateHistory = true) {
   if (tabId === 'supervisors') loadSupervisors();
   if (tabId === 'supervisor-reports') loadSupervisorReports();
   if (tabId === 'documents') loadCompanyDocuments();
+  if (tabId === 'guard-documents') loadGuardDocumentsWorkspace();
   if (tabId === 'staff') loadStaffMembers();
   if (tabId === 'invoices') loadInvoices();
   if (tabId === 'clients') loadClients();
@@ -1695,7 +1762,12 @@ async function refreshDashboard(forceReload = false) {
 
 async function loadDashboardData(forceReload = false) {
   const user = getLoggedInUser();
-  const isSupervisor = user && user.role === 'SUPERVISOR';
+  const isSupervisor = user && (user.role || '').toUpperCase() === 'SUPERVISOR';
+  const isOpMgr = isOperationalManagerUser(user);
+  if (isOpMgr) {
+    await loadOperationalManagerDashboard(forceReload);
+    return;
+  }
 
   // 1. Update live shift badge & current clock subtitle from real DB shift definitions
   const now = new Date();
@@ -2108,10 +2180,11 @@ async function loadGuards() {
       } else {
         const activeDirUser = getLoggedInUser();
         const isSupDirUser = Boolean(activeDirUser && (activeDirUser.role || '').toUpperCase() === 'SUPERVISOR');
+        const hideSalCol = isSupDirUser || isOperationalManagerUser(activeDirUser);
         activeGuards.forEach(g => {
           const tr = document.createElement('tr');
-          const salDisplay = isSupDirUser
-            ? `<span style="font-size:11px; color:#94A3B8;">Restricted</span>`
+          const salDisplay = hideSalCol
+            ? ''
             : (g.basic_salary ? `KES ${Number(g.basic_salary).toLocaleString()} <span style="font-size:10px; color:#3B5EDB;">(Override)</span>` : `KES ${(Number(g.resolved_basic_salary) || 15000).toLocaleString()} <span style="font-size:10px; color:#64748B;">(Site Default)</span>`);
           const relieverBadge = g.is_reliever ? `<span class="badge" style="background:#EEF2FF; color:#4338CA;">🔄 Reliever</span>` : `<span style="font-size:11px; color:#94A3B8;">Regular</span>`;
           const safeName = (g.full_name || '').replace(/'/g, "\\'");
@@ -2125,7 +2198,7 @@ async function loadGuards() {
             <td>${g.full_name}</td>
             <td>${g.national_id || '—'}</td>
             <td>${g.phone || '—'}</td>
-            <td>${salDisplay}</td>
+            ${hideSalCol ? '' : `<td>${salDisplay}</td>`}
             <td>
               ${g.is_super_guard ? '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-weight:700; margin-bottom:3px; display:inline-block;">⭐ Super Guard</span><br/>' : ''}
               ${relieverBadge}
@@ -2323,7 +2396,8 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
   const nextOfKin = g.next_of_kin || '—';
 
   const currentUser = getLoggedInUser();
-  const isSupervisor = currentUser && currentUser.role === 'SUPERVISOR';
+  const isSupervisor = currentUser && (currentUser.role || '').toUpperCase() === 'SUPERVISOR';
+  const isFinancialHidden = isSupervisor || isOperationalManagerUser(currentUser);
   const isInactive = g.status === 'INACTIVE';
   const safeName = (g.full_name || '').replace(/'/g, "\\'");
   const safeEmp = (g.employee_number || '').replace(/'/g, "\\'");
@@ -2585,7 +2659,31 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
       </div>
     </div>
 
-    ${!isSupervisor ? `
+    <!-- Card: Guard Compliance Documents (DB) -->
+    <div class="profile-card" style="margin-top:24px;">
+      <div class="profile-card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+          <h2 class="profile-card-title">📄 Guard Compliance Documents</h2>
+          <div style="font-size:12px; color:#64748B;">National ID, Good Conduct, PSRA Licence, Training, Medical &amp; Contract records.</div>
+        </div>
+        <button type="button" class="btn btn-primary" style="font-size:12px; padding:6px 14px;" onclick="openUploadGuardDocModal(${g.id})">+ Upload Document</button>
+      </div>
+      <div id="guard-file-docs-container" style="font-size:12.5px;">Loading guard documents...</div>
+    </div>
+
+    <!-- Card: Guard Welfare, Complaints & Disciplinary Log (Operational) -->
+    <div class="profile-card" style="margin-top:24px;">
+      <div class="profile-card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+          <h2 class="profile-card-title">⚖️ Welfare, Complaints &amp; Disciplinary History</h2>
+          <div style="font-size:12px; color:#64748B;">Non-financial operational welfare, disciplinary, and commendation records.</div>
+        </div>
+        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 14px;" onclick="openWelfareCaseModal(${g.id})">+ Log Welfare / Disciplinary</button>
+      </div>
+      <div id="guard-file-welfare-container" style="font-size:12.5px;">Loading guard welfare &amp; disciplinary records...</div>
+    </div>
+
+    ${!isFinancialHidden ? `
     <!-- Card 4: Compensation & Statutory Compliance + Monthly Payroll History -->
     <div class="profile-card">
       <div class="profile-card-header">
@@ -2715,7 +2813,7 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
       </div>
     </div>
 
-    ${!isSupervisor ? `
+    ${!isFinancialHidden ? `
     <!-- Guard Salary Advances Section -->
     <div class="guard-file-card" style="margin-top:20px; padding:20px; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:12px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
@@ -2748,7 +2846,7 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
     </div>
     ` : ''}
 
-    ${!isSupervisor ? `
+    ${!isFinancialHidden ? `
     <!-- Guard Property & Equipment Damage Deductions Section -->
     <div class="guard-file-card" style="margin-top:20px; padding:20px; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:12px;">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
@@ -2806,7 +2904,8 @@ async function viewGuardFile(guardId) {
   const body = document.getElementById('guard-file-body');
 
   const currentUser = getLoggedInUser();
-  const isSupervisor = currentUser && currentUser.role === 'SUPERVISOR';
+  const isSupervisor = currentUser && (currentUser.role || '').toUpperCase() === 'SUPERVISOR';
+  const isFinancialHidden = isSupervisor || isOperationalManagerUser(currentUser);
 
   // Ensure modal popup is permanently closed (no "small files" popups)
   if (modal) modal.style.display = 'none';
@@ -2856,10 +2955,10 @@ async function viewGuardFile(guardId) {
       apiFetch('/shifts').catch(() => ({ ok: false })),
       apiFetch(`/assets/allocations?guard_id=${guardId}`).catch(() => ({ ok: false })),
       apiFetch(`/assets/inventory/transactions?guard_id=${guardId}`).catch(() => ({ ok: false })),
-      isSupervisor ? Promise.resolve({ ok: false }) : apiFetch(`/salary-advances?advance_type=GUARD&guard_id=${guardId}`).catch(() => ({ ok: false })),
-      isSupervisor ? Promise.resolve({ ok: false }) : apiFetch(`/payroll/guard/${guardId}/records`).catch(() => ({ ok: false })),
+      isFinancialHidden ? Promise.resolve({ ok: false }) : apiFetch(`/salary-advances?advance_type=GUARD&guard_id=${guardId}`).catch(() => ({ ok: false })),
+      isFinancialHidden ? Promise.resolve({ ok: false }) : apiFetch(`/payroll/guard/${guardId}/records`).catch(() => ({ ok: false })),
       apiFetch(`/leave?guard_id=${guardId}`).catch(() => ({ ok: false })),
-      isSupervisor ? Promise.resolve({ ok: false }) : apiFetch(`/assets/damage-deductions?guard_id=${guardId}`).catch(() => ({ ok: false }))
+      isFinancialHidden ? Promise.resolve({ ok: false }) : apiFetch(`/assets/damage-deductions?guard_id=${guardId}`).catch(() => ({ ok: false }))
     ]);
 
     if (!gRes.ok) throw new Error('Guard record not found in database');
@@ -2889,6 +2988,7 @@ async function viewGuardFile(guardId) {
     if (body) {
       body.innerHTML = html;
     }
+    loadSingleGuardFileDocumentsAndWelfare(guardId).catch(() => {});
 
     const mainContainer = document.querySelector('.content-container');
     if (mainContainer && mainContainer.scrollTo) {
@@ -2950,6 +3050,8 @@ function closeGuardFileModal() {
 async function openAmendGuardModal(guardId) {
   const activeUser = getLoggedInUser();
   const isSupervisor = Boolean(activeUser && (activeUser.role || '').toUpperCase() === 'SUPERVISOR');
+  const isOpMgr = isOperationalManagerUser(activeUser);
+  const hideFinancialModal = isSupervisor || isOpMgr;
 
   let g = currentViewedGuard && currentViewedGuard.id === guardId
     ? currentViewedGuard
@@ -2976,14 +3078,16 @@ async function openAmendGuardModal(guardId) {
     return;
   }
 
-  // Hide salary/banking/statutory/supervisory controls in Amend modal for Supervisors
+  // Hide salary/banking/statutory sections for Supervisors & Operational Managers; OpMgr keeps supervisor & super-guard controls
   [
-    'amend-guard-supervisor-group',
     'amend-guard-salary-group',
-    'amend-guard-super-guard-group',
     'amend-guard-pay-banking-section',
     'amend-guard-statutory-section',
   ].forEach((secId) => {
+    const secEl = document.getElementById(secId);
+    if (secEl) secEl.style.display = hideFinancialModal ? 'none' : '';
+  });
+  ['amend-guard-supervisor-group', 'amend-guard-super-guard-group'].forEach((secId) => {
     const secEl = document.getElementById(secId);
     if (secEl) secEl.style.display = isSupervisor ? 'none' : '';
   });
@@ -3000,7 +3104,7 @@ async function openAmendGuardModal(guardId) {
       const opt = document.createElement('option');
       opt.value = s.id;
       const locTxt = s.location ? ' (' + s.location + ')' : '';
-      opt.textContent = isSupervisor
+      opt.textContent = hideFinancialModal
         ? `${s.site_name}${locTxt}`
         : `${s.site_name}${locTxt} - KES ${(s.basic_salary || 15000).toLocaleString()}`;
       if (s.id === currentSiteId) opt.selected = true;
@@ -3149,6 +3253,7 @@ async function handleAmendGuardSubmit(e) {
 
   const activeUser = getLoggedInUser();
   const isSupervisor = Boolean(activeUser && (activeUser.role || '').toUpperCase() === 'SUPERVISOR');
+  const isOpMgr = isOperationalManagerUser(activeUser);
 
   const payload = isSupervisor
     ? {
@@ -3156,13 +3261,19 @@ async function handleAmendGuardSubmit(e) {
         site_id, shift_id, is_reliever,
         education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
       }
-    : {
-        full_name, national_id, phone, email, gender, date_of_birth,
-        site_id, shift_id, supervisor_id, basic_salary, is_reliever, is_super_guard,
-        payment_method, mpesa_number, bank_name, bank_account,
-        kra_pin, nssf_number, shif_number,
-        education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
-      };
+    : (isOpMgr
+      ? {
+          full_name, national_id, phone, email, gender, date_of_birth,
+          site_id, shift_id, supervisor_id, is_reliever, is_super_guard,
+          education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
+        }
+      : {
+          full_name, national_id, phone, email, gender, date_of_birth,
+          site_id, shift_id, supervisor_id, basic_salary, is_reliever, is_super_guard,
+          payment_method, mpesa_number, bank_name, bank_account,
+          kra_pin, nssf_number, shif_number,
+          education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
+        });
   if (!isSupervisor && empNoVal) payload.employee_number = empNoVal;
   if (hire_date) payload.hire_date = hire_date;
 
@@ -3207,6 +3318,7 @@ async function loadSites() {
       if (sites.length === 0) {
         tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:24px; color:#64748B;">No client sites registered. Click "+ Add New Site" to create one.</td></tr>';
       } else {
+        const hideSiteRates = isFinancialRestrictedUser();
         sites.forEach(s => {
           const tr = document.createElement('tr');
           const regName = s.region_name ? `<span class="badge" style="background:#F3E8FF; color:#6B21A8;">${s.region_name}</span>` : `<span style="font-size:11px; color:#94A3B8;">None</span>`;
@@ -3228,19 +3340,17 @@ async function loadSites() {
             <td>${s.client_code ? `<span class="badge" style="background:#EEF2FF; color:#4F46E5; font-size:10px; margin-right:4px;">${escapeHtml(s.client_code)}</span>` : ''}${escapeHtml(s.client_name)}</td>
             <td>${s.location}</td>
             <td>${supBadge}</td>
-            <td>${basicSal}</td>
-            <td>KES ${Number(s.daily_rate).toLocaleString()}</td>
-            <td>KES ${Number(s.night_allowance || 0).toLocaleString()}</td>
+            ${hideSiteRates ? '' : `<td>${basicSal}</td><td>KES ${Number(s.daily_rate || 0).toLocaleString()}</td><td>KES ${Number(s.night_allowance || 0).toLocaleString()}</td>`}
             <td>
               <div style="display:flex; flex-direction:column; gap:3px;">
                 <div>${geofenceBadge}</div>
                 <div>${superGuardBadge}</div>
               </div>
             </td>
-            <td>
+            ${hideSiteRates ? '' : `<td>
               <button class="btn btn-primary" style="padding:4px 10px; font-size:12px;" onclick="openEditSiteModal(${s.id})">✏️ Edit Site</button>
               <button class="btn btn-secondary" style="padding:4px 10px; font-size:12px; margin-left:4px;" onclick="openGenerateInvoiceModal(${s.id})">🧾 Invoice Site</button>
-            </td>
+            </td>`}
           `;
           tbody.appendChild(tr);
         });
@@ -5485,7 +5595,7 @@ let analyticsCache = null;
 
 async function loadAnalyticsData(selectedPeriodId = null) {
   const user = getLoggedInUser();
-  if (user && user.role === 'SUPERVISOR') return;
+  if (user && isFinancialRestrictedUser(user)) return;
   const yearSelect = document.getElementById('reports-year-select');
   const year = yearSelect ? yearSelect.value : 2026;
 
@@ -7828,9 +7938,15 @@ async function openAddGuardModal() {
   ]);
   if (supsRes && supsRes.ok) supervisorsCache = await supsRes.json();
 
+  const hideNewSal = isFinancialRestrictedUser();
+  const newSalGroup = document.getElementById('new-guard-salary-group');
+  if (newSalGroup) newSalGroup.style.display = hideNewSal ? 'none' : '';
   const sel = document.getElementById('new-guard-site-select');
   if (sel && cachedSites) {
-    sel.innerHTML = '<option value="">No Assigned Site (Unassigned/Reliever)</option>' + cachedSites.map(s => `<option value="${s.id}">${s.site_name} (Default: KES ${(s.basic_salary || 15000).toLocaleString()})</option>`).join('');
+    sel.innerHTML = '<option value="">No Assigned Site (Unassigned/Reliever)</option>' + cachedSites.map(s => hideNewSal
+      ? `<option value="${s.id}">${escapeHtml(s.site_name)}</option>`
+      : `<option value="${s.id}">${escapeHtml(s.site_name)} (Default: KES ${(s.basic_salary || 15000).toLocaleString()})</option>`
+    ).join('');
   }
   const shiftSel = document.getElementById('new-guard-shift-select');
   if (shiftSel) {
@@ -7863,6 +7979,7 @@ function closeAddGuardModal() {
 }
 
 function updateGuardSiteSalaryHint() {
+  if (isFinancialRestrictedUser()) return;
   const siteId = document.getElementById('new-guard-site-select').value;
   const hintEl = document.getElementById('guard-salary-hint');
   if (!hintEl) return;
@@ -7905,8 +8022,11 @@ async function handleAddGuardSubmit(e) {
   try {
     const payload = {
       full_name, national_id, phone, initial_password,
-      site_id, shift_id, supervisor_id, basic_salary, is_reliever, is_super_guard, hire_date
+      site_id, shift_id, supervisor_id, is_reliever, is_super_guard, hire_date
     };
+    if (!isFinancialRestrictedUser() && basic_salary !== null && !Number.isNaN(basic_salary)) {
+      payload.basic_salary = basic_salary;
+    }
     if (employee_number) payload.employee_number = employee_number;
     if (email) payload.email = email;
 
@@ -9502,6 +9622,7 @@ async function loadStaffMembers() {
 
     const totalActiveCount = activeStaff.length;
     const hrCount = activeStaff.filter(s => s.role === 'HR').length;
+    const opMgrCount = activeStaff.filter(s => s.role === 'OPERATIONAL_MANAGER').length;
     const supCount = activeStaff.filter(s => s.role === 'SUPERVISOR').length;
     const adminCount = activeStaff.filter(s => s.role === 'ADMIN').length;
     const suspendedCount = suspendedStaff.length;
@@ -9528,6 +9649,8 @@ async function loadStaffMembers() {
     // Filter Button Counts (Active)
     const cAll = document.getElementById('staff-count-all');
     const cHr = document.getElementById('staff-count-hr');
+    const cOpMgr = document.getElementById('staff-count-opmgr');
+    if (cOpMgr) cOpMgr.innerText = opMgrCount;
     const cSup = document.getElementById('staff-count-supervisor');
     const cAdmin = document.getElementById('staff-count-admin');
 
@@ -9559,11 +9682,13 @@ function filterStaffList(role) {
   currentStaffRoleFilter = role;
   const btnAll = document.getElementById('staff-filter-all');
   const btnHr = document.getElementById('staff-filter-hr');
+  const btnOpMgr = document.getElementById('staff-filter-opmgr');
   const btnSup = document.getElementById('staff-filter-supervisor');
   const btnAdmin = document.getElementById('staff-filter-admin');
 
   if (btnAll) btnAll.className = role === 'ALL' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnHr) btnHr.className = role === 'HR' ? 'btn btn-primary' : 'btn btn-secondary';
+  if (btnOpMgr) btnOpMgr.className = role === 'OPERATIONAL_MANAGER' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnSup) btnSup.className = role === 'SUPERVISOR' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnAdmin) btnAdmin.className = role === 'ADMIN' ? 'btn btn-primary' : 'btn btn-secondary';
 
@@ -9610,6 +9735,8 @@ function renderStaffTable() {
     let roleBadge = '';
     if (staff.role === 'ADMIN') {
       roleBadge = '<span class="badge" style="background:#FEE2E2; color:#991B1B; font-weight:700;">⚙️ System Admin</span>';
+    } else if (staff.role === 'OPERATIONAL_MANAGER') {
+      roleBadge = '<span class="badge" style="background:#EDE9FE; color:#5B21B6; font-weight:700;">🧭 Operational Manager</span>';
     } else if (staff.role === 'HR') {
       roleBadge = '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-weight:700;">💼 HR Manager</span>';
     } else {
@@ -9697,6 +9824,8 @@ function renderSuspendedStaffTable() {
     let roleBadge = '';
     if (staff.role === 'ADMIN') {
       roleBadge = '<span class="badge" style="background:#FEE2E2; color:#991B1B; font-weight:700;">⚙️ System Admin</span>';
+    } else if (staff.role === 'OPERATIONAL_MANAGER') {
+      roleBadge = '<span class="badge" style="background:#EDE9FE; color:#5B21B6; font-weight:700;">🧭 Operational Manager</span>';
     } else if (staff.role === 'HR') {
       roleBadge = '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-weight:700;">💼 HR Manager</span>';
     } else {
@@ -19379,3 +19508,521 @@ window.openReviewSupervisorReportModal = openReviewSupervisorReportModal;
 window.closeReviewSupervisorReportModal = closeReviewSupervisorReportModal;
 window.handleReviewSupervisorReportSubmit = handleReviewSupervisorReportSubmit;
 window.deleteSupervisorReport = deleteSupervisorReport;
+
+
+/* ============================================================
+   OPERATIONAL MANAGER COMMAND DASHBOARD, GUARD DOCUMENTS & WELFARE
+   ============================================================ */
+let cachedGuardDocuments = [];
+let cachedComplianceSummary = null;
+let cachedWelfareCases = [];
+let cachedTrainingRecords = [];
+
+async function loadOperationalManagerDashboard(forceReload = false) {
+  try {
+    await Promise.allSettled([loadGuards(), loadSites(), loadShifts()]);
+    const res = await apiFetch('/operations/dashboard');
+    if (!res.ok) throw new Error('Failed to load operational dashboard');
+    const data = await res.json();
+    const k = data.kpis || {};
+
+    const shiftBadge = document.getElementById('op-dash-shift-badge');
+    if (shiftBadge && cachedShifts && cachedShifts.length > 0) {
+      const s0 = cachedShifts[0];
+      shiftBadge.innerText = `🕒 ${s0.name} (${s0.start_time} - ${s0.end_time})`;
+    }
+    const subEl = document.getElementById('op-dash-subtitle');
+    if (subEl) {
+      subEl.innerText = `Global Operations Overview (${data.as_of_date || 'Today'}) • Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    }
+
+    const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.innerText = val; };
+    setTxt('op-kpi-total-guards', k.total_guards ?? 0);
+    setTxt('op-kpi-guards-split', `${k.active_guards ?? 0} Active • ${k.inactive_guards ?? 0} Inactive • ${k.suspended_guards ?? 0} Suspended`);
+    setTxt('op-kpi-on-duty', k.guards_on_duty ?? 0);
+    setTxt('op-kpi-duty-split', `${k.guards_on_duty ?? 0} On Duty • ${k.guards_off_duty ?? 0} Off Duty`);
+    setTxt('op-kpi-today-present', k.today_present ?? 0);
+    setTxt('op-kpi-att-split', `${k.today_late ?? 0} Late • ${k.today_absent ?? 0} Absent`);
+    setTxt('op-kpi-pending-leave', k.pending_leave_requests ?? 0);
+    setTxt('op-kpi-leave-split', `${k.guards_on_leave ?? 0} On Leave Today • ${k.pending_off_day_requests ?? 0} Off Requests`);
+
+    const docAlertTotal = (k.guards_missing_documents || 0) + (k.expired_documents || 0) + (k.upcoming_document_expirations || 0);
+    setTxt('op-kpi-doc-alerts', docAlertTotal);
+    setTxt('op-kpi-docs-split', `${k.guards_missing_documents ?? 0} Missing • ${k.expired_documents ?? 0} Expired • ${k.upcoming_document_expirations ?? 0} Expiring <=30d`);
+    const navDocBadge = document.getElementById('guard-docs-alert-badge');
+    if (navDocBadge) {
+      navDocBadge.style.display = docAlertTotal > 0 ? 'inline-block' : 'none';
+      navDocBadge.innerText = docAlertTotal;
+    }
+
+    setTxt('op-kpi-awaiting-deploy', k.guards_awaiting_deployment ?? 0);
+    setTxt('op-kpi-coverage-split', `${k.total_sites ?? 0} Sites • ${k.understaffed_sites ?? 0} Unstaffed • ${k.open_incidents ?? 0} Open Incidents`);
+
+    // 1. Site Coverage Table
+    const covBody = document.getElementById('op-dash-coverage-body');
+    if (covBody) {
+      const covRows = data.site_coverage || [];
+      if (covRows.length === 0) {
+        covBody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:18px; color:#64748B;">No client sites configured yet.</td></tr>';
+      } else {
+        covBody.innerHTML = covRows.map(s => {
+          const stBadge = s.coverage_status === 'UNSTAFFED'
+            ? '<span class="badge" style="background:#FEE2E2; color:#991B1B;">⚠️ Unstaffed</span>'
+            : (s.on_duty_now > 0
+              ? '<span class="badge badge-active">🟢 On Duty</span>'
+              : '<span class="badge" style="background:#EFF6FF; color:#1D4ED8;">📅 Scheduled</span>');
+          return `<tr>
+            <td><b>${escapeHtml(s.site_name)}</b><br><span style="font-size:11px; color:#64748B;">${escapeHtml(s.location || '')}</span></td>
+            <td>${escapeHtml(s.supervisor_name || 'Unassigned')}</td>
+            <td><b>${s.assigned_guards}</b></td>
+            <td><b>${s.on_duty_now}</b></td>
+            <td>${stBadge}</td>
+          </tr>`;
+        }).join('');
+      }
+    }
+
+    // 2. Document Alerts
+    const docListEl = document.getElementById('op-dash-doc-alerts-list');
+    if (docListEl) {
+      const alerts = data.document_alerts || {};
+      const blocks = [];
+      (alerts.expired || []).forEach(d => {
+        blocks.push(`<div style="padding:8px 10px; border:1px solid #FECACA; background:#FEF2F2; border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div><b style="color:#991B1B;">EXPIRED: ${escapeHtml(d.title)}</b><div style="font-size:11px; color:#7F1D1D;">${escapeHtml(d.guard_name || '')} (${escapeHtml(d.employee_number || '')}) • Expired ${escapeHtml(d.expiry_date)}</div></div>
+          <button class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" onclick="viewGuardFile(${d.guard_id})">Inspect</button>
+        </div>`);
+      });
+      (alerts.upcoming || []).forEach(d => {
+        blocks.push(`<div style="padding:8px 10px; border:1px solid #FDE68A; background:#FFFBEB; border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div><b style="color:#92400E;">EXPIRING IN ${d.days_remaining}d: ${escapeHtml(d.title)}</b><div style="font-size:11px; color:#78350F;">${escapeHtml(d.guard_name || '')} • Expires ${escapeHtml(d.expiry_date)}</div></div>
+          <button class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" onclick="viewGuardFile(${d.guard_id})">Renew</button>
+        </div>`);
+      });
+      (alerts.missing || []).slice(0, 8).forEach(m => {
+        blocks.push(`<div style="padding:8px 10px; border:1px solid #E2E8F0; background:#F8FAFC; border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div><b style="color:#0F172A;">${escapeHtml(m.full_name)} (${escapeHtml(m.employee_number)})</b><div style="font-size:11px; color:#DC2626;">Missing ${m.missing_count}: ${escapeHtml((m.missing_labels || []).slice(0, 3).join(', '))}${m.missing_count > 3 ? '...' : ''}</div></div>
+          <button class="btn btn-primary" style="font-size:11px; padding:4px 8px;" onclick="openUploadGuardDocModal(${m.guard_id})">+ Upload</button>
+        </div>`);
+      });
+      docListEl.innerHTML = blocks.length ? blocks.join('') : '<div style="text-align:center; padding:18px; color:#059669; font-weight:600;">✅ All guard compliance documents are up to date.</div>';
+    }
+
+    // 3. Guards Awaiting Deployment
+    const awaitEl = document.getElementById('op-dash-awaiting-list');
+    if (awaitEl) {
+      const aw = data.awaiting_deployment_guards || [];
+      awaitEl.innerHTML = aw.length ? aw.map(g => `
+        <div style="padding:8px 10px; border:1px solid #E2E8F0; border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div><b>${escapeHtml(g.full_name)} (${escapeHtml(g.employee_number)})</b>
+          <div style="font-size:11px; color:#64748B;">${!g.has_site ? 'No Site Assigned' : escapeHtml(g.site_name)} • ${!g.has_shift ? 'No Shift Assigned' : 'Shift OK'}</div></div>
+          <button class="btn btn-primary" style="font-size:11px; padding:4px 10px;" onclick="openAmendGuardModal(${g.guard_id})">Deploy Guard</button>
+        </div>
+      `).join('') : '<div style="text-align:center; padding:18px; color:#059669; font-weight:600;">✅ All active guards have both site &amp; shift assignments.</div>';
+    }
+
+    // 4. Pending Leave & Irregularities
+    const laEl = document.getElementById('op-dash-leave-att-list');
+    if (laEl) {
+      const leaves = data.pending_leave_preview || [];
+      const irregs = data.irregularities_today || [];
+      let html = '';
+      leaves.forEach(l => {
+        html += `<div style="padding:8px 10px; border:1px solid #FED7AA; background:#FFF7ED; border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div><b>Leave: ${escapeHtml(l.guard_name)}</b><div style="font-size:11px; color:#9A3412;">${escapeHtml(l.leave_type)} • ${escapeHtml(l.start_date)} to ${escapeHtml(l.end_date)}</div></div>
+          <button class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" onclick="switchTab('leave')">Review</button>
+        </div>`;
+      });
+      irregs.forEach(r => {
+        html += `<div style="padding:8px 10px; border:1px solid #FECACA; background:#FEF2F2; border-radius:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div><b>${escapeHtml(r.status)}: ${escapeHtml(r.guard_name)}</b><div style="font-size:11px; color:#991B1B;">${escapeHtml(r.site_name)} ${r.notes ? '• ' + escapeHtml(r.notes) : ''}</div></div>
+          <button class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" onclick="switchTab('attendance')">Inspect</button>
+        </div>`;
+      });
+      laEl.innerHTML = html || '<div style="text-align:center; padding:18px; color:#059669; font-weight:600;">✅ No pending leave or attendance irregularities today.</div>';
+    }
+  } catch (err) {
+    console.error('loadOperationalManagerDashboard error:', err);
+  }
+}
+
+function switchGuardDocsSubTab(tabName) {
+  ['all', 'alerts', 'welfare', 'training'].forEach(t => {
+    const view = document.getElementById(`gdocs-subview-${t}`);
+    const btn = document.getElementById(`gdocs-tab-${t}`);
+    if (view) view.style.display = t === tabName ? 'block' : 'none';
+    if (btn) btn.className = t === tabName ? 'btn btn-primary' : 'btn btn-secondary';
+  });
+}
+
+async function loadGuardDocumentsWorkspace() {
+  try {
+    if (!cachedGuards || !cachedGuards.length) await loadGuards();
+    const [docsRes, compRes, welRes, trRes] = await Promise.all([
+      apiFetch('/guard-documents').catch(() => null),
+      apiFetch('/guard-documents/compliance-summary').catch(() => null),
+      apiFetch('/operations/welfare').catch(() => null),
+      apiFetch('/operations/training').catch(() => null),
+    ]);
+    cachedGuardDocuments = (docsRes && docsRes.ok) ? await docsRes.json() : [];
+    cachedComplianceSummary = (compRes && compRes.ok) ? await compRes.json() : null;
+    cachedWelfareCases = (welRes && welRes.ok) ? await welRes.json() : [];
+    cachedTrainingRecords = (trRes && trRes.ok) ? await trRes.json() : [];
+
+    if (cachedComplianceSummary) {
+      const setK = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v ?? 0; };
+      setK('gdocs-kpi-missing', cachedComplianceSummary.guards_with_missing_documents);
+      setK('gdocs-kpi-expired', cachedComplianceSummary.expired_documents_count);
+      setK('gdocs-kpi-expiring', cachedComplianceSummary.expiring_soon_documents_count);
+      setK('gdocs-kpi-pending', cachedComplianceSummary.pending_verification_count);
+    }
+
+    renderGuardDocumentsTable();
+    renderGuardDocumentsAlerts();
+    renderWelfareCasesTable();
+    renderTrainingRecordsTable();
+  } catch (e) {
+    console.error('loadGuardDocumentsWorkspace error:', e);
+  }
+}
+
+function renderGuardDocumentsTable() {
+  const tbody = document.getElementById('gdocs-table-body');
+  if (!tbody) return;
+  const fType = document.getElementById('gdocs-filter-type')?.value || '';
+  const fVer = document.getElementById('gdocs-filter-ver')?.value || '';
+  const fSearch = (document.getElementById('gdocs-filter-search')?.value || '').trim().toLowerCase();
+
+  let list = cachedGuardDocuments || [];
+  if (fType) list = list.filter(d => d.document_type === fType);
+  if (fVer) list = list.filter(d => d.verification_status === fVer);
+  if (fSearch) {
+    list = list.filter(d =>
+      (d.guard_name || '').toLowerCase().includes(fSearch) ||
+      (d.employee_number || '').toLowerCase().includes(fSearch) ||
+      (d.title || '').toLowerCase().includes(fSearch) ||
+      (d.document_number || '').toLowerCase().includes(fSearch)
+    );
+  }
+
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px; color:#64748B;">No guard documents match the current filters.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = list.map(d => {
+    const expBadge = d.is_expired
+      ? '<span class="badge" style="background:#FEE2E2; color:#991B1B; margin-left:4px;">EXPIRED</span>'
+      : (d.is_expiring_soon
+        ? `<span class="badge" style="background:#FEF3C7; color:#92400E; margin-left:4px;">Expiring in ${d.days_to_expiry}d</span>`
+        : '');
+    const verBg = d.verification_status === 'VERIFIED' ? '#DCFCE7; color:#166534'
+      : (d.verification_status === 'REJECTED' ? '#FEE2E2; color:#991B1B' : '#FEF3C7; color:#92400E');
+    const dlUrl = `/api/v1/guards/${d.guard_id}/documents/${d.id}/download?download=true&token=${encodeURIComponent(authToken || localStorage.getItem('corpsec_token') || '')}`;
+    const viewUrl = `/api/v1/guards/${d.guard_id}/documents/${d.id}/view?token=${encodeURIComponent(authToken || localStorage.getItem('corpsec_token') || '')}`;
+    return `<tr>
+      <td><b>${escapeHtml(d.guard_name || 'Guard')}</b><br><span style="font-size:11px; color:#64748B;">${escapeHtml(d.employee_number || '')} • ${escapeHtml(d.site_name || 'Unassigned')}</span></td>
+      <td><span class="badge" style="background:#EEF2FF; color:#3730A3;">${escapeHtml(d.document_type_label || d.document_type)}</span><div style="font-weight:700; margin-top:3px;">${escapeHtml(d.title)}</div></td>
+      <td>${escapeHtml(d.document_number || '—')}</td>
+      <td>${escapeHtml(d.issue_date || '—')} → <b>${escapeHtml(d.expiry_date || 'No Expiry')}</b> ${expBadge}</td>
+      <td><span class="badge" style="background:${verBg};">${escapeHtml(d.verification_status)}</span></td>
+      <td style="display:flex; gap:6px; flex-wrap:wrap;">
+        <a href="${viewUrl}" target="_blank" class="btn btn-secondary" style="padding:4px 8px; font-size:11px; text-decoration:none;">👁️ View</a>
+        <a href="${dlUrl}" class="btn btn-secondary" style="padding:4px 8px; font-size:11px; text-decoration:none;">⬇️ Download</a>
+        <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="openUploadGuardDocModal(${d.guard_id}, ${d.id})">✏️ Amend</button>
+        ${d.verification_status !== 'VERIFIED' ? `<button class="btn btn-primary" style="padding:4px 8px; font-size:11px; background:#059669; border-color:#059669;" onclick="verifyGuardDocStatus(${d.guard_id}, ${d.id}, 'VERIFIED')">✅ Verify</button>` : ''}
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+function renderGuardDocumentsAlerts() {
+  const wrap = document.getElementById('gdocs-alerts-container');
+  if (!wrap || !cachedComplianceSummary) return;
+  const s = cachedComplianceSummary;
+  const expiredHtml = (s.expired_documents || []).map(d => `<div style="padding:10px; border:1px solid #FECACA; background:#FEF2F2; border-radius:8px; margin-bottom:8px;">
+    <b>⛔ EXPIRED: ${escapeHtml(d.title)}</b> — ${escapeHtml(d.guard_name)} (${escapeHtml(d.employee_number)}) · Expired on ${escapeHtml(d.expiry_date)}
+    <button class="btn btn-secondary" style="float:right; font-size:11px; padding:3px 8px;" onclick="openUploadGuardDocModal(${d.guard_id}, ${d.id})">Replace</button>
+  </div>`).join('');
+  const expiringHtml = (s.expiring_soon_documents || []).map(d => `<div style="padding:10px; border:1px solid #FDE68A; background:#FFFBEB; border-radius:8px; margin-bottom:8px;">
+    <b>⏳ EXPIRING (${d.days_to_expiry}d): ${escapeHtml(d.title)}</b> — ${escapeHtml(d.guard_name)} (${escapeHtml(d.employee_number)}) · Expires ${escapeHtml(d.expiry_date)}
+    <button class="btn btn-secondary" style="float:right; font-size:11px; padding:3px 8px;" onclick="openUploadGuardDocModal(${d.guard_id}, ${d.id})">Renew</button>
+  </div>`).join('');
+  const missingHtml = (s.missing_documents || []).map(m => `<div style="padding:10px; border:1px solid #E2E8F0; background:#F8FAFC; border-radius:8px; margin-bottom:8px;">
+    <b>📋 ${escapeHtml(m.full_name)} (${escapeHtml(m.employee_number)}) — ${escapeHtml(m.site_name)}</b>
+    <div style="font-size:12px; color:#DC2626;">Missing: ${escapeHtml((m.missing_labels || []).join(', '))}</div>
+    <button class="btn btn-primary" style="margin-top:6px; font-size:11px; padding:4px 10px;" onclick="openUploadGuardDocModal(${m.guard_id})">+ Upload Missing Doc</button>
+  </div>`).join('');
+  wrap.innerHTML = (expiredHtml + expiringHtml + missingHtml) || '<div style="padding:24px; text-align:center; color:#059669; font-weight:700;">✅ Zero compliance document alerts across all active guards.</div>';
+}
+
+function renderWelfareCasesTable() {
+  const tbody = document.getElementById('welfare-cases-table-body');
+  if (!tbody) return;
+  if (!cachedWelfareCases.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748B;">No welfare, complaint, or disciplinary cases logged.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = cachedWelfareCases.map(c => `<tr>
+    <td><b>${escapeHtml(c.guard_name || 'Guard')}</b><br><span style="font-size:11px; color:#64748B;">${escapeHtml(c.employee_number || '')}</span></td>
+    <td><span class="badge" style="background:#EFF6FF; color:#1D4ED8;">${escapeHtml(c.category)}</span></td>
+    <td><b>${escapeHtml(c.title)}</b><div style="font-size:11.5px; color:#475569;">${escapeHtml(c.description)}</div></td>
+    <td><span class="badge">${escapeHtml(c.severity)}</span></td>
+    <td><span class="badge">${escapeHtml(c.status)}</span></td>
+    <td>${escapeHtml(c.action_taken || '—')}</td>
+    <td>${c.status !== 'RESOLVED' && c.status !== 'CLOSED' ? `<button class="btn btn-primary" style="font-size:11px; padding:4px 10px;" onclick="resolveWelfareCase(${c.id})">✅ Resolve</button>` : 'Done'}</td>
+  </tr>`).join('');
+}
+
+function renderTrainingRecordsTable() {
+  const tbody = document.getElementById('training-records-table-body');
+  if (!tbody) return;
+  if (!cachedTrainingRecords.length) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:24px; color:#64748B;">No guard training certifications recorded yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = cachedTrainingRecords.map(r => `<tr>
+    <td><b>${escapeHtml(r.guard_name || 'Guard')}</b> (${escapeHtml(r.employee_number || '')})</td>
+    <td><b>${escapeHtml(r.course_name)}</b></td>
+    <td>${escapeHtml(r.completion_date || '—')}</td>
+    <td>${escapeHtml(r.expiry_date || 'No Expiry')}</td>
+    <td><span class="badge badge-active">${escapeHtml(r.status)}</span></td>
+  </tr>`).join('');
+}
+
+async function openUploadGuardDocModal(preGuardId = null, editDocId = null) {
+  if (!cachedGuards || !cachedGuards.length) await loadGuards();
+  const sel = document.getElementById('gdoc-guard-select');
+  if (sel) {
+    sel.innerHTML = (cachedGuards || []).map(g => `<option value="${g.id}">${escapeHtml(g.full_name)} (${escapeHtml(g.employee_number)})</option>`).join('');
+    if (preGuardId) sel.value = String(preGuardId);
+  }
+  const existing = editDocId ? (cachedGuardDocuments || []).find(d => d.id === editDocId) : null;
+  document.getElementById('gdoc-edit-id').value = existing ? String(existing.id) : '';
+  document.getElementById('gdoc-modal-title').innerText = existing ? '✏️ Amend / Replace Guard Document' : '📄 Upload Guard Compliance Document';
+  document.getElementById('gdoc-type').value = existing ? existing.document_type : 'GOOD_CONDUCT';
+  document.getElementById('gdoc-number').value = existing ? (existing.document_number || '') : '';
+  document.getElementById('gdoc-title').value = existing ? existing.title : '';
+  document.getElementById('gdoc-issue-date').value = existing ? (existing.issue_date || '') : '';
+  document.getElementById('gdoc-expiry-date').value = existing ? (existing.expiry_date || '') : '';
+  document.getElementById('gdoc-ver-status').value = existing ? existing.verification_status : 'PENDING';
+  document.getElementById('gdoc-notes').value = existing ? (existing.notes || '') : '';
+  const fInput = document.getElementById('gdoc-file-input');
+  if (fInput) {
+    fInput.value = '';
+    fInput.required = !existing;
+  }
+  document.getElementById('gdoc-file-label').innerText = existing ? 'Replace File (Optional)' : 'Attach File (PDF, Image, Word) *';
+  document.getElementById('modal-guard-document').style.display = 'flex';
+}
+
+function closeGuardDocModal() {
+  document.getElementById('modal-guard-document').style.display = 'none';
+}
+
+async function handleGuardDocSubmit(e) {
+  e.preventDefault();
+  const guardId = document.getElementById('gdoc-guard-select').value;
+  const editId = document.getElementById('gdoc-edit-id').value;
+  const fd = new FormData();
+  fd.append('document_type', document.getElementById('gdoc-type').value);
+  fd.append('title', document.getElementById('gdoc-title').value.trim());
+  fd.append('document_number', document.getElementById('gdoc-number').value.trim());
+  fd.append('issue_date', document.getElementById('gdoc-issue-date').value);
+  fd.append('expiry_date', document.getElementById('gdoc-expiry-date').value);
+  fd.append('verification_status', document.getElementById('gdoc-ver-status').value);
+  fd.append('notes', document.getElementById('gdoc-notes').value.trim());
+  const fileEl = document.getElementById('gdoc-file-input');
+  if (fileEl && fileEl.files && fileEl.files[0]) {
+    fd.append('file', fileEl.files[0]);
+  }
+  const url = editId ? `/guards/${guardId}/documents/${editId}` : `/guards/${guardId}/documents`;
+  const method = editId ? 'PUT' : 'POST';
+  const res = await apiFetch(url, { method, body: fd });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.detail || 'Failed to save guard document', 'danger');
+    return;
+  }
+  closeGuardDocModal();
+  showToast('Guard document saved successfully!', 'success');
+  if (currentViewedGuard && Number(currentViewedGuard.id) === Number(guardId)) {
+    await loadSingleGuardFileDocumentsAndWelfare(Number(guardId));
+  }
+  await loadGuardDocumentsWorkspace();
+}
+
+async function verifyGuardDocStatus(guardId, docId, statusVal) {
+  const res = await apiFetch(`/guards/${guardId}/documents/${docId}/verify`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ verification_status: statusVal, verification_notes: `Verified in portal (${statusVal})` })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    showToast(err.detail || 'Verification update failed', 'danger');
+    return;
+  }
+  showToast(`Document marked ${statusVal}`, 'success');
+  await loadGuardDocumentsWorkspace();
+  if (currentViewedGuard && Number(currentViewedGuard.id) === Number(guardId)) {
+    await loadSingleGuardFileDocumentsAndWelfare(Number(guardId));
+  }
+}
+
+async function openWelfareCaseModal(preGuardId = null) {
+  if (!cachedGuards || !cachedGuards.length) await loadGuards();
+  const sel = document.getElementById('welfare-guard-select');
+  if (sel) {
+    sel.innerHTML = (cachedGuards || []).map(g => `<option value="${g.id}">${escapeHtml(g.full_name)} (${escapeHtml(g.employee_number)})</option>`).join('');
+    if (preGuardId) sel.value = String(preGuardId);
+  }
+  document.getElementById('welfare-title').value = '';
+  document.getElementById('welfare-description').value = '';
+  document.getElementById('welfare-action').value = '';
+  document.getElementById('modal-welfare-case').style.display = 'flex';
+}
+
+function closeWelfareCaseModal() {
+  document.getElementById('modal-welfare-case').style.display = 'none';
+}
+
+async function handleWelfareCaseSubmit(e) {
+  e.preventDefault();
+  const guardId = parseInt(document.getElementById('welfare-guard-select').value);
+  const res = await apiFetch('/operations/welfare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guard_id: guardId,
+      category: document.getElementById('welfare-category').value,
+      severity: document.getElementById('welfare-severity').value,
+      title: document.getElementById('welfare-title').value.trim(),
+      description: document.getElementById('welfare-description').value.trim(),
+      action_taken: document.getElementById('welfare-action').value.trim() || null
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.detail || 'Failed to save case', 'danger');
+    return;
+  }
+  closeWelfareCaseModal();
+  showToast('Welfare / disciplinary case logged.', 'success');
+  await loadGuardDocumentsWorkspace();
+  if (currentViewedGuard && Number(currentViewedGuard.id) === guardId) {
+    await loadSingleGuardFileDocumentsAndWelfare(guardId);
+  }
+}
+
+async function resolveWelfareCase(caseId) {
+  const notes = prompt('Enter resolution / action taken summary:', 'Reviewed and resolved operationally.');
+  if (notes === null) return;
+  const res = await apiFetch(`/operations/welfare/${caseId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'RESOLVED', action_taken: notes })
+  });
+  if (!res.ok) {
+    showToast('Failed to resolve case', 'danger');
+    return;
+  }
+  showToast('Case marked RESOLVED', 'success');
+  await loadGuardDocumentsWorkspace();
+}
+
+async function openAddTrainingModal(preGuardId = null) {
+  if (!cachedGuards || !cachedGuards.length) await loadGuards();
+  const sel = document.getElementById('training-guard-select');
+  if (sel) {
+    sel.innerHTML = (cachedGuards || []).map(g => `<option value="${g.id}">${escapeHtml(g.full_name)} (${escapeHtml(g.employee_number)})</option>`).join('');
+    if (preGuardId) sel.value = String(preGuardId);
+  }
+  document.getElementById('modal-training-record').style.display = 'flex';
+}
+
+function closeAddTrainingModal() {
+  document.getElementById('modal-training-record').style.display = 'none';
+}
+
+async function handleAddTrainingSubmit(e) {
+  e.preventDefault();
+  const res = await apiFetch('/operations/training', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      guard_id: parseInt(document.getElementById('training-guard-select').value),
+      course_name: document.getElementById('training-course-name').value.trim(),
+      completion_date: document.getElementById('training-completion-date').value,
+      expiry_date: document.getElementById('training-expiry-date').value || null,
+      status: 'VALID'
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.detail || 'Failed to save training record', 'danger');
+    return;
+  }
+  closeAddTrainingModal();
+  showToast('Training record saved!', 'success');
+  await loadGuardDocumentsWorkspace();
+}
+
+async function loadSingleGuardFileDocumentsAndWelfare(guardId) {
+  const docsBox = document.getElementById('guard-file-docs-container');
+  const welBox = document.getElementById('guard-file-welfare-container');
+  const [dRes, wRes] = await Promise.all([
+    apiFetch(`/guards/${guardId}/documents`).catch(() => null),
+    apiFetch(`/operations/welfare?guard_id=${guardId}`).catch(() => null)
+  ]);
+  const docs = (dRes && dRes.ok) ? await dRes.json() : [];
+  const cases = (wRes && wRes.ok) ? await wRes.json() : [];
+  cachedGuardDocuments = docs.length ? docs : cachedGuardDocuments;
+
+  if (docsBox) {
+    if (!docs.length) {
+      docsBox.innerHTML = '<div style="padding:14px; color:#64748B;">No compliance documents uploaded yet for this guard.</div>';
+    } else {
+      const tok = encodeURIComponent(authToken || localStorage.getItem('corpsec_token') || '');
+      docsBox.innerHTML = '<table class="data-table" style="font-size:12px;"><thead><tr><th>Type & Title</th><th>Expiry</th><th>Verification</th><th>Actions</th></tr></thead><tbody>' +
+        docs.map(d => `<tr>
+          <td><b>${escapeHtml(d.document_type_label || d.document_type)}</b><br>${escapeHtml(d.title)}</td>
+          <td>${escapeHtml(d.expiry_date || 'None')} ${d.is_expired ? '<span class="badge" style="background:#FEE2E2;color:#991B1B;">EXPIRED</span>' : ''}</td>
+          <td><span class="badge">${escapeHtml(d.verification_status)}</span></td>
+          <td><a href="/api/v1/guards/${d.guard_id}/documents/${d.id}/view?token=${tok}" target="_blank" class="btn btn-secondary" style="padding:3px 8px; font-size:11px; text-decoration:none;">View</a>
+          <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="openUploadGuardDocModal(${d.guard_id}, ${d.id})">Amend</button></td>
+        </tr>`).join('') + '</tbody></table>';
+    }
+  }
+  if (welBox) {
+    if (!cases.length) {
+      welBox.innerHTML = '<div style="padding:14px; color:#64748B;">No welfare, complaint, or disciplinary entries recorded for this guard.</div>';
+    } else {
+      welBox.innerHTML = '<table class="data-table" style="font-size:12px;"><thead><tr><th>Category</th><th>Title & Description</th><th>Severity</th><th>Status</th></tr></thead><tbody>' +
+        cases.map(c => `<tr>
+          <td><span class="badge">${escapeHtml(c.category)}</span></td>
+          <td><b>${escapeHtml(c.title)}</b><br><span style="color:#64748B;">${escapeHtml(c.description)}</span></td>
+          <td>${escapeHtml(c.severity)}</td>
+          <td><span class="badge">${escapeHtml(c.status)}</span></td>
+        </tr>`).join('') + '</tbody></table>';
+    }
+  }
+}
+
+window.isOperationalManagerUser = isOperationalManagerUser;
+window.isFinancialRestrictedUser = isFinancialRestrictedUser;
+window.loadOperationalManagerDashboard = loadOperationalManagerDashboard;
+window.loadGuardDocumentsWorkspace = loadGuardDocumentsWorkspace;
+window.switchGuardDocsSubTab = switchGuardDocsSubTab;
+window.renderGuardDocumentsTable = renderGuardDocumentsTable;
+window.openUploadGuardDocModal = openUploadGuardDocModal;
+window.closeGuardDocModal = closeGuardDocModal;
+window.handleGuardDocSubmit = handleGuardDocSubmit;
+window.verifyGuardDocStatus = verifyGuardDocStatus;
+window.openWelfareCaseModal = openWelfareCaseModal;
+window.closeWelfareCaseModal = closeWelfareCaseModal;
+window.handleWelfareCaseSubmit = handleWelfareCaseSubmit;
+window.resolveWelfareCase = resolveWelfareCase;
+window.openAddTrainingModal = openAddTrainingModal;
+window.closeAddTrainingModal = closeAddTrainingModal;
+window.handleAddTrainingSubmit = handleAddTrainingSubmit;

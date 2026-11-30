@@ -543,7 +543,7 @@ def get_contract_document(
     contract_id: int,
     download: bool = Query(False),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_admin_or_hr)
 ):
     """
     Serves the contract proof PDF securely for inline viewing or download.

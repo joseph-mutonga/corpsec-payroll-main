@@ -683,10 +683,12 @@ def get_guard_payroll_records(
     current_user: User = Depends(get_current_user)
 ):
     """Fetch payroll records history for a specific guard from the database."""
-    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Supervisors cannot view payroll records")
-    if current_user.role == UserRole.GUARD.value and current_user.guard_id != guard_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Cannot view other guards' payroll records")
+    role_upper = (current_user.role or "").strip().upper()
+    if role_upper == UserRole.GUARD.value:
+        if current_user.guard_id != guard_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Cannot view other guards' payroll records")
+    elif role_upper not in [UserRole.ADMIN.value, UserRole.HR.value, "HR MANAGER", "SYSTEM ADMIN", "SUPER ADMIN"]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Your role is not authorized to view payroll records")
 
     records = db.query(PayrollRecord).options(
         joinedload(PayrollRecord.guard),

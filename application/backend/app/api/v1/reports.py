@@ -477,16 +477,15 @@ def get_p9_report(
     current_user: User = Depends(get_current_user)
 ):
     """KRA P9 Tax Deduction Card Form matching Screen 24."""
-    # Role restrictions: Supervisors cannot access statutory tax cards
-    if current_user.role == "SUPERVISOR":
+    role_upper = (current_user.role or "").strip().upper()
+    if role_upper == "GUARD":
+        if current_user.guard_id != guard_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to view P9 for other guards")
+    elif role_upper not in ["ADMIN", "HR", "HR MANAGER", "SYSTEM ADMIN", "SUPER ADMIN"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Supervisor role is unauthorized to view KRA P9 statutory reports."
+            detail="Your role is unauthorized to view KRA P9 statutory reports."
         )
-
-    # Guard self-service restriction
-    if current_user.role == "GUARD" and current_user.guard_id != guard_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to view P9 for other guards")
 
     p9_data = build_p9_data(db, guard_id, year)
     if not p9_data:

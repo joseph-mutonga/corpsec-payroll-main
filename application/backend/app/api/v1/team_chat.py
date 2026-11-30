@@ -83,6 +83,8 @@ def getChatContacts(
         "admin",
         UserRole.HR.value,
         "HR",
+        UserRole.OPERATIONAL_MANAGER.value,
+        "Operational Manager",
         UserRole.SUPERVISOR.value,
         "Supervisor",
         UserRole.STAFF.value,
@@ -177,6 +179,8 @@ def getChatContacts(
             "admin": "System Admin",
             "System Admin": "System Admin",
             "HR": "HR Manager",
+            "OPERATIONAL_MANAGER": "Operational Manager",
+            "Operational Manager": "Operational Manager",
             "SUPERVISOR": "Field Supervisor",
             "Supervisor": "Field Supervisor",
             "STAFF": "Corporate Staff",
@@ -187,6 +191,7 @@ def getChatContacts(
             "ADMIN": "🛡️",
             "admin": "🛡️",
             "HR": "💼",
+            "OPERATIONAL_MANAGER": "🧭",
             "SUPERVISOR": "👨‍💼",
             "Supervisor": "👨‍💼",
             "STAFF": "👤",
@@ -195,7 +200,7 @@ def getChatContacts(
 
         # Category mapping for organized sidebar sections
         is_sup = str(u.role).upper() in ["SUPERVISOR", "SUPERVISORS"]
-        is_admin_or_hr = str(u.role).upper() in ["ADMIN", "SYSTEM ADMIN", "HR", "STAFF"]
+        is_admin_or_hr = str(u.role).upper() in ["ADMIN", "SYSTEM ADMIN", "HR", "STAFF", "OPERATIONAL_MANAGER", "OPERATIONAL MANAGER"]
         contact_category = "supervisors" if is_sup else ("admin_hr" if is_admin_or_hr else "staff")
 
         # Database retrieval: Assigned sites & guards count

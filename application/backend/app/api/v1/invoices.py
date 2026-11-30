@@ -825,14 +825,12 @@ def update_invoice_status(
 def download_invoice_pdf(
     invoice_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_admin_or_hr)
 ):
     """
     Download official PDF of the site invoice, with all data retrieved from the database.
     Accessible to Admin and HR.
     """
-    if current_user.role not in ["ADMIN", "HR"]:
-        raise HTTPException(status_code=403, detail="Only Admin and HR can download site invoices")
 
     inv = db.query(SiteInvoice).filter(SiteInvoice.id == invoice_id).first()
     if not inv:

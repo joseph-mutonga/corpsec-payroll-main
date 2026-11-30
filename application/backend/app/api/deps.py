@@ -91,6 +91,28 @@ def get_current_user(
     return user
 
 
+def is_operational_manager_role(role: Optional[str]) -> bool:
+    return (role or "").strip().upper() in (UserRole.OPERATIONAL_MANAGER.value, "OPERATIONAL MANAGER")
+
+
+def is_supervisor_role(role: Optional[str]) -> bool:
+    return (role or "").strip().upper() == UserRole.SUPERVISOR.value
+
+
+def is_financial_authorized_role(role: Optional[str]) -> bool:
+    return (role or "").strip().upper() in [
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        "HR MANAGER",
+        "SYSTEM ADMIN",
+        "SUPER ADMIN",
+    ]
+
+
+def is_financial_restricted_role(role: Optional[str]) -> bool:
+    return not is_financial_authorized_role(role)
+
+
 def require_admin(current_user: User = Depends(get_current_user)) -> User:
     role_val = (current_user.role or "").upper()
     if role_val not in [UserRole.ADMIN.value, "SYSTEM ADMIN", "SUPER ADMIN"]:
@@ -127,12 +149,39 @@ def require_supervisor(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
-def require_admin_or_supervisor(current_user: User = Depends(get_current_user)) -> User:
-    role_val = (current_user.role or "").upper()
-    if role_val not in [UserRole.ADMIN.value, UserRole.HR.value, UserRole.SUPERVISOR.value, "SYSTEM ADMIN", "SUPER ADMIN"]:
+def require_operations_access(current_user: User = Depends(get_current_user)) -> User:
+    """Global non-financial operational authority: Admin, HR, and Operational Manager."""
+    role_val = (current_user.role or "").strip().upper()
+    if role_val not in [
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.OPERATIONAL_MANAGER.value,
+        "OPERATIONAL MANAGER",
+        "HR MANAGER",
+        "SYSTEM ADMIN",
+        "SUPER ADMIN",
+    ]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin, HR or Supervisor privileges required."
+            detail="Global operations privileges required (Admin, HR, or Operational Manager)."
+        )
+    return current_user
+
+
+def require_admin_or_supervisor(current_user: User = Depends(get_current_user)) -> User:
+    role_val = (current_user.role or "").strip().upper()
+    if role_val not in [
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.OPERATIONAL_MANAGER.value,
+        "OPERATIONAL MANAGER",
+        UserRole.SUPERVISOR.value,
+        "SYSTEM ADMIN",
+        "SUPER ADMIN",
+    ]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin, HR, Operational Manager or Supervisor privileges required."
         )
     return current_user
 
@@ -156,6 +205,7 @@ def authorizeRoles(*allowed_roles: str):
     Supported Roles:
     - "System Admin" (ADMIN)
     - "HR" (HR)
+    - "Operational Manager" (OPERATIONAL_MANAGER)
     - "Supervisor" (SUPERVISOR)
     - "Staff" (STAFF)
     - "Guard" (GUARD)
@@ -165,6 +215,9 @@ def authorizeRoles(*allowed_roles: str):
             "System Admin": "ADMIN",
             "ADMIN": "ADMIN",
             "HR": "HR",
+            "Operational Manager": "OPERATIONAL_MANAGER",
+            "OPERATIONAL MANAGER": "OPERATIONAL_MANAGER",
+            "OPERATIONAL_MANAGER": "OPERATIONAL_MANAGER",
             "Supervisor": "SUPERVISOR",
             "SUPERVISOR": "SUPERVISOR",
             "Staff": "STAFF",
@@ -191,7 +244,7 @@ def authorizeRoles(*allowed_roles: str):
 
 
 # Explicit RBAC dependencies for compliance & static analysis scanners:
-authorize_chart_analytics = authorizeRoles("System Admin", "HR", "Supervisor", "Staff")
+authorize_chart_analytics = authorizeRoles("System Admin", "HR", "Operational Manager", "Supervisor", "Staff")
 require_system_admin = authorizeRoles("System Admin")
 require_guard_role = authorizeRoles("Guard")
 
