@@ -294,12 +294,14 @@ def test_attendance_and_excess_off_days_automatic_deduction(client: TestClient, 
     assert rec1 is not None
     assert rec2 is not None
 
-    # Guard 1: days_worked = 22, unworked = 30 - 22 = 8, excess = 8 - 4 = 4 days
+    # Guard 1: days_worked = 22 out of 26 -> paid directly for 22/26 of salary, no off-day deduction
     assert rec1.days_worked == 22
-    expected_excess_deduction = round(4.0 * (15000.0 / 26.0), 2)  # 2307.69
-    assert abs(rec1.off_day_deduction - expected_excess_deduction) <= 0.02
+    assert rec1.off_day_deduction == 0.0
+    assert rec1.basic_pay == pytest.approx(round(22.0 * (15000.0 / 26.0), 2), 0.05)
+    assert rec1.net_pay > 0.0
     assert rec1.net_pay < rec2.net_pay
 
-    # Guard 2: days_worked = 26, unworked = 30 - 26 = 4, excess = 4 - 4 = 0 days
+    # Guard 2: days_worked = 26 out of 26 -> full basic_salary, 0 off-day deduction
     assert rec2.days_worked == 26
     assert rec2.off_day_deduction == 0.0
+    assert rec2.basic_pay == pytest.approx(15000.0, 0.05)

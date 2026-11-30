@@ -158,12 +158,8 @@ def test_payroll_period_calculation_hours_and_days(db: Session, client: TestClie
 
     # With 26,000 monthly salary:
     # Daily rate = 26,000 / 26 = 1,000.00 KES
-    # 30-day month with 4 allowed off days:
-    # Contractual target = 26 working days (312 hours)
-    # The guard worked 246 hours = 20.5 days
-    # Shortfall = 5.5 days (5 days unworked + 0.5 day partial shift shortfall)
-    # Deduction = 5.5 * 1000 = 5,500.00 KES
-    assert rec.off_day_deduction == pytest.approx(5500.00, 0.05)
-    # Gross basic after deduction = 26,000 - 5,500 = 20,500 KES (20.5 days * 1,000 = 20,500 KES!)
-    effective_net_basic = rec.basic_pay - rec.off_day_deduction
-    assert effective_net_basic == pytest.approx(20500.00, 0.05)
+    # Contractual target = 26 working days (312 hours); off-days are not deducted separately.
+    # The guard worked 246 hours = 20.5 days -> basic_pay = 20.5 * 1,000 = 20,500.00 KES
+    assert rec.off_day_deduction == 0.0
+    assert rec.basic_pay == pytest.approx(20500.00, 0.05)
+    assert rec.net_pay > 0.0

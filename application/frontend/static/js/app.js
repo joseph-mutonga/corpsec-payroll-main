@@ -2301,8 +2301,15 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
   const dob = g.date_of_birth ? String(g.date_of_birth).substring(0, 10) : '—';
   const age = calculateGuardAge(dob);
 
-  // Attendance summary
-  let presentCount = attendanceRecords.filter(a => a.status === 'PRESENT' || a.status === 'OVERTIME').length;
+  // Attendance summary (exclude 0-hour accidental completed clock-in/out taps)
+  const isWorkedRec = (a) => {
+    if (a.status !== 'PRESENT' && a.status !== 'OVERTIME') return false;
+    if (a.actual_clock_in && a.actual_clock_out && (Number(a.regular_hours || 0) + Number(a.overtime_hours || 0)) < 0.1) {
+      return false;
+    }
+    return true;
+  };
+  let presentCount = attendanceRecords.filter(isWorkedRec).length;
   let absentCount = attendanceRecords.filter(a => a.status === 'ABSENT').length;
   let lateCount = attendanceRecords.filter(a => a.status === 'LATE').length;
   let totalCount = attendanceRecords.length;

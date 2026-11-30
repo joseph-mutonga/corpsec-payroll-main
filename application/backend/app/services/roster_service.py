@@ -12,6 +12,7 @@ from application.backend.app.models.shift import Shift
 from application.backend.app.models.leave import LeaveRequest
 from application.backend.app.models.off_day import OffDayRequest, RelieverAssignment, GuardOffDaySchedule
 from application.backend.app.models.attendance import Attendance
+from application.backend.app.services.attendance_service import is_worked_attendance_record
 from application.backend.app.schemas.roster import (
     RosterPatternCreate, RosterOverrideCreate, RosterGridResponse, RosterGridRow, RosterGridCell
 )
@@ -330,7 +331,7 @@ def get_roster_grid(db: Session, year: int, month: int) -> RosterGridResponse:
     for att in attendances:
         key = (att.guard_id, att.shift_date)
         existing = attendance_map.get(key)
-        is_att_present = att.status in ("PRESENT", "LATE", "OVERTIME") or att.actual_clock_in is not None
+        is_att_present = is_worked_attendance_record(att)
         if not existing or is_att_present:
             attendance_map[key] = att
 
@@ -352,9 +353,7 @@ def get_roster_grid(db: Session, year: int, month: int) -> RosterGridResponse:
             reliever_asgn = reliever_map.get((guard.id, curr_date))
             att_rec = attendance_map.get((guard.id, curr_date))
 
-            is_att_present = bool(
-                att_rec and (att_rec.status in ("PRESENT", "LATE", "OVERTIME") or att_rec.actual_clock_in is not None)
-            )
+            is_att_present = is_worked_attendance_record(att_rec)
             is_att_absent = bool(att_rec and att_rec.status == "ABSENT")
             is_att_off = bool(att_rec and att_rec.status == "OFF")
 

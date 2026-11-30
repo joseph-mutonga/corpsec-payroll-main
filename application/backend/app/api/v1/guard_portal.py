@@ -8,7 +8,12 @@ from application.backend.app.api.v1.payslips import build_payslip_dict
 
 from application.backend.app.api.deps import get_db, require_guard
 from application.backend.app.core.timezone import now_eat, today_eat
-from application.backend.app.services.attendance_service import process_expired_shifts_with_grace
+from application.backend.app.services.attendance_service import (
+    get_active_open_attendance,
+    get_night_shift_morning_block_reason,
+    process_expired_shifts_with_grace,
+    resolve_effective_shift_date,
+)
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
 from application.backend.app.models.shift import Shift
@@ -49,7 +54,8 @@ def get_guard_portal_dashboard(
     # Auto-close if guard stayed clocked in beyond 10m grace period after shift end
     process_expired_shifts_with_grace(db, grace_minutes=10, guard_id=guard.id)
 
-    today = today_eat()
+    now_local = now_eat()
+    today = now_local.date()
 
     # Query scheduled off-days assigned by Field Supervisor for current month
     month_schedules = db.query(GuardOffDaySchedule).filter(
@@ -87,17 +93,38 @@ def get_guard_portal_dashboard(
             notes=s.notes
         ))
 
+    active_att = get_active_open_attendance(db, guard.id, as_of=now_local)
+
     today_asgn = db.query(RosterAssignment).filter(
         RosterAssignment.guard_id == guard.id,
         RosterAssignment.shift_date == today
     ).first()
 
-    today_att = db.query(Attendance).filter(
+    candidate_shift = (
+        db.query(Shift).filter(Shift.id == active_att.shift_id).first()
+        if active_att and active_att.shift_id
+        else (
+            db.query(Shift).filter(Shift.id == today_asgn.shift_id).first()
+            if today_asgn and today_asgn.shift_id
+            else (db.query(Shift).filter(Shift.id == guard.shift_id).first() if guard.shift_id else None)
+        )
+    )
+    effective_shift_date = active_att.shift_date if active_att else resolve_effective_shift_date(now_local, candidate_shift)
+
+    eff_asgn = today_asgn if effective_shift_date == today else db.query(RosterAssignment).filter(
+        RosterAssignment.guard_id == guard.id,
+        RosterAssignment.shift_date == effective_shift_date
+    ).first()
+    if eff_asgn:
+        today_asgn = eff_asgn
+
+    today_att = active_att or db.query(Attendance).filter(
         Attendance.guard_id == guard.id,
-        Attendance.shift_date == today
+        Attendance.shift_date == effective_shift_date
     ).first()
 
-    clocked_in = bool(today_att and today_att.actual_clock_in and not today_att.actual_clock_out)
+    clocked_in = bool(active_att or (today_att and today_att.actual_clock_in and not today_att.actual_clock_out))
+    morning_block = None if clocked_in else get_night_shift_morning_block_reason(db, guard.id, now_local, candidate_shift)
 
     if is_today_off and not clocked_in:
         # Today is a designated mandatory scheduled off-day set by supervisor
@@ -116,6 +143,23 @@ def get_guard_portal_dashboard(
             site_longitude=None,
             geofence_radius=200.0
         )
+    elif active_att:
+        act_site = db.query(Site).filter(Site.id == (active_att.site_id or guard.primary_site_id)).first()
+        act_shift = candidate_shift
+        today_shift = GuardTodayShift(
+            site_name=act_site.site_name if act_site else "Assigned Site",
+            shift_name=act_shift.name if act_shift else "Active Shift",
+            shift_id=act_shift.id if act_shift else active_att.shift_id,
+            start_time=act_shift.start_time if act_shift else "18:00:00",
+            end_time=act_shift.end_time if act_shift else "06:00:00",
+            is_clocked_in=True,
+            is_scheduled=True,
+            attendance_id=active_att.id,
+            site_id=act_site.id if act_site else active_att.site_id,
+            site_latitude=act_site.latitude if act_site else None,
+            site_longitude=act_site.longitude if act_site else None,
+            geofence_radius=act_site.geofence_radius if act_site else 200.0
+        )
     elif today_asgn and today_asgn.site_id and today_asgn.shift_id:
         site = db.query(Site).filter(Site.id == today_asgn.site_id).first()
         shift = db.query(Shift).filter(Shift.id == today_asgn.shift_id).first()
@@ -127,6 +171,8 @@ def get_guard_portal_dashboard(
             end_time=shift.end_time if shift else "06:00 PM",
             is_clocked_in=clocked_in,
             is_scheduled=True,
+            shift_completed=bool(morning_block),
+            completion_note=morning_block,
             attendance_id=today_att.id if today_att else None,
             site_id=site.id if site else None,
             site_latitude=site.latitude if site else None,
@@ -157,6 +203,8 @@ def get_guard_portal_dashboard(
                     end_time=shift.end_time,
                     is_clocked_in=clocked_in,
                     is_scheduled=True,
+                    shift_completed=bool(morning_block),
+                    completion_note=morning_block,
                     attendance_id=today_att.id if today_att else None,
                     site_id=site.id,
                     site_latitude=site.latitude,

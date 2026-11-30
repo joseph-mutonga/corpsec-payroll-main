@@ -255,11 +255,15 @@ def execute_payroll_calculation(
         # Contractual standard working days for a full month
         contractual_target_days = 26
 
-        if attendances:
-            days_worked = len(attendances)
+        # Exclude accidental completed 0.0h clock-in/out taps when counting days worked
+        from application.backend.app.services.attendance_service import is_worked_attendance_record
+        worked_attendances = [a for a in attendances if is_worked_attendance_record(a)]
+
+        if worked_attendances:
+            days_worked = len(worked_attendances)
             # Regular hours per shift attended capped at 12.0h (standard shift duration);
-            # Default to 12.0h if regular_hours was not recorded for a marked present shift
-            reg_hours = sum(min(a.regular_hours if a.regular_hours > 0 else 12.0, 12.0) for a in attendances)
+            # Default to 12.0h if regular_hours was not recorded for a manual present shift
+            reg_hours = sum(min(a.regular_hours if a.regular_hours > 0 else 12.0, 12.0) for a in worked_attendances)
         elif not period_has_attendance:
             # If no attendance has been captured across the entire period in the system,
             # active guards receive their standard contractual monthly baseline
@@ -366,8 +370,14 @@ def execute_payroll_calculation(
         if is_month_to_date:
             basic_pay = mtd_calc["accrued_amount"]
             proration_factor = mtd_calc["total_payable_days"] / float(days_in_month) if days_in_month > 0 else 1.0
+        elif period_has_attendance:
+            # 26 working days is the monthly target: pay directly for days/hours worked without deducting off-days
+            earned_days = min(float(contractual_target_days), max(0.0, float(reg_hours) / 12.0)) if worked_attendances else 0.0
+            daily_rate_26 = effective_basic_salary / float(contractual_target_days)
+            basic_pay = round(min(effective_basic_salary, earned_days * daily_rate_26), 2)
+            proration_factor = earned_days / float(contractual_target_days) if contractual_target_days > 0 else 0.0
         else:
-            # Proration calculation for mid-month hires / exits in a full month
+            # Baseline contractual salary (no attendance logged yet in period): prorate only for mid-month hire dates
             emp_start = max(period.start_date, guard.hire_date) if guard.hire_date else period.start_date
             emp_end = period.end_date
             if emp_start > period.end_date:
@@ -381,9 +391,23 @@ def execute_payroll_calculation(
         total_allowances = round(night_allowance * proration_factor, 2)
         gross_pay = round(basic_pay + approved_ot_pay + total_allowances + reliever_earnings, 2)
 
-        # Statutory deductions (NSSF, SHIF, Housing Levy, PAYE) on gross_pay
+        # Statutory deductions (NSSF, SHIF, Housing Levy, PAYE) calculated on actual earned gross_pay
         stat_rates = get_active_statutory_rates(db, period.start_date)
-        if stat_rates:
+        if gross_pay <= 0.0:
+            nssf_ded = 0.0
+            shif_ded = 0.0
+            housing_levy_ded = 0.0
+            paye_details = {
+                "taxable_pay": 0.0,
+                "gross_tax_before_relief": 0.0,
+                "bands_applied": [],
+                "which_band": "N/A",
+                "personal_relief": 2400.0,
+                "personal_relief_applied": 0.0,
+                "net_paye": 0.0,
+                "final_paye": 0.0,
+            }
+        elif stat_rates:
             nssf_ded = calculate_nssf(gross_pay, nssf_tiers=stat_rates["nssf_tiers"])
             shif_ded = calculate_shif(gross_pay, shif_obj=stat_rates["shif"])
             housing_levy_ded = calculate_housing_levy(gross_pay, housing_obj=stat_rates["housing"])
@@ -408,19 +432,8 @@ def execute_payroll_calculation(
         raw_unpaid_leave_amount = round(sum(d.amount for d in applied_leave_deds), 2)
         unpaid_leave_amount = min(raw_unpaid_leave_amount, basic_pay)
 
-        # Automatic absenteeism & off-day deduction:
-        effective_allowed_off_days = max(allowed_off_days, days_in_month - contractual_target_days)
-        unworked_days = max(0, days_in_month - days_worked)
-        excess_unworked_days = max(0, unworked_days - effective_allowed_off_days)
-        excess_off_requests = max(0, off_day_count - allowed_off_days)
-        unworked_shift_days = max(excess_off_requests, excess_unworked_days)
-
-        # Partial shift shortfall: when a guard attended a shift but worked fewer than 12 standard hours
-        shift_shortfall_hours = max(0.0, (days_worked * 12.0) - reg_hours) if attendances else 0.0
-        shift_shortfall_days = round(shift_shortfall_hours / 12.0, 4)
-        effective_deductible_days = unworked_shift_days + shift_shortfall_days
-
-        # Reliever coverage deduction: check if any relievers were assigned to cover shifts for this regular guard
+        # Reliever coverage deduction: only deduct when a reliever explicitly covered shifts for this guard.
+        # Because pay is already based on 26 working days earned, off-days / unworked days are NOT deducted.
         reliever_covered_asgns = db.query(RelieverAssignment).filter(
             RelieverAssignment.covering_for_guard_id == guard.id,
             RelieverAssignment.shift_date >= period.start_date,
@@ -433,12 +446,7 @@ def execute_payroll_calculation(
             reliever_coverage_deduction += (site_basic / 26.0)
         reliever_coverage_deduction = round(reliever_coverage_deduction, 2)
 
-        if is_month_to_date:
-            raw_off_day_deduction = reliever_coverage_deduction
-        else:
-            raw_off_day_deduction = max(round(effective_deductible_days * (effective_basic_salary / 26.0), 2), reliever_coverage_deduction)
-
-        off_day_deduction_amount = min(raw_off_day_deduction, basic_pay)
+        off_day_deduction_amount = min(reliever_coverage_deduction, basic_pay)
 
         # Query Mid-Month Salary Advances up to eval_end_date
         guard_advances = db.query(SalaryAdvance).filter(

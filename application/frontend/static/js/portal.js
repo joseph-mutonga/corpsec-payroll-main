@@ -1654,6 +1654,13 @@ async function loadDashboard() {
         clockBtn.className = 'btn-clock clock-out';
         clockBtn.innerHTML = '🛑 Clock Out Now';
         clockBtn.onclick = handleClockOut;
+      } else if (shift.shift_completed) {
+        clockStatus.className = 'status-badge inactive';
+        clockStatus.innerText = '✅ Shift Ended (Off Until Evening)';
+        clockBtn.className = 'btn-clock';
+        clockBtn.disabled = true;
+        clockBtn.innerHTML = '🌙 Shift Ended — Evening Clock-In Opens Later';
+        clockBtn.onclick = null;
       } else {
         clockStatus.className = 'status-badge warning';
         clockStatus.innerText = '🟡 Not Clocked In';

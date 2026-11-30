@@ -12,6 +12,8 @@ class GuardTodayShift(BaseModel):
     supervisor_name: str = "Supervisor"
     is_clocked_in: bool = False
     is_scheduled: bool = True
+    shift_completed: bool = False
+    completion_note: Optional[str] = None
     attendance_id: Optional[int] = None
     site_id: Optional[int] = None
     site_latitude: Optional[float] = None

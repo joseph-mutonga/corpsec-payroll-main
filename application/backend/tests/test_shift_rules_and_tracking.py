@@ -840,3 +840,287 @@ def test_supervisor_can_amend_assigned_guard_file_but_not_unassigned(client, db)
         headers=sup_a_headers,
     )
     assert res_unassigned.status_code == 403
+
+
+def test_night_shift_crossing_midnight_counts_two_days_not_three(client, db, monkeypatch):
+    """
+    Night shift (18:00 -> 06:00) crosses midnight:
+    1) After midnight (e.g. 02:00 AM), guard portal still recognizes the prior evening's open shift
+       as clocked-in and does NOT create a new shift_date or auto-close prematurely.
+    2) At 06:18 AM right after the 06:00 AM shift end, portal reports shift_completed and blocks
+       starting a phantom 3rd day for that morning.
+    3) Even if a 0.0h completed tap exists, roster grid & payroll count only the 2 worked night shifts.
+    """
+    from application.backend.app.api.v1 import attendance as att_api
+    from application.backend.app.api.v1 import guard_portal as gp_api
+    from application.backend.app.services import attendance_service as att_svc
+
+    night_shift = db.query(Shift).filter(Shift.is_night_shift.is_(True)).first()
+    if not night_shift:
+        night_shift = Shift(
+            name="Night Shift",
+            shift_type="NIGHT",
+            start_time="18:00:00",
+            end_time="06:00:00",
+            is_night_shift=True,
+        )
+        db.add(night_shift)
+        db.commit()
+        db.refresh(night_shift)
+
+    site = db.query(Site).first()
+    uid = uuid.uuid4().hex[:6].upper()
+    guard = Guard(
+        employee_number=f"SAM-NS-{uid}",
+        full_name=f"Samuel Night Guard {uid}",
+        phone=f"0788{uid[:6]}",
+        national_id=f"NSID-{uid}",
+        basic_salary=15000.0,
+        primary_site_id=site.id if site else 1,
+        shift_id=night_shift.id,
+        hire_date=date(2026, 11, 1),
+        status="ACTIVE",
+    )
+    db.add(guard)
+    db.commit()
+    db.refresh(guard)
+
+    guard_user = User(
+        email=f"sam_{uid.lower()}@corpsec.co.ke",
+        phone=guard.phone,
+        password_hash=get_password_hash("GuardPass123!"),
+        role=UserRole.GUARD.value,
+        guard_id=guard.id,
+        status=UserStatus.ACTIVE.value,
+        full_name=guard.full_name,
+    )
+    db.add(guard_user)
+    db.commit()
+    db.refresh(guard_user)
+
+    g_token = create_access_token(data={"sub": str(guard_user.id), "role": UserRole.GUARD.value, "guard_id": guard.id})
+    g_headers = {"Authorization": f"Bearer {g_token}"}
+    admin_headers = _get_admin_headers(client)
+
+    # Shift 1: Nov 28 18:10 -> Nov 29 06:00 (11.83h)
+    att_1 = Attendance(
+        guard_id=guard.id,
+        site_id=guard.primary_site_id,
+        shift_id=night_shift.id,
+        shift_date=date(2026, 11, 28),
+        actual_clock_in=datetime(2026, 11, 28, 18, 10, 0),
+        actual_clock_out=datetime(2026, 11, 29, 6, 0, 0),
+        regular_hours=11.83,
+        overtime_hours=0.0,
+        status="PRESENT",
+    )
+    db.add(att_1)
+    db.commit()
+
+    # Shift 2 clock-in: Nov 29 18:14 EAT
+    t_in_2 = datetime(2026, 11, 29, 18, 14, 0)
+    monkeypatch.setattr(att_api, "now_eat", lambda: t_in_2)
+    monkeypatch.setattr(att_api, "today_eat", lambda: t_in_2.date())
+    monkeypatch.setattr(att_svc, "now_eat", lambda: t_in_2)
+    res_in2 = client.post("/api/v1/attendance/clock-in", headers=g_headers)
+    assert res_in2.status_code == 200, res_in2.text
+    assert res_in2.json()["shift_date"] == "2026-11-29"
+
+    # At 02:00 AM on Nov 30 (still inside Nov 29 night shift):
+    # - Dashboard reports is_clocked_in = True
+    # - auto_close_past_unclosed_shifts does NOT close Nov 29 prematurely
+    t_midnight = datetime(2026, 11, 30, 2, 0, 0)
+    monkeypatch.setattr(gp_api, "now_eat", lambda: t_midnight)
+    monkeypatch.setattr(gp_api, "today_eat", lambda: t_midnight.date())
+    monkeypatch.setattr(att_api, "now_eat", lambda: t_midnight)
+    monkeypatch.setattr(att_api, "today_eat", lambda: t_midnight.date())
+    monkeypatch.setattr(att_svc, "now_eat", lambda: t_midnight)
+
+    dash_mid = client.get("/api/v1/guard-portal/dashboard", headers=g_headers)
+    assert dash_mid.status_code == 200, dash_mid.text
+    assert dash_mid.json()["today_shift"]["is_clocked_in"] is True
+
+    # Attempting to clock in again at 02:00 AM returns 400 (still clocked in) and keeps shift open
+    dup_mid = client.post("/api/v1/attendance/clock-in", headers=g_headers)
+    assert dup_mid.status_code == 400
+
+    # At 06:18 AM on Nov 30 (past 06:10 grace): auto-closes Nov 29 shift cleanly;
+    # dashboard marks shift_completed=True and clock-in at 06:18 AM is rejected (400)
+    t_morn = datetime(2026, 11, 30, 6, 18, 0)
+    monkeypatch.setattr(gp_api, "now_eat", lambda: t_morn)
+    monkeypatch.setattr(gp_api, "today_eat", lambda: t_morn.date())
+    monkeypatch.setattr(att_api, "now_eat", lambda: t_morn)
+    monkeypatch.setattr(att_api, "today_eat", lambda: t_morn.date())
+    monkeypatch.setattr(att_svc, "now_eat", lambda: t_morn)
+
+    dash_morn = client.get("/api/v1/guard-portal/dashboard", headers=g_headers)
+    assert dash_morn.status_code == 200, dash_morn.text
+    ts = dash_morn.json()["today_shift"]
+    assert ts["is_clocked_in"] is False
+    assert ts["shift_completed"] is True
+
+    res_blocked = client.post("/api/v1/attendance/clock-in", headers=g_headers)
+    assert res_blocked.status_code == 400
+
+    # Inject a legacy 0.0h closed record on Nov 30 to verify roster grid & payroll ignore it
+    db.add(Attendance(
+        guard_id=guard.id,
+        site_id=guard.primary_site_id,
+        shift_id=night_shift.id,
+        shift_date=date(2026, 11, 30),
+        actual_clock_in=datetime(2026, 11, 30, 6, 18, 38),
+        actual_clock_out=datetime(2026, 11, 30, 6, 18, 48),
+        regular_hours=0.0,
+        overtime_hours=0.0,
+        status="PRESENT",
+    ))
+    db.commit()
+
+    grid_res = client.get("/api/v1/roster/grid?year=2026&month=11", headers=admin_headers)
+    assert grid_res.status_code == 200
+    g_row = next(r for r in grid_res.json()["rows"] if r["guard_id"] == guard.id)
+    present_days_in_grid = sum(1 for c in g_row["cells"].values() if c["attendance_status"] == "PRESENT")
+    assert present_days_in_grid == 2, f"Expected 2 present days, got {present_days_in_grid}"
+
+    period = db.query(PayrollPeriod).filter(PayrollPeriod.year == 2026, PayrollPeriod.month == 11).first()
+    if not period:
+        period = PayrollPeriod(
+            year=2026,
+            month=11,
+            period_name="November 2026 NightTest",
+            start_date=date(2026, 11, 1),
+            end_date=date(2026, 11, 30),
+            status="OPEN",
+        )
+        db.add(period)
+        db.commit()
+        db.refresh(period)
+    run_res = client.post(f"/api/v1/payroll/{period.id}/calculate?as_of_date=2026-11-30", headers=admin_headers)
+    assert run_res.status_code == 200, run_res.text
+    pay_rec = db.query(PayrollRecord).filter(
+        PayrollRecord.payroll_period_id == period.id,
+        PayrollRecord.guard_id == guard.id,
+    ).first()
+    assert pay_rec is not None
+    assert pay_rec.days_worked == 2
+    assert pay_rec.off_day_deduction == 0.0
+    assert pay_rec.net_pay > 0.0
+
+
+def test_two_days_worked_on_month_end_shows_positive_net_pay(client, db):
+    """
+    On month end (e.g. Nov 30), a worker with 2 worked shifts (out of 26 working days)
+    must receive positive Net Pay without full-month off-day deductions wiping pay to KES 0,
+    unless explicit deductions (like a large Salary Advance) exceed earned pay.
+    A worker with 0 worked days incurs 0 statutory and 0 off-day deductions.
+    """
+    from application.backend.app.models.salary_advance import SalaryAdvance
+
+    admin_headers = _get_admin_headers(client)
+    site = db.query(Site).first()
+    shift = db.query(Shift).first()
+    uid = uuid.uuid4().hex[:6].upper()
+
+    g_two = Guard(
+        employee_number=f"TWO-{uid}",
+        full_name="Two Days Earner",
+        phone=f"0712{uid[:6]}",
+        national_id=f"TID-{uid}",
+        basic_salary=15000.0,
+        primary_site_id=site.id if site else 1,
+        shift_id=shift.id if shift else 1,
+        hire_date=date(2026, 11, 25),
+        status="ACTIVE",
+    )
+    g_adv = Guard(
+        employee_number=f"ADV-{uid}",
+        full_name="Heavy Advance Guard",
+        phone=f"0713{uid[:6]}",
+        national_id=f"AID-{uid}",
+        basic_salary=15000.0,
+        primary_site_id=site.id if site else 1,
+        shift_id=shift.id if shift else 1,
+        hire_date=date(2026, 11, 1),
+        status="ACTIVE",
+    )
+    g_zero = Guard(
+        employee_number=f"ZRO-{uid}",
+        full_name="Zero Days Guard",
+        phone=f"0714{uid[:6]}",
+        national_id=f"ZID-{uid}",
+        basic_salary=15000.0,
+        primary_site_id=site.id if site else 1,
+        shift_id=shift.id if shift else 1,
+        hire_date=date(2026, 11, 1),
+        status="ACTIVE",
+    )
+    db.add_all([g_two, g_adv, g_zero])
+    db.commit()
+    db.refresh(g_two)
+    db.refresh(g_adv)
+    db.refresh(g_zero)
+
+    for g in (g_two, g_adv):
+        for d_num in (28, 29):
+            db.add(Attendance(
+                guard_id=g.id,
+                site_id=g.primary_site_id,
+                shift_id=g.shift_id,
+                shift_date=date(2026, 11, d_num),
+                actual_clock_in=datetime(2026, 11, d_num, 6, 0),
+                actual_clock_out=datetime(2026, 11, d_num, 18, 0),
+                regular_hours=12.0,
+                overtime_hours=0.0,
+                status="PRESENT",
+            ))
+
+    period = PayrollPeriod(
+        year=2026,
+        month=11,
+        period_name=f"November 2026 2Day {uid}",
+        start_date=date(2026, 11, 1),
+        end_date=date(2026, 11, 30),
+        status="OPEN",
+    )
+    db.add(period)
+    db.commit()
+    db.refresh(period)
+
+    db.add(SalaryAdvance(
+        advance_reference=f"ADV-2DAY-{uid}",
+        advance_type="GUARD",
+        guard_id=g_adv.id,
+        amount=3000.0,
+        disbursement_date=date(2026, 11, 20),
+        status="APPROVED",
+        reason="Emergency advance exceeding 2-day net",
+    ))
+    db.commit()
+
+    calc_res = client.post(f"/api/v1/payroll/{period.id}/calculate?as_of_date=2026-11-30", headers=admin_headers)
+    assert calc_res.status_code == 200, calc_res.text
+
+    rec_two = db.query(PayrollRecord).filter_by(payroll_period_id=period.id, guard_id=g_two.id).first()
+    rec_adv = db.query(PayrollRecord).filter_by(payroll_period_id=period.id, guard_id=g_adv.id).first()
+    rec_zero = db.query(PayrollRecord).filter_by(payroll_period_id=period.id, guard_id=g_zero.id).first()
+
+    # 1. Worker with 2 days (no advance) sees positive Net Pay and 0 off-day deduction
+    assert rec_two.days_worked == 2
+    assert rec_two.off_day_deduction == 0.0
+    assert rec_two.basic_pay == pytest.approx(round(2.0 * (15000.0 / 26.0), 2), 0.05)
+    assert rec_two.net_pay > 700.0
+
+    # 2. Worker with 2 days whose 3,000 advance exceeds earned pay gets Net Pay = 0
+    assert rec_adv.days_worked == 2
+    assert rec_adv.off_day_deduction == 0.0
+    assert rec_adv.net_pay == 0.0
+
+    # 3. Worker with 0 days has 0 gross, 0 statutory, 0 off-day, 0 net
+    assert rec_zero.days_worked == 0
+    assert rec_zero.gross_pay == 0.0
+    assert rec_zero.nssf_deduction == 0.0
+    assert rec_zero.shif_deduction == 0.0
+    assert rec_zero.off_day_deduction == 0.0
+    assert rec_zero.net_pay == 0.0
+
+

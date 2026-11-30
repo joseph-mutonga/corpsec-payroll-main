@@ -26,6 +26,11 @@ from application.backend.app.models.off_day import GuardOffDaySchedule, OffDayAl
 from application.backend.app.models.roster import RosterAssignment
 from application.backend.app.models.payroll import PayrollPeriod
 from application.backend.app.api.v1.attendance import auto_close_past_unclosed_shifts, is_guard_under_supervisor
+from application.backend.app.services.attendance_service import (
+    get_active_open_attendance,
+    get_night_shift_morning_block_reason,
+    resolve_effective_shift_date,
+)
 from application.backend.app.schemas.off_day import GuardOffDayScheduleCreate, GuardOffDayScheduleResponse
 
 router = APIRouter(prefix="/supervisors", tags=["Supervisor Management"])
@@ -514,7 +519,8 @@ def get_supervisor_guards_attendance(
             continue
         seen.add(g.id)
 
-        att = db.query(Attendance).filter(
+        active_open = get_active_open_attendance(db, g.id, as_of=now_eat()) if target_date == today_eat() else None
+        att = active_open or db.query(Attendance).filter(
             Attendance.guard_id == g.id,
             Attendance.shift_date == target_date
         ).first()
@@ -687,24 +693,20 @@ def supervisor_guard_clock_in(
     today = today_eat()
     now = now_eat()
 
-    # 1. Automatically close any stale unclosed shifts from previous days
+    # 1. Automatically close genuinely expired unclosed shifts from previous days
     auto_close_past_unclosed_shifts(db, guard.id, today)
 
-    # 2. Check if guard already has an active clock-in for TODAY
-    today_active = db.query(Attendance).filter(
-        Attendance.guard_id == guard.id,
-        Attendance.shift_date == today,
-        Attendance.actual_clock_in.isnot(None),
-        Attendance.actual_clock_out.is_(None)
-    ).first()
-    if today_active:
+    # 2. Check if guard already has an active open clock-in (including overnight shift)
+    active_open = get_active_open_attendance(db, guard.id, as_of=now)
+    if active_open:
         raise HTTPException(
             status_code=400,
-            detail=f"Guard '{guard.full_name}' is already clocked in today at {today_active.actual_clock_in.strftime('%H:%M')}."
+            detail=f"Guard '{guard.full_name}' is already clocked in at {active_open.actual_clock_in.strftime('%H:%M')}."
         )
 
     resolved_shift_id = guard.shift_id
     shift_duration = 12.0
+    s_obj = None
     if resolved_shift_id:
         s_obj = db.query(Shift).filter(Shift.id == resolved_shift_id).first()
         if s_obj and s_obj.duration_hours:
@@ -713,15 +715,17 @@ def supervisor_guard_clock_in(
         first_shift = db.query(Shift).first()
         if not first_shift:
             raise HTTPException(status_code=400, detail="No shifts configured in the database.")
+        s_obj = first_shift
         resolved_shift_id = first_shift.id
         if first_shift.duration_hours:
             shift_duration = first_shift.duration_hours
 
+    eff_shift_date = resolve_effective_shift_date(now, s_obj)
     resolved_site_id = guard.primary_site_id
 
     att = db.query(Attendance).filter(
         Attendance.guard_id == guard.id,
-        Attendance.shift_date == today
+        Attendance.shift_date == eff_shift_date
     ).first()
 
     if not att:
@@ -729,7 +733,7 @@ def supervisor_guard_clock_in(
             guard_id=guard.id,
             shift_id=resolved_shift_id,
             site_id=resolved_site_id,
-            shift_date=today,
+            shift_date=eff_shift_date,
             actual_clock_in=now,
             actual_clock_out=None,
             status="PRESENT",

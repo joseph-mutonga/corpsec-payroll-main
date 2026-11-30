@@ -217,6 +217,123 @@ def scan_pre_payroll_anomalies(db: Session, start_date: date, end_date: date, gu
     return anomalies
 
 
+def parse_shift_time(val: Optional[str]) -> Optional[time]:
+    """Parse HH:MM or HH:MM:SS string into a time object."""
+    if not val:
+        return None
+    try:
+        parts = [int(p) for p in str(val).strip().split(":")]
+        if len(parts) >= 2:
+            return time(parts[0] % 24, parts[1] % 60, parts[2] % 60 if len(parts) > 2 else 0)
+    except Exception:
+        pass
+    return None
+
+
+def is_overnight_shift(shift_obj: Optional[Shift]) -> bool:
+    """Return True if the shift crosses midnight (e.g. 18:00 to 06:00)."""
+    if not shift_obj:
+        return False
+    start_t = parse_shift_time(getattr(shift_obj, "start_time", None))
+    end_t = parse_shift_time(getattr(shift_obj, "end_time", None))
+    if start_t is not None and end_t is not None:
+        return end_t <= start_t
+    return bool(getattr(shift_obj, "is_night_shift", False))
+
+
+def resolve_effective_shift_date(event_dt: datetime, shift_obj: Optional[Shift]) -> date:
+    """
+    Resolve the logical shift_date for a clock event.
+    For an overnight shift (e.g. 18:00 -> 06:00), timestamps between 00:00 and the
+    morning end_time belong to yesterday's shift start date, NOT a second calendar day.
+    """
+    ev_naive = to_eat_naive(event_dt)
+    if shift_obj and is_overnight_shift(shift_obj):
+        start_t = parse_shift_time(getattr(shift_obj, "start_time", None))
+        end_t = parse_shift_time(getattr(shift_obj, "end_time", None))
+        if start_t is not None and end_t is not None and end_t <= start_t:
+            if ev_naive.time() < end_t:
+                return ev_naive.date() - timedelta(days=1)
+    return ev_naive.date()
+
+
+def get_night_shift_morning_block_reason(
+    db: Session,
+    guard_id: int,
+    now_dt: datetime,
+    shift_obj: Optional[Shift],
+) -> Optional[str]:
+    """
+    Prevent accidental morning clock-ins right after a night shift (18:00 - 06:00) finishes
+    or hours before the evening shift begins.
+    """
+    if not shift_obj or not is_overnight_shift(shift_obj):
+        return None
+    start_t = parse_shift_time(getattr(shift_obj, "start_time", None))
+    end_t = parse_shift_time(getattr(shift_obj, "end_time", None))
+    if start_t is None or end_t is None or end_t > start_t:
+        return None
+
+    ev_naive = to_eat_naive(now_dt)
+    ev_date = ev_naive.date()
+    early_open_dt = datetime.combine(ev_date, start_t) - timedelta(hours=4)
+    morning_end_dt = datetime.combine(ev_date, end_t)
+
+    if ev_naive < morning_end_dt or ev_naive >= early_open_dt:
+        return None
+
+    return (
+        f"Your {shift_obj.name} ({start_t.strftime('%H:%M')} - {end_t.strftime('%H:%M')}) "
+        f"is an overnight shift. Daytime clock-in is closed; tonight's shift opens from {early_open_dt.strftime('%H:%M')} EAT."
+    )
+
+
+def get_active_open_attendance(
+    db: Session,
+    guard_id: int,
+    as_of: Optional[datetime] = None,
+) -> Optional[Attendance]:
+    """
+    Return the guard's currently active unclosed attendance record (including
+    overnight night shifts started yesterday that are still in progress after midnight).
+    """
+    now = to_eat_naive(as_of) if as_of else now_eat()
+    open_records = db.query(Attendance).filter(
+        Attendance.guard_id == guard_id,
+        Attendance.actual_clock_in.isnot(None),
+        Attendance.actual_clock_out.is_(None),
+    ).order_by(Attendance.shift_date.desc(), Attendance.id.desc()).all()
+
+    for att in open_records:
+        if att.shift_date == now.date():
+            return att
+        s_obj = db.query(Shift).filter(Shift.id == att.shift_id).first() if att.shift_id else None
+        shift_end_dt, _ = compute_shift_end_datetime(
+            shift_date=att.shift_date,
+            shift_obj=s_obj,
+            actual_clock_in=att.actual_clock_in,
+        )
+        if now < shift_end_dt + timedelta(minutes=10):
+            return att
+    return None
+
+
+def is_worked_attendance_record(att: Optional[Attendance]) -> bool:
+    """
+    True when an attendance record represents an actual worked/present shift.
+    Excludes completed accidental quick clock-in/out taps (< 6 minutes / 0.1h).
+    """
+    if not att:
+        return False
+    if att.status not in ("PRESENT", "LATE", "OVERTIME") and att.actual_clock_in is None:
+        return False
+    if att.actual_clock_in is not None and att.actual_clock_out is not None:
+        total_hrs = float(att.regular_hours or 0.0) + float(att.overtime_hours or 0.0)
+        if total_hrs < 0.1:
+            return False
+    return True
+
+
 def compute_shift_end_datetime(
     shift_date: date,
     shift_obj: Optional[Shift],
