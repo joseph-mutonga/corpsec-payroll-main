@@ -433,3 +433,61 @@ def test_staff_suspension_and_pdf_dossier_lifecycle(client):
     # Verify staff member no longer exists
     get_del = client.get(f"/api/v1/staff/{staff_id}", headers=admin_headers)
     assert get_del.status_code == 404
+
+
+def test_delete_supervisor_with_linked_records(client, db):
+    """Deleting a Supervisor who has assigned sites, guards, off-days, reports, chat & sessions must return 200 JSON without FK errors."""
+    from datetime import datetime, timedelta
+    from sqlalchemy import text
+    from application.backend.app.models.site import Site
+    from application.backend.app.models.off_day import GuardOffDaySchedule, OffDayAllowance
+    from application.backend.app.models.supervisor_report import SupervisorReport
+    from application.backend.app.models.team_message import TeamMessage
+    from application.backend.app.models.user_session import UserSession
+    from application.backend.app.models.email_otp import EmailOTP
+
+    # Enable strict FK checking in SQLite to mirror MySQL production FK enforcement
+    db.execute(text("PRAGMA foreign_keys = ON;"))
+    db.commit()
+    try:
+        admin_headers = get_admin_headers(client)
+        sup_resp = client.post(
+            "/api/v1/staff",
+            json={
+                "email": "del.sup@corpsec.co.ke",
+                "full_name": "Delete Me Supervisor",
+                "phone": "0788112233",
+                "role": "SUPERVISOR",
+                "password": "Password123!",
+            },
+            headers=admin_headers,
+        )
+        assert sup_resp.status_code == 201
+        sup_id = sup_resp.json()["id"]
+
+        guard = db.query(Guard).first()
+        site = db.query(Site).first()
+        assert guard is not None and site is not None
+        guard.supervisor_id = sup_id
+        site.supervisor_id = sup_id
+        db.add(UserSession(user_id=sup_id, is_active=False))
+        db.add(EmailOTP(user_id=sup_id, email="del.sup@corpsec.co.ke", otp_code="123456", expires_at=datetime.now() + timedelta(minutes=5), is_used=True))
+        db.add(TeamMessage(user_id=sup_id, sender_name="Delete Me Supervisor", sender_role="SUPERVISOR", message="Check-in msg"))
+        db.add(GuardOffDaySchedule(guard_id=guard.id, supervisor_id=sup_id, year=2026, month=12, off_date=date(2026, 12, 15)))
+        db.add(OffDayAllowance(guard_id=guard.id, year=2026, month=12, days_allowed=4, set_by_user_id=sup_id))
+        db.add(SupervisorReport(reference_number="SUP-DEL-001", supervisor_id=sup_id, site_id=site.id, title="Inspection", file_name="a.pdf", file_path="uploads/a.pdf"))
+        db.commit()
+
+        del_res = client.delete(f"/api/v1/staff/{sup_id}", headers=admin_headers)
+        assert del_res.status_code == 200, del_res.text
+        assert "successfully removed" in del_res.json()["message"]
+
+        db.expire_all()
+        assert db.query(User).filter(User.id == sup_id).first() is None
+        assert db.query(Guard).filter(Guard.id == guard.id).first().supervisor_id is None
+        assert db.query(Site).filter(Site.id == site.id).first().supervisor_id is None
+    finally:
+        db.execute(text("PRAGMA foreign_keys = OFF;"))
+        db.commit()
+        from application.backend.app.core.database import engine
+        engine.dispose()

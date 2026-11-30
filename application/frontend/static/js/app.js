@@ -1355,9 +1355,13 @@ function updateUserProfileDisplay(userData) {
     if (addSupBtn) addSupBtn.style.display = 'none';
   }
 
+  if (isFinRestricted) {
+    try { setPayrollMetricsZero(); } catch (e) {}
+  }
+
   // Adjust for SUPERVISOR
   if (roleUpper === 'SUPERVISOR') {
-    const adminOnlyTabs = ['ai-assistant', 'payroll', 'payments', 'salary-advances', 'statutory', 'settings', 'audit', 'documents', 'staff', 'sites', 'shifts', 'invoices', 'clients', 'assets', 'company-history', 'expenses'];
+    const adminOnlyTabs = ['ai-assistant', 'reports', 'payroll', 'payments', 'salary-advances', 'statutory', 'settings', 'audit', 'documents', 'staff', 'sites', 'shifts', 'invoices', 'clients', 'assets', 'company-history', 'expenses'];
     adminOnlyTabs.forEach(tab => {
       const navItem = document.querySelector(`.nav-item[onclick="switchTab('${tab}')"]`);
       if (navItem) navItem.style.display = 'none';
@@ -1545,8 +1549,8 @@ function switchTab(tabId, updateHistory = true) {
   tabId = normalizeTabId(tabId);
   const user = getLoggedInUser();
   const userRoleUp = (user && user.role ? user.role : '').toUpperCase();
-  const finRestrictedTabs = ['payroll', 'payments', 'salary-advances', 'statutory', 'staff', 'audit', 'documents', 'invoices', 'clients', 'assets', 'company-history', 'expenses', 'settings'];
-  if (user && (userRoleUp === 'SUPERVISOR' || isOperationalManagerUser(user)) && (finRestrictedTabs.includes(tabId) || (isOperationalManagerUser(user) && tabId === 'reports'))) {
+  const finRestrictedTabs = ['reports', 'payroll', 'payments', 'salary-advances', 'statutory', 'staff', 'audit', 'documents', 'invoices', 'clients', 'assets', 'company-history', 'expenses', 'settings'];
+  if (user && (userRoleUp === 'SUPERVISOR' || isOperationalManagerUser(user)) && finRestrictedTabs.includes(tabId)) {
     showToast('Access Denied: Financial, payroll, and system-admin modules are restricted.', 'danger');
     tabId = 'dashboard';
   }
@@ -4726,6 +4730,10 @@ function closeAnomaliesModal() {
 let currentPayrollRecordsCache = [];
 
 async function loadPayrollReview(targetPeriodId = null) {
+  if (isFinancialRestrictedUser()) {
+    setPayrollMetricsZero();
+    return;
+  }
   try {
     const res = await apiFetch('/payroll/periods');
     const periods = await res.json();
@@ -9945,8 +9953,14 @@ async function deleteStaffAccountRecord(userId, email) {
   }
   try {
     const res = await apiFetch(`/staff/${userId}`, { method: 'DELETE' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Failed to delete');
+    const rawText = await res.text();
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch (_) {
+      data = { detail: rawText || `Server error (${res.status})` };
+    }
+    if (!res.ok) throw new Error(data.detail || `Failed to delete (${res.status})`);
     showToast(data.message || 'Staff information deleted successfully from the system.', 'success');
     await loadStaffMembers();
   } catch (e) {

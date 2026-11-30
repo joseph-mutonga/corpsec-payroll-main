@@ -260,6 +260,33 @@ def delete_staff_member(
         except Exception:
             pass
 
+    # Cleanly detach or cascade every foreign key referencing users.id so deletion never hits FK IntegrityError
+    from application.backend.app.core.database import Base
+    purge_owned_tables = {
+        "user_sessions",
+        "email_otps",
+        "team_messages",
+        "team_chat_reads",
+        "queue_members",
+        "agent_statuses",
+        "call_notes",
+    }
+    db.flush()
+    for tbl in Base.metadata.sorted_tables:
+        if tbl.name in ("users", "staff_documents"):
+            continue
+        user_fk_cols = [
+            col for col in tbl.columns
+            if any(fk.column.table.name == "users" for fk in col.foreign_keys)
+        ]
+        for col in user_fk_cols:
+            if col.nullable:
+                db.execute(tbl.update().where(col == user_id).values({col.name: None}))
+            elif tbl.name in purge_owned_tables:
+                db.execute(tbl.delete().where(col == user_id))
+            else:
+                db.execute(tbl.update().where(col == user_id).values({col.name: admin.id}))
+
     db.delete(staff_user)
 
     audit = AuditLog(
