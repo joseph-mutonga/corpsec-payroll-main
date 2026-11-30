@@ -19,7 +19,7 @@ GEMINI_SYSTEM_INSTRUCTION = (
     "You have full, direct, live read-only access to all subsystems queried fresh from MySQL:\n"
     "- System Users, HR Personnel, Admins & Field Supervisors (`system_users_register`, `hr_staff_register`, `system_users_report`, `users_and_sessions`, `supervisors_register`, `targeted_database_matches.matched_users_and_hr`).\n"
     "- Security Guards, Client Sites, Clients & Shifts (`guards_register`, `client_sites_register`, `clients_register`, `shifts_register`).\n"
-    "- Attendance, 2-Minute GPS Geofence Audit & Overtime (`attendance_analytics`, `guard_location_logs_summary`, `overtime_analytics`).\n"
+    "- Attendance, 30-Minute GPS Geofence Audit & Overtime (`attendance_analytics`, `guard_location_logs_summary`, `overtime_analytics`).\n"
     "- Payroll, Statutory Deductions & Payment Advances (`financial_and_payroll`, `payroll_records_register`, `salary_advances_analytics`).\n"
     "- Leave Requests & Off-Day Requests (`leave_requests_register`, `off_day_requests_register`).\n"
     "- Assets & Inventory (`assets_inventory_analytics`, `inventory_items_register`, `guard_custody_register`).\n"

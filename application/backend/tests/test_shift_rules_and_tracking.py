@@ -1124,3 +1124,75 @@ def test_two_days_worked_on_month_end_shows_positive_net_pay(client, db):
     assert rec_zero.net_pay == 0.0
 
 
+def test_30min_gps_interval_offline_sync_and_duration(client, db):
+    """
+    Verify offline-queued 30-minute GPS location pings (e.g. clock-in at 06:00 -> pings at 06:30, 07:00)
+    sync cleanly when back online and compute 30-minute out-of-site duration per AUTO_30MIN ping.
+    """
+    guard_headers = _get_guard_headers(client, "CS-00452", "Guard@123456")
+    admin_headers = _get_admin_headers(client)
+    guard = db.query(Guard).filter(Guard.employee_number == "CS-00452").first()
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first()
+    site.latitude = -1.286389
+    site.longitude = 36.817223
+    db.commit()
+
+    shift_day = date(2026, 11, 27)
+    att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=guard.shift_id,
+        shift_date=shift_day,
+        actual_clock_in=datetime(2026, 11, 27, 6, 0, 0),
+        actual_clock_out=datetime(2026, 11, 27, 18, 0, 0),
+        regular_hours=12.0,
+        status="PRESENT",
+    )
+    db.add(att)
+    db.commit()
+    db.refresh(att)
+
+    pings = [
+        {
+            "latitude": -1.286400,
+            "longitude": 36.817223,
+            "accuracy": 10.0,
+            "recorded_at": "2026-11-27T06:30:00+03:00",
+            "offline_queued": True,
+            "attendance_id": att.id,
+            "source": "AUTO_30MIN",
+        },
+        {
+            "latitude": -1.278000,
+            "longitude": 36.817223,
+            "accuracy": 12.0,
+            "recorded_at": "2026-11-27T07:00:00+03:00",
+            "offline_queued": True,
+            "attendance_id": att.id,
+            "source": "AUTO_30MIN",
+        },
+        {
+            "latitude": -1.278100,
+            "longitude": 36.817223,
+            "accuracy": 11.0,
+            "recorded_at": "2026-11-27T07:30:00+03:00",
+            "offline_queued": True,
+            "attendance_id": att.id,
+            "source": "AUTO_30MIN",
+        },
+    ]
+
+    res = client.post("/api/v1/attendance/location-ping", json={"pings": pings}, headers=guard_headers)
+    assert res.status_code == 200, res.text
+    assert res.json()["saved"] == 3
+    assert res.json()["out_of_site_count"] == 2
+
+    audit_res = client.get("/api/v1/attendance/geofence-audit?status_filter=OUT_OF_SITE", headers=admin_headers)
+    assert audit_res.status_code == 200
+    entry = next((a for a in audit_res.json() if a["guard_id"] == guard.id and a["attendance_id"] == att.id), None)
+    assert entry is not None
+    assert entry["out_of_site_pings"] == 2
+    assert entry["out_of_site_duration_minutes"] == 60
+
+
+

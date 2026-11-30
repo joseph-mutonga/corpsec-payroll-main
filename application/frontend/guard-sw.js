@@ -8,7 +8,7 @@
  * - API security: Strict bypass for /api/* (never caches auth/OTP/payroll/personal data).
  */
 
-const GUARD_SW_VERSION = '20261129_v7';
+const GUARD_SW_VERSION = '20261130_v9';
 const GUARD_SHELL_CACHE = `corpsec-guard-shell-${GUARD_SW_VERSION}`;
 const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
 const GUARD_SYNC_TAG = 'corpsec-guard-sync';
@@ -193,7 +193,7 @@ async function flushOfflineQueuesInSW() {
       }
     }
 
-    // 2. Upload offline 2-minute GPS pings in chronological batches
+    // 2. Upload offline 30-minute GPS pings in chronological batches
     for (let i = 0; i < rawLocations.length; i += 50) {
       const batch = rawLocations.slice(i, i + 50);
       const cleanPings = batch.map((p) => ({
@@ -202,7 +202,7 @@ async function flushOfflineQueuesInSW() {
         accuracy: p.accuracy,
         recorded_at: p.recorded_at,
         offline_queued: true,
-        source: p.source || 'AUTO_2MIN',
+        source: p.source || 'AUTO_30MIN',
       }));
       try {
         const res = await fetch(`${apiBase}/attendance/location-ping`, {

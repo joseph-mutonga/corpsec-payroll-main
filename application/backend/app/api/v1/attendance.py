@@ -139,7 +139,7 @@ def _record_gps_log(
         recorded_at=rec_at,
         synced_at=server_now,
         offline_queued=bool(offline_queued),
-        source=(source or "AUTO_2MIN")[:32],
+        source=(source or "AUTO_30MIN")[:32],
     )
     db.add(log_entry)
     return log_entry
@@ -575,7 +575,7 @@ class LocationPingItem(BaseModel):
     recorded_at: Optional[datetime] = None
     offline_queued: bool = False
     attendance_id: Optional[int] = None
-    source: str = "AUTO_2MIN"
+    source: str = "AUTO_30MIN"
 
 
 class LocationPingRequest(BaseModel):
@@ -586,7 +586,7 @@ class LocationPingRequest(BaseModel):
     recorded_at: Optional[datetime] = None
     offline_queued: bool = False
     attendance_id: Optional[int] = None
-    source: str = "AUTO_2MIN"
+    source: str = "AUTO_30MIN"
 
 
 class GuardLocationLogResponse(BaseModel):
@@ -744,7 +744,7 @@ def record_guard_location_pings(
     guard_user: User = Depends(require_guard)
 ):
     """
-    Record periodic (2-minute) guard GPS location pings — supports single online pings
+    Record periodic (30-minute) guard GPS location pings — supports single online pings
     and chronological batch uploads queued while the guard's phone was offline.
     """
     guard = db.query(Guard).filter(Guard.id == guard_user.guard_id).first()
@@ -794,7 +794,7 @@ def record_guard_location_pings(
             rec_at=rec_at,
             server_now=server_now,
             offline_queued=bool(item.offline_queued),
-            source=(item.source or "AUTO_2MIN"),
+            source=(item.source or "AUTO_30MIN"),
             threshold_meters=threshold_m,
         )
         if not log_entry:
@@ -1119,7 +1119,7 @@ def get_geofence_audit_queue(
         latest_dist = round(float(last_log.distance_meters), 1) if last_log.distance_meters is not None else max_dist
 
         out_count = len(out_pings)
-        out_mins = out_count * 2
+        out_mins = sum(2 if (p.source or "").upper() == "AUTO_2MIN" else 30 for p in out_pings)
         if out_count > 0:
             geo_status = "OUT_OF_SITE"
         elif dists:

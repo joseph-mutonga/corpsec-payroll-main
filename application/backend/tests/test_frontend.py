@@ -254,6 +254,19 @@ def test_company_wide_invoicing_ui(client):
     assert "cachedInvoiceCompanies" in js_text
 
 
+def test_30min_location_interval_frontend_hooks(client):
+    html = client.get("/").text
+    assert "30-Min GPS Audit" in html
+    assert "30-minute GPS tracking" in html
+
+    portal_js = client.get("/static/js/portal.js").text
+    assert "const LOCATION_PING_INTERVAL_MS = 1800000;" in portal_js
+    assert "AUTO_30MIN" in portal_js
+
+    sw_js = client.get("/guard-sw.js").text
+    assert "AUTO_30MIN" in sw_js
+
+
 
 
 

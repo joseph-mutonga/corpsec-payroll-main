@@ -51,7 +51,7 @@ function getCachedShiftSnapshot(userId) {
   }
 }
 
-const LOCATION_PING_INTERVAL_MS = 120000; // 2 minutes
+const LOCATION_PING_INTERVAL_MS = 1800000; // 30 minutes
 const LOCATION_WATCHDOG_CHECK_MS = 15000; // 15s drift-tolerant check against sleep/throttling
 const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
 const GUARD_SYNC_TAG = 'corpsec-guard-sync';
@@ -261,7 +261,7 @@ function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
     const gpsInfo = (latest.latitude != null && latest.longitude != null)
       ? `GPS ±${latest.accuracy || 0}m`
       : 'No GPS';
-    const pingNote = locQueue.length > 0 ? ` + ${locQueue.length} 2-min GPS ping(s)` : '';
+    const pingNote = locQueue.length > 0 ? ` + ${locQueue.length} 30-min GPS ping(s)` : '';
     el.style.display = 'block';
     el.style.background = '#FFFBEB';
     el.style.borderColor = '#FDE68A';
@@ -274,7 +274,7 @@ function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
     el.style.background = '#FFFBEB';
     el.style.borderColor = '#FDE68A';
     el.style.color = '#92400E';
-    el.textContent = `📡 ${locQueue.length} offline 2-minute GPS trail point(s) saved on device. Will upload automatically as soon as internet reconnects.`;
+    el.textContent = `📡 ${locQueue.length} offline 30-minute GPS trail point(s) saved on device. Will upload automatically as soon as internet reconnects.`;
     return;
   }
   el.style.display = 'none';
@@ -548,7 +548,7 @@ async function captureAndSendLocationPing() {
     accuracy: gps.accuracy,
     recorded_at: gps.recorded_at,
     offline_queued: !navigator.onLine || getOfflineClockQueue().length > 0,
-    source: 'AUTO_2MIN',
+    source: 'AUTO_30MIN',
   };
 
   if (!navigator.onLine || getOfflineClockQueue().length > 0) {
@@ -627,7 +627,7 @@ async function syncOfflineLocationQueue({ skipClockPrecheck = false } = {}) {
         accuracy: p.accuracy,
         recorded_at: p.recorded_at,
         offline_queued: true,
-        source: p.source || 'AUTO_2MIN',
+        source: p.source || 'AUTO_30MIN',
       }));
       try {
         const res = await apiFetch('/attendance/location-ping', {

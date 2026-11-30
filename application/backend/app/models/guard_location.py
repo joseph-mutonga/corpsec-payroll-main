@@ -6,7 +6,7 @@ from application.backend.app.core.timezone import now_eat
 
 
 class GuardLocationLog(Base):
-    """Stores periodic (2-minute) satellite GPS location pings from guards, including offline-queued uploads."""
+    """Stores periodic (30-minute) satellite GPS location pings from guards, including offline-queued uploads."""
 
     __tablename__ = "guard_location_logs"
 
@@ -29,7 +29,7 @@ class GuardLocationLog(Base):
     recorded_at = Column(DateTime, nullable=False, index=True)
     synced_at = Column(DateTime, default=now_eat, nullable=False)
     offline_queued = Column(Boolean, default=False, nullable=False)
-    source = Column(String(32), default="AUTO_2MIN", nullable=False)
+    source = Column(String(32), default="AUTO_30MIN", nullable=False)
 
     guard = relationship("Guard", foreign_keys=[guard_id])
     attendance = relationship("Attendance", foreign_keys=[attendance_id])

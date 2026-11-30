@@ -1,11 +1,11 @@
-const CACHE_NAME = 'corpsec-auto-update-v42';
+const CACHE_NAME = 'corpsec-auto-update-v43';
 const APP_SHELL = [
   '/',
   '/version.json',
   '/manifest.json',
   '/portal-sw.js',
   '/static/css/styles.css?v=20261128_v2',
-  '/static/js/app.js?v=20261128_v3',
+  '/static/js/app.js?v=20261130_v13',
   '/static/js/silent-updater.js?v=20261128_v2',
   '/static/js/call-center.js?v=20261128_v3',
   '/static/css/call-center.css?v=20261128_v2',

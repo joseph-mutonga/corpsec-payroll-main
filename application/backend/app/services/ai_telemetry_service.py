@@ -650,7 +650,7 @@ class AITelemetryService:
                 if rep and rep.get("found") and rep.get("total_items_issued", 0) > 0:
                     results["matched_guard_custody"].append(rep)
 
-        # 12b. Guard Geofence & 2-Minute GPS Location Trail search
+        # 12b. Guard Geofence & 30-Minute GPS Location Trail search
         geo_tokens = {"gps", "location", "geofence", "perimeter", "out", "site", "ping", "pings", "trail", "distance", "coordinates", "map", "tracking"}
         has_geo_intent = any(t in geo_tokens for t in tokens)
         recent_gps = (
@@ -790,7 +790,7 @@ class AITelemetryService:
 
     @staticmethod
     def _collect_geofence_and_tracking(db: Session) -> Dict[str, Any]:
-        """Collects live 2-minute GPS ping and 500m geofence alert statistics from guard_location_logs."""
+        """Collects live 30-minute GPS ping and 500m geofence alert statistics from guard_location_logs."""
         total_pings = db.query(GuardLocationLog).count()
         out_of_site_count = db.query(GuardLocationLog).filter(GuardLocationLog.geofence_status == "OUT_OF_SITE").count()
         pending_review_count = db.query(GuardLocationLog).filter(GuardLocationLog.audit_status == "PENDING_REVIEW").count()
@@ -1408,7 +1408,7 @@ class AITelemetryService:
             } for exp in expenses_all
         ]
 
-        # Geofence & 2-min GPS location pings summary
+        # Geofence & 30-min GPS location pings summary
         guard_location_logs_summary = cls._collect_geofence_and_tracking(db)
 
         # Off-day requests register

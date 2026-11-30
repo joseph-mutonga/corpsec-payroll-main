@@ -3765,7 +3765,7 @@ function updateGeofenceThresholdLabels(thresholdMeters) {
   const subEl = document.getElementById('geo-subtitle-threshold');
   if (subEl) subEl.innerText = `${thresh}m`;
   const badgeEl = document.getElementById('geo-perimeter-badge');
-  if (badgeEl) badgeEl.innerText = `${thresh}m Site Perimeter • 2-Min GPS Audit`;
+  if (badgeEl) badgeEl.innerText = `${thresh}m Site Perimeter • 30-Min GPS Audit`;
   const btnOut = document.getElementById('geo-filter-out');
   if (btnOut) btnOut.innerText = `🚨 Out of Site (>${thresh}m)`;
   const btnIn = document.getElementById('geo-filter-within');
@@ -3943,7 +3943,7 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
       const distTxt = p.distance_meters != null ? `${Math.round(p.distance_meters)}m` : '—';
       const accTxt = p.accuracy != null ? `±${Math.round(p.accuracy)}m` : '—';
       const coordUrl = `https://maps.google.com/?q=${p.latitude},${p.longitude}`;
-      const srcTxt = `${escapeHtml(p.source || 'AUTO_2MIN')}${p.offline_queued ? ' (Offline Sync)' : ''}`;
+      const srcTxt = `${escapeHtml(p.source || 'AUTO_30MIN')}${p.offline_queued ? ' (Offline Sync)' : ''}`;
       return `
         <tr>
           <td>${escapeHtml(formatKenyaTime(p.recorded_at))}</td>
