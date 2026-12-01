@@ -5516,6 +5516,13 @@ async function loadPayments(selectedPeriodId = null) {
       return;
     }
 
+    const canEditScheduleSalary = !isFinancialRestrictedUser();
+    const escAttrJs = (val) => String(val || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+    const buildEditSalaryBtn = (recordId, guardName, empNo, amount, channel) => {
+      if (!canEditScheduleSalary || !recordId) return '';
+      return `<button type="button" class="btn btn-secondary" style="padding:3px 8px; font-size:11px; color:#1D4ED8; border-color:#BFDBFE; background:#EFF6FF; font-weight:700;" onclick="openEditScheduleSalaryModal(${recordId}, '${escAttrJs(guardName)}', '${escAttrJs(empNo)}', ${Number(amount || 0)}, '${escAttrJs(channel)}')" title="Change payable salary for this period">✏️ Edit Salary</button>`;
+    };
+
     recon.bank_items.forEach(item => {
       const tr = document.createElement('tr');
       const statusBadge = (item.is_paid || isPaid)
@@ -5537,9 +5544,12 @@ async function loadPayments(selectedPeriodId = null) {
         <td><b style="color:#0F172A;">KES ${accruedPay.toLocaleString('en-KE', { minimumFractionDigits: 2 })}</b></td>
         <td>${statusBadge}</td>
         <td>
-          <button type="button" class="btn btn-secondary" style="padding:3px 8px; font-size:11px; color:#B45309; border-color:#FCD34D; background:#FFFBEB; font-weight:700;" onclick="openHoldSalaryModal(${item.payroll_record_id}, '${escapeHtml(item.guard_name)}', '${escapeHtml(item.employee_number)}', ${item.amount})" title="Place monthly salary on hold">
-            ⏸️ Hold
-          </button>
+          <div style="display:flex; gap:4px; flex-wrap:wrap;">
+            ${buildEditSalaryBtn(item.payroll_record_id, item.guard_name, item.employee_number, accruedPay, 'Bank Transfer')}
+            <button type="button" class="btn btn-secondary" style="padding:3px 8px; font-size:11px; color:#B45309; border-color:#FCD34D; background:#FFFBEB; font-weight:700;" onclick="openHoldSalaryModal(${item.payroll_record_id}, '${escAttrJs(item.guard_name)}', '${escAttrJs(item.employee_number)}', ${item.amount})" title="Place monthly salary on hold">
+              ⏸️ Hold
+            </button>
+          </div>
         </td>
       `;
       tbody.appendChild(tr);
@@ -5566,9 +5576,12 @@ async function loadPayments(selectedPeriodId = null) {
         <td><b style="color:#0F172A;">KES ${accruedPay.toLocaleString('en-KE', { minimumFractionDigits: 2 })}</b></td>
         <td>${statusBadge}</td>
         <td>
-          <button type="button" class="btn btn-secondary" style="padding:3px 8px; font-size:11px; color:#B45309; border-color:#FCD34D; background:#FFFBEB; font-weight:700;" onclick="openHoldSalaryModal(${item.payroll_record_id}, '${escapeHtml(item.guard_name)}', '${escapeHtml(item.employee_number)}', ${item.amount})" title="Place monthly salary on hold">
-            ⏸️ Hold
-          </button>
+          <div style="display:flex; gap:4px; flex-wrap:wrap;">
+            ${buildEditSalaryBtn(item.payroll_record_id, item.guard_name, item.employee_number, accruedPay, 'M-Pesa')}
+            <button type="button" class="btn btn-secondary" style="padding:3px 8px; font-size:11px; color:#B45309; border-color:#FCD34D; background:#FFFBEB; font-weight:700;" onclick="openHoldSalaryModal(${item.payroll_record_id}, '${escAttrJs(item.guard_name)}', '${escAttrJs(item.employee_number)}', ${item.amount})" title="Place monthly salary on hold">
+              ⏸️ Hold
+            </button>
+          </div>
         </td>
       `;
       tbody.appendChild(tr);
@@ -5589,7 +5602,7 @@ async function loadPayments(selectedPeriodId = null) {
         <td><span class="badge" style="background:#FEF3C7; color:#92400E; font-weight:700;">${offDays}</span></td>
         <td><b style="color:#DC2626;">KES ${accruedPay.toLocaleString('en-KE', { minimumFractionDigits: 2 })}</b></td>
         <td><span class="badge badge-inactive" style="background:#F59E0B; color:white;">EXCLUDED</span></td>
-        <td><span style="font-size:11px; color:#94A3B8;">—</span></td>
+        <td>${buildEditSalaryBtn(item.payroll_record_id, item.guard_name, item.employee_number, accruedPay, item.payment_method || 'Unrouted') || '<span style="font-size:11px; color:#94A3B8;">—</span>'}</td>
       `;
       tbody.appendChild(tr);
     });
@@ -5615,9 +5628,12 @@ async function loadPayments(selectedPeriodId = null) {
               ${item.held_at ? String(item.held_at).substring(0, 10) : '—'}
             </td>
             <td>
-              <button type="button" class="btn btn-primary" style="padding:5px 12px; font-size:12px; background:#059669; border-color:#059669; font-weight:700; white-space:nowrap;" onclick="openReleaseSalaryHoldModal(${item.payroll_record_id}, '${escapeHtml(item.guard_name)}', '${escapeHtml(item.employee_number)}', ${item.amount}, '${escapeHtml(item.hold_reason || '')}')" title="Clear issue and release salary for payment">
-                ✅ Release Hold &amp; Pay
-              </button>
+              <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                ${buildEditSalaryBtn(item.payroll_record_id, item.guard_name, item.employee_number, item.amount, item.payment_method || 'On Hold')}
+                <button type="button" class="btn btn-primary" style="padding:5px 12px; font-size:12px; background:#059669; border-color:#059669; font-weight:700; white-space:nowrap;" onclick="openReleaseSalaryHoldModal(${item.payroll_record_id}, '${escAttrJs(item.guard_name)}', '${escAttrJs(item.employee_number)}', ${item.amount}, '${escAttrJs(item.hold_reason || '')}')" title="Clear issue and release salary for payment">
+                  ✅ Release Hold &amp; Pay
+                </button>
+              </div>
             </td>
           </tr>
         `).join('');
@@ -5824,6 +5840,83 @@ async function handleReleaseSalaryHoldSubmit(event) {
     showToast(err.message || 'Error releasing salary hold', 'danger');
   } finally {
     if (btn) { btn.disabled = false; btn.innerText = '✅ Release Hold & Approve for Payment'; }
+  }
+}
+
+function openEditScheduleSalaryModal(recordId, guardName, empNo, currentAmount, channel) {
+  const modal = document.getElementById('modal-edit-schedule-salary');
+  if (!modal) return;
+
+  const form = document.getElementById('form-edit-schedule-salary');
+  if (form) form.reset();
+
+  document.getElementById('edit-schedule-salary-record-id').value = recordId;
+  const guardInfo = document.getElementById('edit-schedule-salary-guard-info');
+  if (guardInfo) guardInfo.innerText = `${guardName} (${empNo})`;
+  const currentInfo = document.getElementById('edit-schedule-salary-current-info');
+  if (currentInfo) {
+    currentInfo.innerText = `Current Net Payable (${channel || 'Schedule'}): KES ${Number(currentAmount || 0).toLocaleString('en-KE', { minimumFractionDigits: 2 })}`;
+  }
+  const amtInput = document.getElementById('edit-schedule-salary-amount');
+  if (amtInput) amtInput.value = Number(currentAmount || 0).toFixed(2);
+  const reasonEl = document.getElementById('edit-schedule-salary-reason');
+  if (reasonEl) reasonEl.value = '';
+  const baseCb = document.getElementById('edit-schedule-salary-update-base');
+  if (baseCb) baseCb.checked = false;
+
+  modal.style.display = 'flex';
+}
+
+function closeEditScheduleSalaryModal() {
+  const modal = document.getElementById('modal-edit-schedule-salary');
+  if (modal) modal.style.display = 'none';
+}
+
+async function handleEditScheduleSalarySubmit(event) {
+  event.preventDefault();
+  const recordId = document.getElementById('edit-schedule-salary-record-id')?.value;
+  const amountVal = parseFloat(document.getElementById('edit-schedule-salary-amount')?.value);
+  const reason = (document.getElementById('edit-schedule-salary-reason')?.value || '').trim();
+  const updateGuardBase = Boolean(document.getElementById('edit-schedule-salary-update-base')?.checked);
+
+  if (Number.isNaN(amountVal) || amountVal < 0) {
+    showToast('Please enter a valid non-negative salary amount.', 'warning');
+    return;
+  }
+  if (!reason) {
+    showToast('Please enter a reason for modifying this salary.', 'warning');
+    return;
+  }
+
+  const btn = document.getElementById('btn-submit-edit-schedule-salary');
+  if (btn) { btn.disabled = true; btn.innerText = 'Saving...'; }
+
+  try {
+    const res = await apiFetch(`/payments/records/${recordId}/salary`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        net_pay: amountVal,
+        reason,
+        update_guard_basic_salary: updateGuardBase,
+        guard_basic_salary: updateGuardBase ? amountVal : null,
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `Failed to update salary (HTTP ${res.status})`);
+    }
+    showToast(data.message || 'Payment schedule salary updated successfully.', 'success');
+    closeEditScheduleSalaryModal();
+    await loadPayments();
+    if (updateGuardBase && typeof loadGuards === 'function' && (cachedGuards || []).length > 0) {
+      await loadGuards();
+    }
+  } catch (err) {
+    console.error('handleEditScheduleSalarySubmit error:', err);
+    showToast(err.message || 'Error updating salary in Payment Schedules', 'danger');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerText = '💾 Save New Salary'; }
   }
 }
 
@@ -18174,6 +18267,9 @@ window.handleHoldSalarySubmit = handleHoldSalarySubmit;
 window.openReleaseSalaryHoldModal = openReleaseSalaryHoldModal;
 window.closeReleaseSalaryHoldModal = closeReleaseSalaryHoldModal;
 window.handleReleaseSalaryHoldSubmit = handleReleaseSalaryHoldSubmit;
+window.openEditScheduleSalaryModal = openEditScheduleSalaryModal;
+window.closeEditScheduleSalaryModal = closeEditScheduleSalaryModal;
+window.handleEditScheduleSalarySubmit = handleEditScheduleSalarySubmit;
 window.openDamageDeductionForIncident = openDamageDeductionForIncident;
 window.openHoldSalaryForIncident = openHoldSalaryForIncident;
 

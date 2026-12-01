@@ -123,3 +123,17 @@ class HoldSalaryRequest(BaseModel):
 
 class ReleaseHoldRequest(BaseModel):
     resolution_notes: Optional[str] = Field(None, description="Notes on how the issue was resolved")
+
+
+class UpdateScheduleSalaryRequest(BaseModel):
+    net_pay: float = Field(..., ge=0.0, description="Updated net salary payable for this disbursement period (KES)")
+    reason: str = Field(..., min_length=2, description="Reason for modifying the salary in Payment Schedules")
+    update_guard_basic_salary: Optional[bool] = Field(
+        False,
+        description="If true, also updates the guard's permanent basic_salary profile"
+    )
+    guard_basic_salary: Optional[float] = Field(
+        None,
+        ge=0.0,
+        description="Optional permanent monthly basic salary override when update_guard_basic_salary is true"
+    )

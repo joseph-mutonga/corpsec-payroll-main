@@ -5,8 +5,9 @@ from datetime import date
 import openpyxl
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.payroll import PayrollPeriod, PayrollRecord
-from application.backend.app.models.user import User
+from application.backend.app.models.user import User, UserRole
 from application.backend.app.models.audit import AuditLog
+from application.backend.app.core.security import create_access_token, get_password_hash
 from application.backend.app.services.payment_service import (
     validate_kenyan_phone,
     validate_bank_details,
@@ -368,4 +369,105 @@ def test_current_month_unpaid_payment_schedule_visibility(client, db):
         assert item["payment_status"] == "UNPAID"
         assert item["amount"] > 0
         assert item["mpesa_number"]
+
+
+def _role_headers(db, email: str, role: UserRole, full_name: str, phone: str) -> dict:
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        user = User(
+            email=email,
+            password_hash=get_password_hash("SchedPass123!"),
+            full_name=full_name,
+            role=role.value,
+            phone=phone,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    return {"Authorization": f"Bearer {create_access_token(str(user.id))}"}
+
+
+def test_hr_and_admin_can_update_salary_in_payment_schedules(client, db, setup_payment_test_data):
+    period_id = setup_payment_test_data
+    admin_headers = get_admin_headers(client)
+    hr_headers = _role_headers(db, "hr.sched@corpsec.co.ke", UserRole.HR, "HR Schedule", "0711770011")
+    opmgr_headers = _role_headers(
+        db, "opmgr.sched@corpsec.co.ke", UserRole.OPERATIONAL_MANAGER, "Ops Schedule", "0711770022"
+    )
+    sup_headers = _role_headers(db, "sup.sched@corpsec.co.ke", UserRole.SUPERVISOR, "Sup Schedule", "0711770033")
+    guard_headers = get_guard_headers(client)
+
+    bank_res = client.get(f"/api/v1/payments/bank/{period_id}", headers=admin_headers)
+    assert bank_res.status_code == 200
+    bank_item = next(it for it in bank_res.json()["items"] if it["employee_number"] == "CS-90001")
+    rec_id_bank = bank_item["payroll_record_id"]
+
+    # Non-HR/Admin roles are forbidden
+    for h in (opmgr_headers, sup_headers, guard_headers):
+        deny = client.put(
+            f"/api/v1/payments/records/{rec_id_bank}/salary",
+            json={"net_pay": 22500.0, "reason": "Unauthorized attempt"},
+            headers=h,
+        )
+        assert deny.status_code == 403
+
+    # HR updates Bank salary for this period only
+    hr_upd = client.put(
+        f"/api/v1/payments/records/{rec_id_bank}/salary",
+        json={"net_pay": 23500.0, "reason": "HR agreed salary adjustment", "update_guard_basic_salary": False},
+        headers=hr_headers,
+    )
+    assert hr_upd.status_code == 200, hr_upd.text
+    assert hr_upd.json()["net_pay"] == 23500.0
+    assert hr_upd.json()["guard_basic_salary_updated"] is False
+
+    # Verify reconciliation and Bank schedule reflect updated salary (23500 + 19000 = 42500)
+    recon_after_hr = client.get(f"/api/v1/payments/reconciliation/{period_id}", headers=hr_headers)
+    assert recon_after_hr.status_code == 200
+    assert recon_after_hr.json()["total_bank_amount"] == 42500.0
+    assert recon_after_hr.json()["is_reconciled"] is True
+
+    # System Admin updates M-Pesa record AND persists guard basic_salary
+    mpesa_res = client.get(f"/api/v1/payments/mpesa/{period_id}", headers=admin_headers)
+    mpesa_item = next(it for it in mpesa_res.json()["items"] if it["employee_number"] == "CS-90002")
+    rec_id_mpesa = mpesa_item["payroll_record_id"]
+
+    adm_upd = client.put(
+        f"/api/v1/payments/records/{rec_id_mpesa}/salary",
+        json={"net_pay": 21250.0, "reason": "System Admin promotion raise", "update_guard_basic_salary": True},
+        headers=admin_headers,
+    )
+    assert adm_upd.status_code == 200, adm_upd.text
+    assert adm_upd.json()["net_pay"] == 21250.0
+    assert adm_upd.json()["guard_basic_salary_updated"] is True
+    assert adm_upd.json()["guard_basic_salary"] == 21250.0
+
+    db.expire_all()
+    guard2 = db.query(Guard).filter(Guard.id == mpesa_item["guard_id"]).first()
+    assert guard2 is not None and guard2.basic_salary == 21250.0
+    audit = db.query(AuditLog).filter(
+        AuditLog.action == "UPDATE_SCHEDULE_SALARY",
+        AuditLog.target_id == str(rec_id_mpesa),
+    ).first()
+    assert audit is not None
+
+
+def test_edit_schedule_salary_frontend_modal_and_hooks(client):
+    html_res = client.get("/")
+    assert html_res.status_code == 200
+    html = html_res.text
+    assert "app.js?v=20261201_v27" in html
+    assert 'id="modal-edit-schedule-salary"' in html
+    assert 'id="edit-schedule-salary-amount"' in html
+    assert 'id="edit-schedule-salary-reason"' in html
+    assert 'id="edit-schedule-salary-update-base"' in html
+
+    js_res = client.get("/static/js/app.js?v=20261201_v27")
+    assert js_res.status_code == 200
+    js = js_res.text
+    assert "openEditScheduleSalaryModal" in js
+    assert "handleEditScheduleSalarySubmit" in js
+    assert "/payments/records/${recordId}/salary" in js
+    assert "window.openEditScheduleSalaryModal = openEditScheduleSalaryModal;" in js
+
 

@@ -5,9 +5,10 @@ from sqlalchemy.orm import Session
 
 from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr
 from application.backend.app.models.payroll import PayrollPeriod, PayrollRecord
+from application.backend.app.models.guard import Guard
 from application.backend.app.models.user import User
 from application.backend.app.models.audit import AuditLog
-from application.backend.app.schemas.payroll import HoldSalaryRequest, ReleaseHoldRequest
+from application.backend.app.schemas.payroll import HoldSalaryRequest, ReleaseHoldRequest, UpdateScheduleSalaryRequest
 from application.backend.app.services.payment_service import build_payment_schedules_and_reconciliation, mask_sensitive_account
 from application.backend.app.services.excel_service import (
     generate_bank_schedule_excel,
@@ -333,6 +334,73 @@ def release_salary_hold(
         "released_by": rec.released_by,
         "released_at": rec.released_at,
         "release_notes": rec.release_notes
+    }
+
+
+@router.put("/records/{record_id}/salary")
+@router.patch("/records/{record_id}/salary")
+def update_schedule_salary(
+    record_id: int,
+    payload: UpdateScheduleSalaryRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin_or_hr)
+):
+    """
+    Allow HR Manager or System Admin to update an employee's payable salary directly
+    within Payment Schedules (updating disbursement exports, reconciliation totals, and
+    optionally the guard's permanent basic_salary profile).
+    """
+    rec = db.query(PayrollRecord).filter(PayrollRecord.id == record_id).first()
+    if not rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payroll record not found")
+
+    previous_net = round(float(rec.net_pay or 0.0), 2)
+    new_net = round(float(payload.net_pay), 2)
+    delta = round(new_net - previous_net, 2)
+
+    rec.net_pay = new_net
+    rec.accrued_payable = new_net
+    rec.gross_pay = round(max(0.0, new_net + float(rec.total_deductions or 0.0)), 2)
+    rec.basic_pay = round(max(0.0, float(rec.basic_pay or 0.0) + delta), 2)
+
+    guard = db.query(Guard).filter(Guard.id == rec.guard_id).first()
+    previous_base = float(guard.basic_salary) if (guard and guard.basic_salary is not None) else None
+    updated_base = previous_base
+    if payload.update_guard_basic_salary and guard:
+        target_base = payload.guard_basic_salary if payload.guard_basic_salary is not None else new_net
+        updated_base = round(float(target_base), 2)
+        guard.basic_salary = updated_base
+        guard.updated_at = datetime.now()
+
+    reason_text = payload.reason.strip()
+    audit_entry = AuditLog(
+        user_id=admin.id,
+        user_name=admin.email,
+        role=admin.role,
+        action="UPDATE_SCHEDULE_SALARY",
+        target_entity="PayrollRecord",
+        target_id=str(record_id),
+        old_values=f"Net Pay: KES {previous_net:,.2f}" + (f" | Guard Base: KES {previous_base:,.2f}" if previous_base is not None else ""),
+        new_values=f"Net Pay: KES {new_net:,.2f}" + (f" | Guard Base: KES {updated_base:,.2f}" if (payload.update_guard_basic_salary and updated_base is not None) else ""),
+        reason=reason_text
+    )
+    db.add(audit_entry)
+    db.commit()
+    db.refresh(rec)
+
+    guard_label = f"{guard.full_name} ({guard.employee_number})" if guard else f"Guard #{rec.guard_id}"
+    return {
+        "success": True,
+        "message": f"Updated salary for {guard_label} to KES {new_net:,.2f}.",
+        "record_id": rec.id,
+        "payroll_period_id": rec.payroll_period_id,
+        "guard_id": rec.guard_id,
+        "previous_net_pay": previous_net,
+        "net_pay": rec.net_pay,
+        "gross_pay": rec.gross_pay,
+        "basic_pay": rec.basic_pay,
+        "guard_basic_salary_updated": bool(payload.update_guard_basic_salary and guard),
+        "guard_basic_salary": updated_base,
     }
 
 

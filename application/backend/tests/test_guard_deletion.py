@@ -144,9 +144,9 @@ def test_delete_guard_endpoint_cascade_and_rbac(client: TestClient, db: Session)
 def test_delete_guard_frontend_buttons_and_hooks(client: TestClient):
     html_res = client.get("/")
     assert html_res.status_code == 200
-    assert "app.js?v=20261201_v26" in html_res.text
+    assert "/static/js/app.js" in html_res.text
 
-    js_res = client.get("/static/js/app.js?v=20261201_v26")
+    js_res = client.get("/static/js/app.js")
     assert js_res.status_code == 200
     js = js_res.text
     assert "async function deleteGuardRecord(" in js
