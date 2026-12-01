@@ -35,6 +35,7 @@ class User(Base):
     
     guard_id = Column(Integer, ForeignKey("guards.id", use_alter=True, name="fk_users_guard_id"), nullable=True)
     
+    activated_at = Column(DateTime, nullable=True)
     last_login = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.now, nullable=False)
     updated_at = Column(DateTime, default=datetime.datetime.now, onupdate=datetime.datetime.now, nullable=False)

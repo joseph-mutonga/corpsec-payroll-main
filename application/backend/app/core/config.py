@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     SMTP_FROM: str = "CorpSec Security <no-reply@corpsec.co.ke>"
     SMTP_TLS: bool = True
     OTP_EXPIRE_MINUTES: int = 5
+    GUARD_ACCESS_LINK_EXPIRE_HOURS: int = 48
+    GUARD_PORTAL_PUBLIC_URL: Optional[str] = None
     RESEND_API_KEY: Optional[str] = None
     SENDGRID_API_KEY: Optional[str] = None
     REDIS_URL: Optional[str] = None

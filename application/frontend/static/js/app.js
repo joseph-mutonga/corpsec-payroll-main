@@ -1254,6 +1254,10 @@ function updateUserProfileDisplay(userData) {
     const latePanelEl = document.getElementById('panel-habitual-lateness');
     if (latePanelEl) latePanelEl.style.display = 'none';
   }
+  const bulkLinksBtn = document.getElementById('btn-bulk-guard-links');
+  if (bulkLinksBtn) {
+    bulkLinksBtn.style.display = canViewHabitualLate ? 'inline-flex' : 'none';
+  }
   const navAnon = document.getElementById('nav-item-anonymous');
   if (navAnon) {
     navAnon.style.display = isAdminUser ? 'flex' : 'none';
@@ -1697,7 +1701,10 @@ function switchTab(tabId, updateHistory = true) {
   if (tabId === 'statutory') loadStatutoryRates();
   if (tabId === 'audit') loadAuditLogs();
   if (tabId === 'settings') loadSettings();
-  if (tabId === 'supervisors') loadSupervisors();
+  if (tabId === 'supervisors') {
+    loadSupervisors();
+    loadGuardLoginLinksTable();
+  }
   if (tabId === 'supervisor-reports') loadSupervisorReports();
   if (tabId === 'documents') loadCompanyDocuments();
   if (tabId === 'guard-documents') loadGuardDocumentsWorkspace();
@@ -2716,6 +2723,18 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
       <div id="guard-file-welfare-container" style="font-size:12.5px;">Loading guard welfare &amp; disciplinary records...</div>
     </div>
 
+    <!-- Card: GUARD LOGIN ACCESS -->
+    <div class="profile-card" id="guard-file-login-access-card" style="margin-top:24px; border:1px solid #C7D2FE; background:linear-gradient(135deg, #F8FAFC 0%, #FFFFFF 100%);">
+      <div class="profile-card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+          <h2 class="profile-card-title">🔗 GUARD LOGIN ACCESS</h2>
+          <div style="font-size:12px; color:#64748B;">Personal single-use self-activation link, status, last login &amp; WhatsApp / SMS sharing controls.</div>
+        </div>
+        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;" onclick="openGuardAccessHistoryModal(${g.id})">🕒 View Access History</button>
+      </div>
+      <div id="guard-file-login-access-body" style="font-size:12.5px; padding-top:6px;">Loading guard login access details...</div>
+    </div>
+
     ${!isFinancialHidden ? `
     <!-- Card 4: Compensation & Statutory Compliance + Monthly Payroll History -->
     <div class="profile-card">
@@ -3022,6 +3041,7 @@ async function viewGuardFile(guardId) {
       body.innerHTML = html;
     }
     loadSingleGuardFileDocumentsAndWelfare(guardId).catch(() => {});
+    loadSingleGuardLoginAccessCard(guardId).catch(() => {});
 
     const mainContainer = document.querySelector('.content-container');
     if (mainContainer && mainContainer.scrollTo) {
@@ -8085,12 +8105,18 @@ async function handleAddGuardSubmit(e) {
     }
 
     closeAddGuardModal();
+    if (data.access_link && data.access_link.activation_url) {
+      storeSessionGuardLink(data.id, data.access_link);
+    }
     if (typeof showToast === 'function') {
-      showToast(`✅ Guard '${data.full_name}' (${data.employee_number}) registered successfully!`, 'success');
+      showToast(`✅ Guard '${data.full_name}' (${data.employee_number}) registered! Personal activation link generated.`, 'success');
     } else {
       alert(`✅ Guard '${data.full_name}' (${data.employee_number}) registered successfully!`);
     }
     await loadGuards();
+    if (data.access_link && data.access_link.activation_url) {
+      openShareGuardLinkModal(data.id, data.access_link, true);
+    }
   } catch (err) {
     if (typeof showToast === 'function') {
       showToast('Error registering guard: ' + err.message, 'danger');
@@ -11431,6 +11457,10 @@ async function downloadInvoicePdf(invoiceId) {
     window.URL.revokeObjectURL(downloadUrl);
     showToast('✅ Invoice PDF downloaded successfully!', 'success');
   } catch (err) {
+    showToast(err.message || 'Failed to download invoice PDF', 'danger');
+  }
+}
+
 window.loadInvoices = loadInvoices;
 window.debounceInvoiceSearch = debounceInvoiceSearch;
 window.openGenerateInvoiceModal = openGenerateInvoiceModal;
@@ -20308,3 +20338,592 @@ window.saveHabitualLatenessRules = saveHabitualLatenessRules;
 window.openEscalateLatecomerModal = openEscalateLatecomerModal;
 window.closeEscalateLatecomerModal = closeEscalateLatecomerModal;
 window.submitEscalateLatecomerToAdmin = submitEscalateLatecomerToAdmin;
+
+/* ==========================================================================
+   UNIQUE GUARD LOGIN ACCESS LINKS & SELF-ACTIVATION MANAGEMENT
+   ========================================================================== */
+const _SESSION_GUARD_LINKS_KEY = 'corpsec_session_guard_links_v1';
+let _cachedGuardLoginLinks = [];
+let _supLinksDebounceTimer = null;
+let _activeShareModalContext = null;
+
+function _getSessionGuardLinksMap() {
+  try {
+    const raw = sessionStorage.getItem(_SESSION_GUARD_LINKS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function storeSessionGuardLink(guardId, linkMeta) {
+  if (!guardId || !linkMeta || !linkMeta.activation_url) return;
+  try {
+    const map = _getSessionGuardLinksMap();
+    map[String(guardId)] = {
+      id: linkMeta.id || null,
+      activation_url: linkMeta.activation_url,
+      expires_at: linkMeta.expires_at || null,
+      whatsapp: linkMeta.whatsapp || null,
+      stored_at: Date.now()
+    };
+    sessionStorage.setItem(_SESSION_GUARD_LINKS_KEY, JSON.stringify(map));
+  } catch (e) { }
+}
+
+function clearSessionGuardLink(guardId) {
+  try {
+    const map = _getSessionGuardLinksMap();
+    delete map[String(guardId)];
+    sessionStorage.setItem(_SESSION_GUARD_LINKS_KEY, JSON.stringify(map));
+  } catch (e) { }
+}
+
+function getSessionGuardLink(guardId, latestLinkId = null) {
+  const map = _getSessionGuardLinksMap();
+  const entry = map[String(guardId)];
+  if (!entry || !entry.activation_url) return null;
+  if (latestLinkId && entry.id && Number(entry.id) !== Number(latestLinkId)) {
+    return null;
+  }
+  return entry;
+}
+
+function _formatAccessDateTime(iso) {
+  if (!iso) return '—';
+  try {
+    return String(iso).replace('T', ' ').slice(0, 16) + ' EAT';
+  } catch (e) {
+    return String(iso);
+  }
+}
+
+function _buildAccessStatusBadge(statusCode, isActivated) {
+  const st = String(statusCode || '').toUpperCase();
+  if (isActivated || st === 'USED' || st === 'ACTIVATED') {
+    return '<span class="badge" style="background:#DCFCE7; color:#166534; font-weight:700;">Activated</span>';
+  }
+  if (st === 'PENDING_ACTIVATION') {
+    return '<span class="badge" style="background:#FEF3C7; color:#92400E; font-weight:700;">Pending Activation (Active Link)</span>';
+  }
+  if (st === 'EXPIRED') {
+    return '<span class="badge" style="background:#FFEDD5; color:#9A3412; font-weight:700;">Expired</span>';
+  }
+  if (st === 'REVOKED') {
+    return '<span class="badge" style="background:#FEE2E2; color:#991B1B; font-weight:700;">Revoked</span>';
+  }
+  return '<span class="badge" style="background:#F1F5F9; color:#475569;">Not Issued</span>';
+}
+
+function _formatKenyanWhatsAppMsg(guardName, urlText) {
+  return (
+    `Hello ${guardName},\n\n` +
+    `Welcome to CorpSec Security Services.\n\n` +
+    `Your personal guard account access link is ready.\n\n` +
+    `Click the link below to activate your account and access your guard dashboard:\n\n` +
+    `${urlText}\n\n` +
+    `Please activate your account and create your password.\n\n` +
+    `For assistance, contact your supervisor.\n\n` +
+    `CorpSec Security Services.`
+  );
+}
+
+function _formatWaMeDigits(phoneStr) {
+  const raw = String(phoneStr || '').replace(/[^\d+]/g, '');
+  if (raw.startsWith('+254')) return raw.slice(1);
+  if (raw.startsWith('254') && raw.length >= 12) return raw;
+  if (raw.startsWith('0') && raw.length === 10) return '254' + raw.slice(1);
+  return raw.replace(/^\+/, '');
+}
+
+async function _resolveFreshOrSessionLink(guardId) {
+  const res = await apiFetch(`/guard-access-links/guard/${guardId}`);
+  const summary = res.ok ? await res.json() : null;
+  if (!summary) throw new Error('Unable to load guard access profile');
+  const latest = summary.latest_link || null;
+  const cached = latest ? getSessionGuardLink(guardId, latest.id) : null;
+  if (cached && cached.activation_url && summary.link_status === 'PENDING_ACTIVATION') {
+    return { summary, linkMeta: { ...latest, ...cached }, wasRegenerated: false };
+  }
+  // Issue fresh single-use cryptographic link since raw tokens are never stored in DB
+  const regRes = await apiFetch(`/guard-access-links/guard/${guardId}/regenerate`, { method: 'POST' });
+  const regData = await regRes.json().catch(() => ({}));
+  if (!regRes.ok) {
+    throw new Error(regData.detail || 'Could not generate activation link');
+  }
+  if (regData.access_link) storeSessionGuardLink(guardId, regData.access_link);
+  return { summary, linkMeta: regData.access_link, wasRegenerated: true };
+}
+
+async function loadSingleGuardLoginAccessCard(guardId) {
+  const container = document.getElementById('guard-file-login-access-body');
+  if (!container) return;
+
+  try {
+    const res = await apiFetch(`/guard-access-links/guard/${guardId}`);
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      container.innerHTML = `<div style="color:#64748B; padding:10px 0;">${escapeHtml(errData.detail || 'Guard Login Access unavailable for your role.')}</div>`;
+      return;
+    }
+    const d = await res.json();
+    const l = d.latest_link || {};
+    const cached = getSessionGuardLink(guardId, l.id);
+    const liveUrl = (cached && cached.activation_url && d.link_status === 'PENDING_ACTIVATION') ? cached.activation_url : '';
+    const displayLink = liveUrl || (l.masked_url || 'No active link issued yet');
+    const curUser = getLoggedInUser();
+    const isSup = Boolean(curUser && (curUser.role || '').toUpperCase() === 'SUPERVISOR');
+    const disableSupActivated = isSup && d.is_activated;
+
+    container.innerHTML = `
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-bottom:14px;">
+        <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px;">
+          <div style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase;">Guard Identity</div>
+          <div style="font-weight:800; color:#0F172A; margin-top:3px;">${escapeHtml(d.guard_name)}</div>
+          <div style="font-size:11.5px; color:#475569;">ID: <b>${escapeHtml(d.employee_number)}</b> • ${escapeHtml(d.phone_e164 || d.phone)}</div>
+        </div>
+        <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px;">
+          <div style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase;">Account Activation &amp; Link Status</div>
+          <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            ${d.is_activated
+              ? '<span class="badge" style="background:#DCFCE7; color:#166534;">Account Activated</span>'
+              : '<span class="badge" style="background:#FEF3C7; color:#92400E;">Pending Activation</span>'}
+            ${_buildAccessStatusBadge(d.link_status, d.is_activated)}
+          </div>
+          <div style="font-size:11px; color:#64748B; margin-top:4px;">Last Successful Login: <b>${escapeHtml(_formatAccessDateTime(d.last_login))}</b></div>
+        </div>
+        <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px;">
+          <div style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase;">Generation &amp; Expiration</div>
+          <div style="font-size:11.5px; color:#0F172A; margin-top:3px;"><b>Generated:</b> ${escapeHtml(_formatAccessDateTime(l.created_at))}</div>
+          <div style="font-size:11.5px; color:#0F172A;"><b>Expires:</b> ${escapeHtml(_formatAccessDateTime(l.expires_at))}</div>
+          <div style="font-size:11px; color:#64748B;"><b>Last Sent:</b> ${escapeHtml(l.last_sent_at ? (_formatAccessDateTime(l.last_sent_at) + (l.sent_via ? ' via ' + l.sent_via : '')) : 'Not sent yet')}</div>
+        </div>
+      </div>
+
+      <div style="background:#F8FAFC; border:1px solid #CBD5E1; border-radius:8px; padding:10px 12px; margin-bottom:12px;">
+        <div style="font-size:11px; font-weight:700; color:#475569; margin-bottom:4px;">Personal Access Link (${liveUrl ? 'Ready to Copy/Share' : 'SHA-256 Protected — click Copy/Share/Regenerate to issue a fresh single-use link'})</div>
+        <div style="font-family:monospace; font-size:12px; color:#1E40AF; word-break:break-all;">${escapeHtml(displayLink)}</div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" style="font-size:12px; padding:6px 12px;" ${disableSupActivated ? 'disabled title="Guard already activated"' : ''} onclick="copyGuardAccessLink(${d.guard_id})">📋 Copy Login Link</button>
+        <button type="button" class="btn btn-primary" style="font-size:12px; padding:6px 12px; background:#16A34A; border-color:#16A34A;" ${disableSupActivated ? 'disabled title="Guard already activated"' : ''} onclick="openShareGuardLinkModal(${d.guard_id})">💬 Share via WhatsApp</button>
+        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;" ${disableSupActivated ? 'disabled title="Guard already activated"' : ''} onclick="sendGuardAccessLinkSms(${d.guard_id})">📩 Send via SMS</button>
+        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;" ${disableSupActivated ? 'disabled title="Guard already activated"' : ''} onclick="regenerateGuardAccessLinkAction(${d.guard_id})">🔄 Regenerate Link</button>
+        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px; color:#B91C1C; border-color:#FCA5A5;" onclick="revokeGuardAccessLinkAction(${d.guard_id})">🛑 Revoke Link</button>
+        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;" onclick="openGuardAccessHistoryModal(${d.guard_id})">🕒 View Access History</button>
+      </div>
+    `;
+  } catch (err) {
+    container.innerHTML = `<div style="color:#DC2626;">Error loading login access card: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function debounceGuardLoginLinksLoad() {
+  if (_supLinksDebounceTimer) clearTimeout(_supLinksDebounceTimer);
+  _supLinksDebounceTimer = setTimeout(() => loadGuardLoginLinksTable(), 250);
+}
+
+async function loadGuardLoginLinksTable() {
+  const tbody = document.getElementById('sup-links-table-body');
+  if (!tbody) return;
+  const search = (document.getElementById('sup-links-search')?.value || '').trim();
+  const statusVal = document.getElementById('sup-links-status-filter')?.value || 'ALL';
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (statusVal && statusVal !== 'ALL') params.set('status', statusVal);
+
+  try {
+    const res = await apiFetch(`/guard-access-links?${params.toString()}`);
+    if (!res.ok) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:16px; color:#64748B;">Guard login links restricted or unavailable.</td></tr>';
+      return;
+    }
+    const data = await res.json();
+    const s = data.summary || {};
+    const actEl = document.getElementById('sup-links-kpi-activated');
+    const penEl = document.getElementById('sup-links-kpi-pending');
+    if (actEl) actEl.innerText = `${s.activated_count || 0} Activated`;
+    if (penEl) penEl.innerText = `${s.pending_activation_count || 0} Pending`;
+
+    const items = data.items || [];
+    _cachedGuardLoginLinks = items;
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:20px; color:#64748B;">No matching guards found in your authorized scope.</td></tr>';
+      return;
+    }
+
+    const curUser = getLoggedInUser();
+    const isSup = Boolean(curUser && (curUser.role || '').toUpperCase() === 'SUPERVISOR');
+
+    tbody.innerHTML = items.map(item => {
+      const disableShare = isSup && item.is_activated;
+      const lastLoginTxt = item.last_login ? _formatAccessDateTime(item.last_login) : 'Never logged in';
+      return `<tr>
+        <td><b>${escapeHtml(item.guard_name)}</b><div style="font-size:11px; color:#64748B;">${escapeHtml(item.site_name || 'Unassigned')}</div></td>
+        <td><code>${escapeHtml(item.employee_number)}</code></td>
+        <td>${escapeHtml(item.phone_e164 || item.phone)}</td>
+        <td>${_buildAccessStatusBadge(item.link_status, item.is_activated)}</td>
+        <td style="font-size:11.5px; color:#475569;">${escapeHtml(lastLoginTxt)}</td>
+        <td>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" onclick="viewGuardFile(${item.guard_id})">👁️ Profile</button>
+            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" ${disableShare ? 'disabled title="Guard already activated"' : ''} onclick="copyGuardAccessLink(${item.guard_id})">📋 Copy</button>
+            <button type="button" class="btn btn-primary" style="font-size:11px; padding:4px 8px; background:#16A34A; border-color:#16A34A;" ${disableShare ? 'disabled title="Guard already activated"' : ''} onclick="openShareGuardLinkModal(${item.guard_id})">💬 WhatsApp</button>
+            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" ${disableShare ? 'disabled title="Guard already activated"' : ''} onclick="sendGuardAccessLinkSms(${item.guard_id})">📩 SMS</button>
+            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" ${disableShare ? 'disabled title="Guard already activated"' : ''} onclick="regenerateGuardAccessLinkAction(${item.guard_id})">🔄 Resend</button>
+          </div>
+        </td>
+      </tr>`;
+    }).join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:16px; color:#DC2626;">${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+async function copyGuardAccessLink(guardId) {
+  try {
+    const { linkMeta } = await _resolveFreshOrSessionLink(guardId);
+    const url = linkMeta && linkMeta.activation_url ? linkMeta.activation_url : '';
+    if (!url) throw new Error('No activation URL returned');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(url).catch(() => {});
+    }
+    if (linkMeta.id) {
+      await apiFetch(`/guard-access-links/${linkMeta.id}/track-share`, {
+        method: 'POST',
+        body: JSON.stringify({ channel: 'MANUAL_COPY' })
+      }).catch(() => {});
+    }
+    showToast('📋 Personal guard activation link copied to clipboard!', 'success');
+    if (currentViewedGuard && Number(currentViewedGuard.id) === Number(guardId)) {
+      loadSingleGuardLoginAccessCard(guardId);
+    }
+    loadGuardLoginLinksTable();
+  } catch (err) {
+    showToast(err.message || 'Could not copy activation link', 'danger');
+  }
+}
+
+async function openShareGuardLinkModal(guardId, preloadedLinkMeta = null, justCreated = false) {
+  try {
+    let summary = null;
+    let linkMeta = preloadedLinkMeta;
+    if (linkMeta && linkMeta.activation_url) {
+      const sRes = await apiFetch(`/guard-access-links/guard/${guardId}`);
+      summary = sRes.ok ? await sRes.json() : (_cachedGuardLoginLinks.find(x => Number(x.guard_id) === Number(guardId)) || { guard_id: guardId, guard_name: 'Guard', employee_number: '', phone_e164: '' });
+    } else {
+      const resolved = await _resolveFreshOrSessionLink(guardId);
+      summary = resolved.summary;
+      linkMeta = resolved.linkMeta;
+    }
+
+    const modal = document.getElementById('modal-guard-access-share');
+    if (!modal) return;
+    _activeShareModalContext = {
+      guardId: Number(guardId),
+      linkId: linkMeta ? linkMeta.id : null,
+      guardName: summary.guard_name,
+      employeeNumber: summary.employee_number,
+      phoneE164: summary.phone_e164 || summary.phone || '',
+      activationUrl: linkMeta.activation_url
+    };
+
+    const titleEl = document.getElementById('ga-share-modal-title');
+    if (titleEl) {
+      titleEl.innerText = justCreated
+        ? '✅ Guard Registered — Personal Activation Link Ready'
+        : '💬 Review & Share Guard Activation Link';
+    }
+    const metaEl = document.getElementById('ga-share-guard-meta');
+    if (metaEl) {
+      metaEl.innerHTML = `<b>${escapeHtml(summary.guard_name)}</b> (${escapeHtml(summary.employee_number)}) • Site: ${escapeHtml(summary.site_name || 'Unassigned')}`;
+    }
+    const urlInp = document.getElementById('ga-share-url-input');
+    if (urlInp) urlInp.value = linkMeta.activation_url || '';
+    const phoneLbl = document.getElementById('ga-share-phone-label');
+    if (phoneLbl) phoneLbl.innerText = _activeShareModalContext.phoneE164 || 'No phone';
+    const msgEl = document.getElementById('ga-share-whatsapp-msg');
+    if (msgEl) msgEl.value = _formatKenyanWhatsAppMsg(summary.guard_name, linkMeta.activation_url);
+    const expEl = document.getElementById('ga-share-expiry-note');
+    if (expEl && linkMeta.expires_at) {
+      expEl.innerText = `Single-use link expires at ${_formatAccessDateTime(linkMeta.expires_at)}. Only SHA-256 hash is stored in the database.`;
+    }
+    modal.style.display = 'flex';
+  } catch (err) {
+    showToast(err.message || 'Unable to prepare sharing modal', 'danger');
+  }
+}
+
+function closeGuardAccessShareModal() {
+  const modal = document.getElementById('modal-guard-access-share');
+  if (modal) modal.style.display = 'none';
+  _activeShareModalContext = null;
+}
+
+async function copyShareModalLink() {
+  const urlInp = document.getElementById('ga-share-url-input');
+  const val = urlInp ? urlInp.value.trim() : '';
+  if (!val) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(val).catch(() => {});
+  }
+  if (_activeShareModalContext && _activeShareModalContext.linkId) {
+    await apiFetch(`/guard-access-links/${_activeShareModalContext.linkId}/track-share`, {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'MANUAL_COPY' })
+    }).catch(() => {});
+  }
+  showToast('📋 Personal activation link copied!', 'success');
+}
+
+async function launchWhatsAppShareFromModal() {
+  if (!_activeShareModalContext) return;
+  const msg = (document.getElementById('ga-share-whatsapp-msg')?.value || '').trim();
+  const digits = _formatWaMeDigits(_activeShareModalContext.phoneE164);
+  const waUrl = digits
+    ? `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`
+    : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  window.open(waUrl, '_blank', 'noopener,noreferrer');
+
+  if (_activeShareModalContext.linkId) {
+    await apiFetch(`/guard-access-links/${_activeShareModalContext.linkId}/track-share`, {
+      method: 'POST',
+      body: JSON.stringify({ channel: 'WHATSAPP_SHARE' })
+    }).catch(() => {});
+  }
+  showToast('WhatsApp window opened with prefilled activation message. Verify delivery in WhatsApp.', 'info');
+  loadGuardLoginLinksTable();
+  if (currentViewedGuard && Number(currentViewedGuard.id) === Number(_activeShareModalContext.guardId)) {
+    loadSingleGuardLoginAccessCard(_activeShareModalContext.guardId);
+  }
+}
+
+async function sendShareModalViaSms() {
+  if (!_activeShareModalContext) return;
+  const gid = _activeShareModalContext.guardId;
+  await sendGuardAccessLinkSms(gid);
+  closeGuardAccessShareModal();
+}
+
+async function sendGuardAccessLinkSms(guardId) {
+  try {
+    const res = await apiFetch(`/guard-access-links/guard/${guardId}/send-sms`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'SMS dispatch failed');
+    if (data.access_link) storeSessionGuardLink(guardId, data.access_link);
+    showToast(`📩 Fresh activation link sent via SMS (${data.provider || 'SMS Gateway'}) to ${data.guard_name}.`, 'success');
+    if (currentViewedGuard && Number(currentViewedGuard.id) === Number(guardId)) {
+      loadSingleGuardLoginAccessCard(guardId);
+    }
+    loadGuardLoginLinksTable();
+  } catch (err) {
+    showToast(err.message || 'Could not send activation SMS', 'danger');
+  }
+}
+
+async function regenerateGuardAccessLinkAction(guardId) {
+  try {
+    const res = await apiFetch(`/guard-access-links/guard/${guardId}/regenerate`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Regeneration failed');
+    if (data.access_link) storeSessionGuardLink(guardId, data.access_link);
+    showToast(`🔄 New single-use link generated for ${data.guard_name}. Previous unused links revoked.`, 'success');
+    if (currentViewedGuard && Number(currentViewedGuard.id) === Number(guardId)) {
+      await loadSingleGuardLoginAccessCard(guardId);
+    }
+    loadGuardLoginLinksTable();
+    openShareGuardLinkModal(guardId, data.access_link, false);
+  } catch (err) {
+    showToast(err.message || 'Could not regenerate link', 'danger');
+  }
+}
+
+async function revokeGuardAccessLinkAction(guardId) {
+  if (!confirm('Revoke all unused activation links for this guard? They will not be able to use any previously sent unactivated link.')) return;
+  try {
+    const res = await apiFetch(`/guard-access-links/guard/${guardId}/revoke`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Revocation failed');
+    clearSessionGuardLink(guardId);
+    showToast(`🛑 Revoked ${data.revoked_count || 0} pending activation link(s).`, 'success');
+    if (currentViewedGuard && Number(currentViewedGuard.id) === Number(guardId)) {
+      await loadSingleGuardLoginAccessCard(guardId);
+    }
+    loadGuardLoginLinksTable();
+  } catch (err) {
+    showToast(err.message || 'Could not revoke link', 'danger');
+  }
+}
+
+async function openGuardAccessHistoryModal(guardId) {
+  const modal = document.getElementById('modal-guard-access-history');
+  const body = document.getElementById('ga-history-modal-body');
+  const title = document.getElementById('ga-history-modal-title');
+  if (!modal || !body) return;
+  body.innerHTML = 'Loading access history...';
+  modal.style.display = 'flex';
+  try {
+    const res = await apiFetch(`/guard-access-links/guard/${guardId}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Could not load access history');
+    if (title) title.innerText = `🕒 Access History — ${data.guard_name} (${data.employee_number})`;
+
+    const links = data.history || [];
+    const audits = data.audit_events || [];
+    let html = `<h4 style="margin:0 0 8px 0; font-size:13px;">Generated Activation Links</h4>`;
+    html += links.length
+      ? `<table class="data-table" style="font-size:11.5px; margin-bottom:16px;"><thead><tr><th>Ref</th><th>Status</th><th>Generated</th><th>Expires</th><th>Used / Revoked</th><th>Sent Via</th></tr></thead><tbody>` +
+        links.map(l => `<tr>
+          <td><code>${escapeHtml(l.link_reference)}</code></td>
+          <td>${_buildAccessStatusBadge(l.status, l.status === 'USED')}</td>
+          <td>${escapeHtml(_formatAccessDateTime(l.created_at))}<br><span style="color:#64748B;">${escapeHtml(l.created_by_name || '')}</span></td>
+          <td>${escapeHtml(_formatAccessDateTime(l.expires_at))}</td>
+          <td>${l.used_at ? 'Used ' + escapeHtml(_formatAccessDateTime(l.used_at)) : (l.revoked_at ? 'Revoked ' + escapeHtml(_formatAccessDateTime(l.revoked_at)) : '—')}</td>
+          <td>${escapeHtml(l.sent_via || '—')}</td>
+        </tr>`).join('') + `</tbody></table>`
+      : `<div style="color:#64748B; margin-bottom:14px;">No activation links recorded yet.</div>`;
+
+    html += `<h4 style="margin:0 0 8px 0; font-size:13px;">Audit Events</h4>`;
+    html += audits.length
+      ? audits.map(a => `<div style="border-bottom:1px solid #F1F5F9; padding:6px 0; font-size:11.5px;">
+          <b>${escapeHtml(a.action)}</b> • ${escapeHtml(_formatAccessDateTime(a.timestamp))} by ${escapeHtml(a.actor || 'System')} (${escapeHtml(a.role || '')})
+          <div style="color:#475569;">${escapeHtml(a.reason || '')}</div>
+        </div>`).join('')
+      : `<div style="color:#64748B;">No access audit events logged yet.</div>`;
+
+    body.innerHTML = html;
+  } catch (err) {
+    body.innerHTML = `<div style="color:#DC2626;">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function closeGuardAccessHistoryModal() {
+  const modal = document.getElementById('modal-guard-access-history');
+  if (modal) modal.style.display = 'none';
+}
+
+async function openBulkGenerateLinksModal() {
+  const modal = document.getElementById('modal-bulk-guard-links');
+  const resWrap = document.getElementById('bulk-links-result-wrap');
+  if (!modal) return;
+  if (resWrap) {
+    resWrap.style.display = 'none';
+    resWrap.innerHTML = '';
+  }
+  modal.style.display = 'flex';
+  await loadBulkLinksCandidates();
+}
+
+function closeBulkGenerateLinksModal() {
+  const modal = document.getElementById('modal-bulk-guard-links');
+  if (modal) modal.style.display = 'none';
+}
+
+async function loadBulkLinksCandidates() {
+  const wrap = document.getElementById('bulk-links-candidates-wrap');
+  const onlyUnact = Boolean(document.getElementById('bulk-links-only-unactivated')?.checked);
+  if (!wrap) return;
+  wrap.innerHTML = 'Loading guards...';
+  try {
+    const q = onlyUnact ? '?status=PENDING' : '';
+    const res = await apiFetch(`/guard-access-links${q}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Could not load guards');
+    const items = data.items || [];
+    if (!items.length) {
+      wrap.innerHTML = '<div style="text-align:center; padding:12px; color:#059669; font-weight:600;">✅ All active guards have already activated their accounts!</div>';
+      return;
+    }
+    wrap.innerHTML = `
+      <div style="margin-bottom:8px; display:flex; justify-content:space-between; align-items:center;">
+        <span><b>${items.length}</b> guard(s) shown</span>
+        <button type="button" class="btn btn-secondary" style="font-size:11px; padding:3px 8px;" onclick="document.querySelectorAll('.bulk-link-guard-cb').forEach(c=>c.checked=true)">Select All</button>
+      </div>
+      ${items.map(g => `
+        <label style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:5px 0; cursor:pointer; gap:8px;">
+          <span><input type="checkbox" class="bulk-link-guard-cb" value="${g.guard_id}" ${!g.is_activated ? 'checked' : ''}> <b>${escapeHtml(g.guard_name)}</b> (${escapeHtml(g.employee_number)}) • ${escapeHtml(g.phone_e164 || g.phone)}</span>
+          ${_buildAccessStatusBadge(g.link_status, g.is_activated)}
+        </label>
+      `).join('')}
+    `;
+  } catch (err) {
+    wrap.innerHTML = `<div style="color:#DC2626;">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function executeBulkGenerateGuardLinks() {
+  const cbs = Array.from(document.querySelectorAll('.bulk-link-guard-cb:checked'));
+  const guardIds = cbs.map(c => parseInt(c.value, 10)).filter(n => !Number.isNaN(n));
+  if (!guardIds.length) {
+    showToast('Select at least one guard first.', 'warning');
+    return;
+  }
+  const onlyUnact = Boolean(document.getElementById('bulk-links-only-unactivated')?.checked);
+  const skipActive = Boolean(document.getElementById('bulk-links-skip-active')?.checked);
+  const btn = document.getElementById('bulk-links-submit-btn');
+  const resWrap = document.getElementById('bulk-links-result-wrap');
+  if (btn) { btn.disabled = true; btn.innerText = 'Generating...'; }
+
+  try {
+    const res = await apiFetch('/guard-access-links/bulk-generate', {
+      method: 'POST',
+      body: JSON.stringify({
+        guard_ids: guardIds,
+        only_unactivated: onlyUnact,
+        skip_with_active_link: skipActive
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Bulk generation failed');
+
+    (data.generated_links || []).forEach(item => {
+      if (item.access_link) storeSessionGuardLink(item.guard_id, item.access_link);
+    });
+
+    if (resWrap) {
+      resWrap.style.display = 'block';
+      let html = `<div><b>Bulk Summary:</b> Generated <b>${data.generated_count}</b> • Skipped <b>${data.skipped_count}</b> • Failed <b>${data.failed_count}</b></div>`;
+      if (data.generated_links && data.generated_links.length) {
+        html += '<div style="margin-top:8px;">' + data.generated_links.map(g => `
+          <div style="border-top:1px solid #BBF7D0; padding:5px 0; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <div><b>${escapeHtml(g.guard_name)} (${escapeHtml(g.employee_number)})</b><br><code style="font-size:11px;">${escapeHtml(g.access_link?.activation_url || '')}</code></div>
+            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:3px 8px;" onclick="copyGuardAccessLink(${g.guard_id})">📋 Copy</button>
+          </div>
+        `).join('') + '</div>';
+      }
+      if (data.skipped && data.skipped.length) {
+        html += '<div style="margin-top:8px; color:#92400E;"><b>Skipped:</b> ' + data.skipped.map(s => `${escapeHtml(s.guard_name)} (${escapeHtml(s.reason)})`).join('; ') + '</div>';
+      }
+      if (data.errors && data.errors.length) {
+        html += '<div style="margin-top:8px; color:#B91C1C;"><b>Errors:</b> ' + data.errors.map(e => `${escapeHtml(e.guard_name)}: ${escapeHtml(e.error)}`).join('; ') + '</div>';
+      }
+      resWrap.innerHTML = html;
+    }
+    showToast(`Generated ${data.generated_count} unique link(s).`, 'success');
+    loadGuardLoginLinksTable();
+  } catch (err) {
+    showToast(err.message || 'Bulk generation failed', 'danger');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerText = 'Generate Unique Links'; }
+  }
+}
+
+window.loadSingleGuardLoginAccessCard = loadSingleGuardLoginAccessCard;
+window.loadGuardLoginLinksTable = loadGuardLoginLinksTable;
+window.debounceGuardLoginLinksLoad = debounceGuardLoginLinksLoad;
+window.copyGuardAccessLink = copyGuardAccessLink;
+window.openShareGuardLinkModal = openShareGuardLinkModal;
+window.closeGuardAccessShareModal = closeGuardAccessShareModal;
+window.copyShareModalLink = copyShareModalLink;
+window.launchWhatsAppShareFromModal = launchWhatsAppShareFromModal;
+window.sendShareModalViaSms = sendShareModalViaSms;
+window.sendGuardAccessLinkSms = sendGuardAccessLinkSms;
+window.regenerateGuardAccessLinkAction = regenerateGuardAccessLinkAction;
+window.revokeGuardAccessLinkAction = revokeGuardAccessLinkAction;
+window.openGuardAccessHistoryModal = openGuardAccessHistoryModal;
+window.closeGuardAccessHistoryModal = closeGuardAccessHistoryModal;
+window.openBulkGenerateLinksModal = openBulkGenerateLinksModal;
+window.closeBulkGenerateLinksModal = closeBulkGenerateLinksModal;
+window.loadBulkLinksCandidates = loadBulkLinksCandidates;
+window.executeBulkGenerateGuardLinks = executeBulkGenerateGuardLinks;

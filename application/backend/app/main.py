@@ -27,7 +27,7 @@ from application.backend.app.services.attendance_service import process_expired_
 from slowapi.errors import RateLimitExceeded
 from application.backend.app.models import *
 from application.backend.app.api.v1 import (
-    auth, guards, sites, shifts, attendance, overtime, payroll, payslips, payments, guard_portal, reports, audit, settings as sys_settings, archive, incidents, leave, statutory, roster, regions, off_days, supervisor as supervisor_module, staff as staff_module, documents as documents_module, guard_documents as guard_documents_module, operations as operations_module, invoices as invoices_module, assets as assets_module, clients as clients_module, company_history as company_history_module, salary_advances as salary_advances_module, desktop_app as desktop_module, expenses as expenses_module, anonymous_reporting as anonymous_reporting_module, chart_analytics as chart_analytics_module, team_chat as team_chat_module, call_center as call_center_module, ai_insights as ai_insights_module, supervisor_reports as supervisor_reports_module
+    auth, guards, sites, shifts, attendance, overtime, payroll, payslips, payments, guard_portal, guard_access as guard_access_module, reports, audit, settings as sys_settings, archive, incidents, leave, statutory, roster, regions, off_days, supervisor as supervisor_module, staff as staff_module, documents as documents_module, guard_documents as guard_documents_module, operations as operations_module, invoices as invoices_module, assets as assets_module, clients as clients_module, company_history as company_history_module, salary_advances as salary_advances_module, desktop_app as desktop_module, expenses as expenses_module, anonymous_reporting as anonymous_reporting_module, chart_analytics as chart_analytics_module, team_chat as team_chat_module, call_center as call_center_module, ai_insights as ai_insights_module, supervisor_reports as supervisor_reports_module
 )
 
 # Ensure database tables exist and schema columns are synchronized
@@ -111,7 +111,8 @@ class NoCacheStaticMiddleware(BaseHTTPMiddleware):
             return response
 
         if (
-            path in ["/", "/portal", "/portal.html", "/version.json", "/manifest.json", "/portal-manifest.json", "/portal-sw.js", "/guard-sw.js"]
+            path in ["/", "/portal", "/portal.html", "/guard-access", "/version.json", "/manifest.json", "/portal-manifest.json", "/portal-sw.js", "/guard-sw.js"]
+            or path.startswith("/guard-access/")
             or path.startswith("/static/js/")
             or path.startswith("/static/css/")
             or path.endswith(".js")
@@ -149,6 +150,7 @@ app.include_router(payroll.router, prefix=settings.API_V1_STR)
 app.include_router(payslips.router, prefix=settings.API_V1_STR)
 app.include_router(payments.router, prefix=settings.API_V1_STR)
 app.include_router(guard_portal.router, prefix=settings.API_V1_STR)
+app.include_router(guard_access_module.router, prefix=settings.API_V1_STR)
 app.include_router(reports.router, prefix=settings.API_V1_STR)
 app.include_router(audit.router, prefix=settings.API_V1_STR)
 app.include_router(sys_settings.router, prefix=settings.API_V1_STR)
@@ -219,6 +221,29 @@ def read_guard_portal():
     return {
         "system": "CorpSec Guard Portal",
         "version": settings.VERSION,
+        "status": "online",
+        "portal_url": "/portal",
+    }
+
+
+@app.get("/guard-access")
+@app.get("/guard-access/{token}")
+def read_guard_access_page(token: str = ""):
+    access_file = os.path.join(frontend_dir, "guard-access.html")
+    if os.path.exists(access_file):
+        return FileResponse(
+            access_file,
+            media_type="text/html; charset=utf-8",
+            headers={
+                "Content-Disposition": "inline",
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+                "Referrer-Policy": "no-referrer",
+            },
+        )
+    return {
+        "system": "CorpSec Guard Activation",
         "status": "online",
         "portal_url": "/portal",
     }

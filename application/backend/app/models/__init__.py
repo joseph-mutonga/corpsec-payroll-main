@@ -54,6 +54,7 @@ from application.backend.app.models.notification import SystemNotification
 from application.backend.app.models.guard_location import GuardLocationLog
 from application.backend.app.models.guard_document import GuardDocument
 from application.backend.app.models.guard_welfare import GuardWelfareCase
+from application.backend.app.models.guard_access_link import GuardAccessLink
 from application.backend.app.models.call_center import (
     PhoneNumber,
     CallQueue,
@@ -142,6 +143,7 @@ __all__ = [
     "StaffDocument",
     "GuardDocument",
     "GuardWelfareCase",
+    "GuardAccessLink",
     "SystemNotification",
     "GuardLocationLog",
 ]

@@ -1,7 +1,7 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from application.backend.app.services.pdf_service import generate_payslip_pdf
 from application.backend.app.api.v1.payslips import build_payslip_dict
@@ -36,6 +36,177 @@ router = APIRouter(prefix="", tags=["Guard Mobile Portal"])
 
 
 from application.backend.app.models.payroll import PayrollPeriod, PayrollRecord
+from application.backend.app.models.guard_document import GuardDocument
+from application.backend.app.models.notification import SystemNotification
+from application.backend.app.api.v1.guard_documents import MANDATORY_DOC_TYPES, DOC_TYPE_LABELS
+
+
+@router.get("/guard-portal/self-overview")
+@router.get("/portal/self-overview")
+def get_guard_self_overview(
+    db: Session = Depends(get_db),
+    guard_user: User = Depends(require_guard),
+):
+    """
+    Personal non-financial overview for the authenticated guard ONLY:
+    - Upcoming shifts (7 days)
+    - Recent attendance logs (14 days)
+    - Personal guard documents & compliance status
+    - Operational notifications & announcements
+    """
+    guard = (
+        db.query(Guard)
+        .options(joinedload(Guard.site), joinedload(Guard.shift))
+        .filter(Guard.id == guard_user.guard_id)
+        .first()
+    )
+    if not guard:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard profile not found")
+
+    today = today_eat()
+    end_upcoming = today + timedelta(days=6)
+
+    roster_rows = (
+        db.query(RosterAssignment)
+        .filter(
+            RosterAssignment.guard_id == guard.id,
+            RosterAssignment.shift_date >= today,
+            RosterAssignment.shift_date <= end_upcoming,
+        )
+        .all()
+    )
+    roster_by_date = {r.shift_date: r for r in roster_rows}
+    off_dates = {
+        s[0]
+        for s in db.query(GuardOffDaySchedule.off_date)
+        .filter(
+            GuardOffDaySchedule.guard_id == guard.id,
+            GuardOffDaySchedule.off_date >= today,
+            GuardOffDaySchedule.off_date <= end_upcoming,
+        )
+        .all()
+    }
+    sites_map = {s.id: s for s in db.query(Site).all()}
+    shifts_map = {s.id: s for s in db.query(Shift).all()}
+
+    upcoming_shifts = []
+    for day_offset in range(7):
+        d = today + timedelta(days=day_offset)
+        r = roster_by_date.get(d)
+        if d in off_dates:
+            upcoming_shifts.append({
+                "date": d.isoformat(),
+                "day_label": d.strftime("%a, %d %b"),
+                "status": "OFF_DAY",
+                "site_name": "Scheduled Rest Day",
+                "shift_name": "Day Off",
+                "time_window": "--:--",
+            })
+            continue
+        if r and r.is_override and r.site_id is None:
+            upcoming_shifts.append({
+                "date": d.isoformat(),
+                "day_label": d.strftime("%a, %d %b"),
+                "status": "OFF_DAY",
+                "site_name": "Day Off",
+                "shift_name": "Override Off",
+                "time_window": "--:--",
+            })
+            continue
+        sid = (r.site_id if r and r.site_id else guard.primary_site_id)
+        shid = (r.shift_id if r and r.shift_id else guard.shift_id)
+        s_obj = sites_map.get(sid) if sid else None
+        sh_obj = shifts_map.get(shid) if shid else None
+        upcoming_shifts.append({
+            "date": d.isoformat(),
+            "day_label": d.strftime("%a, %d %b"),
+            "status": "SCHEDULED" if (s_obj and sh_obj) else "UNASSIGNED",
+            "site_name": s_obj.site_name if s_obj else "Unassigned Site",
+            "shift_name": sh_obj.name if sh_obj else "Unassigned Shift",
+            "time_window": f"{sh_obj.start_time} - {sh_obj.end_time}" if sh_obj else "--:--",
+        })
+
+    att_cutoff = today - timedelta(days=14)
+    recent_att = (
+        db.query(Attendance)
+        .options(joinedload(Attendance.site), joinedload(Attendance.shift))
+        .filter(Attendance.guard_id == guard.id, Attendance.shift_date >= att_cutoff)
+        .order_by(Attendance.shift_date.desc(), Attendance.id.desc())
+        .limit(15)
+        .all()
+    )
+    attendance_records = [
+        {
+            "id": a.id,
+            "shift_date": a.shift_date.isoformat(),
+            "site_name": a.site.site_name if a.site else (guard.site.site_name if guard.site else "Assigned Site"),
+            "shift_name": a.shift.name if a.shift else "Shift",
+            "clock_in": a.actual_clock_in.strftime("%H:%M") if a.actual_clock_in else None,
+            "clock_out": a.actual_clock_out.strftime("%H:%M") if a.actual_clock_out else None,
+            "regular_hours": round(float(a.regular_hours or 0.0), 2),
+            "status": a.status,
+        }
+        for a in recent_att
+    ]
+
+    docs = (
+        db.query(GuardDocument)
+        .filter(GuardDocument.guard_id == guard.id)
+        .order_by(GuardDocument.id.desc())
+        .all()
+    )
+    present_types = {d.document_type.upper() for d in docs}
+    missing_docs = [
+        {"document_type": t, "label": DOC_TYPE_LABELS.get(t, t)}
+        for t in MANDATORY_DOC_TYPES
+        if t not in present_types
+    ]
+    documents_list = [
+        {
+            "id": d.id,
+            "document_type": d.document_type,
+            "document_type_label": DOC_TYPE_LABELS.get((d.document_type or "").upper(), d.document_type),
+            "title": d.title,
+            "verification_status": d.verification_status,
+            "expiry_date": d.expiry_date.isoformat() if d.expiry_date else None,
+            "is_expired": bool(d.expiry_date and d.expiry_date < today),
+        }
+        for d in docs
+    ]
+
+    notifs = (
+        db.query(SystemNotification)
+        .filter(SystemNotification.guard_id == guard.id)
+        .order_by(SystemNotification.created_at.desc(), SystemNotification.id.desc())
+        .limit(10)
+        .all()
+    )
+    announcements = [
+        {
+            "id": n.id,
+            "title": n.title,
+            "message": n.message,
+            "type": n.notification_type,
+            "created_at": n.created_at.isoformat() if n.created_at else None,
+        }
+        for n in notifs
+    ]
+
+    return {
+        "guard": {
+            "id": guard.id,
+            "employee_number": guard.employee_number,
+            "full_name": guard.full_name,
+            "site_name": guard.site.site_name if guard.site else "Unassigned",
+            "shift_name": guard.shift.name if guard.shift else "Unassigned",
+            "status": guard.status,
+        },
+        "upcoming_shifts": upcoming_shifts,
+        "attendance_records": attendance_records,
+        "documents": documents_list,
+        "missing_documents": missing_docs,
+        "announcements": announcements,
+    }
 
 
 @router.get("/guard-portal/home", response_model=GuardHomeResponse)

@@ -405,6 +405,30 @@
         <button class="btn-submit" style="width:100%; background:#0284C7; font-size:12px; padding:8px 12px;" onclick="switchPortalTab('super-guard')">🛡️ Open Super Guard Register</button>
       </div>
 
+      <!-- Operational Announcements & Notifications Card -->
+      <div class="portal-card" id="dash-announcements-card">
+        <div class="card-title">📣 Operational Announcements &amp; Alerts</div>
+        <div id="dash-announcements-list" style="display:flex; flex-direction:column; gap:8px; font-size:12px; color:#64748B;">
+          Loading notifications...
+        </div>
+      </div>
+
+      <!-- Upcoming 7-Day Shift Schedule Card -->
+      <div class="portal-card" id="dash-upcoming-shifts-card">
+        <div class="card-title">🗓️ Upcoming Shift Schedule (Next 7 Days)</div>
+        <div id="dash-upcoming-shifts-list" style="display:flex; flex-direction:column; gap:8px; font-size:12px; color:#64748B;">
+          Loading upcoming shifts...
+        </div>
+      </div>
+
+      <!-- Recent Attendance Logs Card -->
+      <div class="portal-card" id="dash-attendance-history-card">
+        <div class="card-title">⏰ My Recent Attendance Records</div>
+        <div id="dash-attendance-history-list" style="display:flex; flex-direction:column; gap:8px; font-size:12px; color:#64748B;">
+          Loading attendance logs...
+        </div>
+      </div>
+
       <!-- Quick Action Tiles -->
       <div class="portal-card">
         <div class="card-title">🚀 Quick Actions</div>
@@ -825,6 +849,14 @@
 
 
 
+      <!-- Guard Compliance Documents Card -->
+      <div class="portal-card">
+        <div class="card-title">📄 My Compliance Documents &amp; Status</div>
+        <div id="prof-documents-list" style="font-size:12px; color:#64748B;">
+          Loading guard documents...
+        </div>
+      </div>
+
       <!-- Install & Download Guard Mobile Application Card -->
       <div class="portal-card" id="profile-download-card" style="border:1.5px solid #BFDBFE; background:linear-gradient(135deg, #EFF6FF 0%, #FFFFFF 100%);">
         <div class="card-title" style="display:flex; align-items:center; gap:8px; color:#1D4ED8;">
@@ -913,7 +945,7 @@
 
 
 
-  <script src="/static/js/portal.js?v=20261130_v9" defer></script>
+  <script src="/static/js/portal.js?v=20261201_v10" defer></script>
 
 </body>
 

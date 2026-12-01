@@ -1762,6 +1762,9 @@ async function loadDashboard() {
   if (navigator.onLine && (getOfflineClockQueue().length > 0 || getOfflineLocationQueue().length > 0)) {
     syncAllOfflineQueues();
   }
+  if (navigator.onLine) {
+    loadGuardSelfOverview().catch(() => {});
+  }
 
   return dashboardInFlight;
 }
@@ -2324,6 +2327,7 @@ async function loadProfile() {
       document.getElementById('prof-email').innerText = me.email || '—';
       document.getElementById('prof-phone').innerText = me.phone || '—';
     }
+    loadGuardSelfOverview();
 
   } catch (err) {
     console.error('Profile load error:', err);
@@ -2717,3 +2721,83 @@ async function submitAnonymousTip(e) {
 
 window.updateAnonCharCounter = updateAnonCharCounter;
 window.submitAnonymousTip = submitAnonymousTip;
+
+function _portalEsc(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function loadGuardSelfOverview() {
+  try {
+    const res = await apiFetch('/guard-portal/self-overview');
+    if (!res.ok) return;
+    const data = await res.json();
+
+    const annEl = document.getElementById('dash-announcements-list');
+    if (annEl) {
+      const anns = data.announcements || [];
+      annEl.innerHTML = anns.length
+        ? anns.slice(0, 5).map(a => `
+            <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px;">
+              <div style="font-weight:700; color:#0F172A;">${_portalEsc(a.title)}</div>
+              <div style="color:#475569; margin-top:2px;">${_portalEsc(a.message)}</div>
+            </div>
+          `).join('')
+        : '<div style="color:#64748B;">No new operational notices for your profile.</div>';
+    }
+
+    const upEl = document.getElementById('dash-upcoming-shifts-list');
+    if (upEl) {
+      const shifts = data.upcoming_shifts || [];
+      upEl.innerHTML = shifts.length
+        ? shifts.map(s => {
+            const isOff = s.status === 'OFF_DAY';
+            const badgeStyle = isOff ? 'background:#ECFDF5;color:#065F46;' : 'background:#EFF6FF;color:#1D4ED8;';
+            return `<div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
+              <div><strong style="color:#0F172A;">${_portalEsc(s.day_label)}</strong><br><span style="color:#64748B;">${_portalEsc(s.site_name)}</span></div>
+              <div style="text-align:right;"><span class="status-badge" style="${badgeStyle} font-size:10.5px;">${_portalEsc(s.shift_name)}</span><div style="font-size:11px; color:#475569; margin-top:2px;">${_portalEsc(s.time_window)}</div></div>
+            </div>`;
+          }).join('')
+        : '<div style="color:#64748B;">No upcoming roster data available yet.</div>';
+    }
+
+    const attEl = document.getElementById('dash-attendance-history-list');
+    if (attEl) {
+      const recs = data.attendance_records || [];
+      attEl.innerHTML = recs.length
+        ? recs.slice(0, 7).map(r => `
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
+              <div><strong style="color:#0F172A;">${_portalEsc(r.shift_date)}</strong> • ${_portalEsc(r.site_name)}<br><span style="color:#64748B;">In: ${_portalEsc(r.clock_in || '—')} | Out: ${_portalEsc(r.clock_out || 'Active')}</span></div>
+              <span class="status-badge" style="font-size:10.5px; background:${r.status === 'LATE' ? '#FEF2F2;color:#B91C1C;' : '#ECFDF5;color:#065F46;'}">${_portalEsc(r.status)}</span>
+            </div>
+          `).join('')
+        : '<div style="color:#64748B;">No recent attendance records found.</div>';
+    }
+
+    const docsEl = document.getElementById('prof-documents-list');
+    if (docsEl) {
+      const docs = data.documents || [];
+      const missing = data.missing_documents || [];
+      let html = '';
+      if (docs.length) {
+        html += docs.map(d => `
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
+            <div><strong style="color:#0F172A;">${_portalEsc(d.document_type_label || d.document_type)}</strong><div style="color:#64748B;">${_portalEsc(d.title)}${d.expiry_date ? ' • Exp ' + _portalEsc(d.expiry_date) : ''}</div></div>
+            <span class="status-badge" style="font-size:10.5px; background:${d.is_expired ? '#FEE2E2;color:#991B1B;' : (d.verification_status === 'VERIFIED' ? '#ECFDF5;color:#065F46;' : '#EFF6FF;color:#1D4ED8;')}">${d.is_expired ? 'EXPIRED' : _portalEsc(d.verification_status)}</span>
+          </div>
+        `).join('');
+      } else {
+        html += '<div style="color:#64748B; margin-bottom:6px;">No compliance documents uploaded yet.</div>';
+      }
+      if (missing.length) {
+        html += `<div style="margin-top:8px; padding:8px; border-radius:8px; background:#FFFBEB; color:#92400E; font-size:11px;">Pending documents: ${_portalEsc(missing.map(m => m.label).join(', '))}</div>`;
+      }
+      docsEl.innerHTML = html;
+    }
+  } catch (e) { }
+}
+window.loadGuardSelfOverview = loadGuardSelfOverview;

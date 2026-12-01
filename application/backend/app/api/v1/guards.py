@@ -2,7 +2,7 @@ import re
 import secrets
 from datetime import datetime
 from typing import List, Optional, Tuple
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
@@ -14,6 +14,7 @@ from application.backend.app.api.deps import (
 from application.backend.app.core.phone import validate_kenyan_phone, kenyan_phone_variants, normalize_kenyan_phone
 from application.backend.app.core.security import get_password_hash
 from application.backend.app.core.login_security import login_security_store
+from application.backend.app.services.guard_access_service import issue_guard_access_link, revoke_guard_links
 from application.backend.app.services.guard_auth_migration import initialize_guard_phone_credentials
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
@@ -182,6 +183,7 @@ def _format_guard_detail(guard: Guard, strip_financial: bool = False) -> dict:
 
 @router.post("", response_model=GuardResponse, status_code=status.HTTP_201_CREATED)
 def create_guard_profile(
+    request: Request,
     payload: GuardCreate,
     db: Session = Depends(get_db),
     admin: User = Depends(require_operations_access)
@@ -298,6 +300,16 @@ def create_guard_profile(
         updated_at=datetime.now()
     )
     db.add(user_account)
+    db.flush()
+
+    access_link_meta = issue_guard_access_link(
+        db,
+        guard,
+        created_by_user=admin,
+        request=request,
+        sent_via="AUTO_ONBOARDING",
+        commit=False,
+    )
 
     audit_entry = AuditLog(
         user_id=admin.id,
@@ -313,7 +325,9 @@ def create_guard_profile(
     db.commit()
     db.refresh(guard)
 
-    return _format_guard(guard, strip_financial=is_financial_restricted_role(admin.role))
+    formatted = _format_guard(guard, strip_financial=is_financial_restricted_role(admin.role))
+    formatted["access_link"] = access_link_meta
+    return formatted
 
 
 @router.get("", response_model=List[GuardResponse])
@@ -634,6 +648,8 @@ def deactivate_guard(
     if user_acc:
         user_acc.status = UserStatus.SUSPENDED.value
 
+    revoke_guard_links(db, guard.id, actor=actor, reason=f"Guard deactivated ({payload.reason})", commit=False)
+
     audit_entry = AuditLog(
         user_id=actor.id,
         user_name=actor.email,
@@ -677,6 +693,8 @@ def suspend_guard(
     user_acc = db.query(User).filter(User.guard_id == guard.id).first()
     if user_acc:
         user_acc.status = UserStatus.SUSPENDED.value
+
+    revoke_guard_links(db, guard.id, actor=actor, reason=f"Guard suspended ({payload.reason})", commit=False)
 
     audit_entry = AuditLog(
         user_id=actor.id,

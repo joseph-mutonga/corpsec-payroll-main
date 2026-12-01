@@ -110,6 +110,7 @@ class GuardResponse(BaseModel):
     blood_group: Optional[str] = None
     next_of_kin: Optional[str] = None
     created_at: datetime
+    access_link: Optional[dict] = None
 
     model_config = ConfigDict(from_attributes=True)
 

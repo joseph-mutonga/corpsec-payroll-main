@@ -27,7 +27,7 @@
     html.is-admin-host #guard-root-login-container { display: none !important; }
     html.is-admin-host #unified-login-form { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261130_v17" defer></script>
+  <script src="/static/js/app.js?v=20261201_v18" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -1061,6 +1061,13 @@
                     </div>
                   </div>
                 </button>
+                <button class="dash-action-btn" onclick="switchTab('supervisors'); setTimeout(()=>{ const el = document.getElementById('supervisor-guard-links-card'); if(el) el.scrollIntoView({behavior:'smooth'}); }, 150);">
+                  <div class="dash-action-icon" style="background:#EEF2FF; color:#4338CA;">🔗</div>
+                  <div>
+                    <div>Guard Login Links</div>
+                    <div style="font-size:11px; color:#64748B; font-weight:400;">View &amp; share activation links via WhatsApp or SMS</div>
+                  </div>
+                </button>
               </div>
             </div>
 
@@ -1360,6 +1367,8 @@
                 </button>
                 <button class="btn btn-secondary" onclick="openOffDayAllowanceModal()">🗓️ Set Off-Day
                   Allowance</button>
+                <button class="btn btn-secondary" id="btn-bulk-guard-links" onclick="openBulkGenerateLinksModal()"
+                  style="display:none; background:#EEF2FF; color:#4338CA; border-color:#C7D2FE; font-weight:700;">🔗 Bulk Activation Links</button>
                 <button class="btn btn-primary" onclick="openAddGuardModal()">+ Add New Guard</button>
               </div>
             </div>
@@ -1976,6 +1985,48 @@
                   <td colspan="8" style="text-align:center; padding:24px; color:#64748B;">Select date or click 'Load
                     Roll' to view guard attendance.</td>
                 </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- GUARD LOGIN LINKS (Authorized Supervisor Scope & Admin/HR/OpMgr) -->
+        <div class="table-container" id="supervisor-guard-links-card" style="margin-top:24px;">
+          <div style="padding:16px 20px; font-weight:700; border-bottom:1px solid #E2E8F0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+            <div>
+              <div style="font-size:15px; font-weight:800; color:#0F172A;">🔗 GUARD LOGIN LINKS</div>
+              <div style="font-size:12px; color:#64748B; font-weight:400;">Track guard portal activation statuses, copy single-use links, share via WhatsApp, or dispatch SMS to authorized guards.</div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span class="badge" style="background:#ECFDF5; color:#065F46;" id="sup-links-kpi-activated">0 Activated</span>
+              <span class="badge" style="background:#FEF3C7; color:#92400E;" id="sup-links-kpi-pending">0 Pending</span>
+              <button class="btn btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="loadGuardLoginLinksTable()">🔄 Refresh Links</button>
+            </div>
+          </div>
+          <div style="padding:12px 18px; background:#F8FAFC; border-bottom:1px solid #E2E8F0; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+            <input type="text" id="sup-links-search" class="form-control" style="max-width:260px;" placeholder="Search guard name, ID, or phone..." oninput="debounceGuardLoginLinksLoad()">
+            <select id="sup-links-status-filter" class="form-control" style="max-width:210px;" onchange="loadGuardLoginLinksTable()">
+              <option value="ALL">All Access Statuses</option>
+              <option value="PENDING">Pending Activation Only</option>
+              <option value="ACTIVATED">Activated Only</option>
+              <option value="EXPIRED">Expired Links</option>
+              <option value="REVOKED">Revoked Links</option>
+            </select>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Guard Name</th>
+                  <th>Guard Number</th>
+                  <th>Phone</th>
+                  <th>Access Status</th>
+                  <th>Last Login</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="sup-links-table-body">
+                <tr><td colspan="6" style="text-align:center; padding:20px; color:#64748B;">Loading guard login links...</td></tr>
               </tbody>
             </table>
           </div>
@@ -9098,63 +9149,6 @@
             <label
               style="font-size:12px; font-weight:700; display:flex; align-items:center; gap:8px; cursor:pointer; color:#166534;">
               <input type="checkbox" id="amend-guard-is-super-guard"
-                style="width:16px; height:16px; accent-color:#059669;"> ⭐ Designated Site Super Guard (Mandate Active)
-            </label>
-            <div style="font-size:11px; color:#15803D; margin-top:3px; margin-left:24px;">
-              Uncheck this box to immediately remove this guard as a Super Guard and revoke all site clock-in mandates.
-            </div>
-          </div>
-          <div id="amend-guard-pay-banking-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
-            <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">Payment
-              &amp; Banking Details</label>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
-              <div>
-                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Payment
-                  Method</label>
-                <select id="amend-guard-pay-method" class="form-control" onchange="toggleAmendPayFields()">
-                  <option value="Bank Transfer">Bank Transfer</option>
-                  <option value="M-Pesa">M-Pesa</option>
-                </select>
-              </div>
-              <div id="amend-mpesa-group" style="display:none;">
-                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">M-Pesa
-                  Number</label>
-                <input type="text" id="amend-guard-mpesa" class="form-control" placeholder="e.g. 0712345678">
-              </div>
-            </div>
-            <div id="amend-bank-group" style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:10px;">
-              <div>
-                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Bank
-                  Name</label>
-                <input type="text" id="amend-guard-bank-name" class="form-control" placeholder="e.g. Equity Bank">
-              </div>
-              <div>
-                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Bank
-                  Account Number</label>
-                <input type="text" id="amend-guard-bank-account" class="form-control" placeholder="e.g. 01234567890">
-              </div>
-            </div>
-          </div>
-          <div id="amend-guard-statutory-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
-            <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">Statutory
-              Registration</label>
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px;">
-              <div>
-                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">KRA
-                  PIN</label>
-                <input type="text" id="amend-guard-kra" class="form-control" placeholder="e.g. A012345678Z">
-              </div>
-              <div>
-                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">NSSF
-                  Number</label>
-                <input type="text" id="amend-guard-nssf" class="form-control" placeholder="e.g. 12345678">
-              </div>
-              <div>
-                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">SHIF
-                  Number</label>
-                <input type="text" id="amend-guard-shif" class="form-control" placeholder="e.g. SHIF-123456">
-              </div>
-            </div>
           </div>
           <div id="amend-guard-academic-emergency-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
             <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">🎓 Academic
@@ -9461,6 +9455,75 @@
           <button type="submit" class="btn btn-primary" id="gdoc-submit-btn">💾 Save Guard Document</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Guard Access Link Share / WhatsApp Preview / SMS Dispatch -->
+  <div id="modal-guard-access-share" class="modal-overlay" style="display:none; align-items:flex-start; padding:20px 16px; overflow-y:auto;" onclick="if(event.target===this)closeGuardAccessShareModal()">
+    <div class="modal-content" style="max-width:560px; width:100%; margin:auto;">
+      <div class="modal-header" style="display:flex; justify-content:space-between; align-items:center;">
+        <h3 id="ga-share-modal-title" style="font-size:17px; font-weight:800; margin:0;">🔗 Guard Personal Activation Link</h3>
+        <button type="button" onclick="closeGuardAccessShareModal()" style="background:none; border:none; font-size:18px; cursor:pointer; color:#64748B;">✕</button>
+      </div>
+      <div id="ga-share-guard-meta" style="background:#EFF6FF; border:1px solid #BFDBFE; border-radius:8px; padding:10px 12px; font-size:12.5px; color:#1E3A8A; margin-bottom:12px;"></div>
+      <div class="form-group">
+        <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Personal Single-Use Activation Link</label>
+        <div style="display:flex; gap:8px;">
+          <input type="text" id="ga-share-url-input" class="form-control" readonly style="font-family:monospace; font-size:12px;">
+          <button type="button" class="btn btn-secondary" onclick="copyShareModalLink()">📋 Copy</button>
+        </div>
+        <div style="font-size:11px; color:#64748B; margin-top:4px;" id="ga-share-expiry-note">Single-use link. Expires automatically after 48 hours.</div>
+      </div>
+      <div class="form-group" style="margin-top:10px;">
+        <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Review WhatsApp Message Before Sending (<span id="ga-share-phone-label">—</span>)</label>
+        <textarea id="ga-share-whatsapp-msg" class="form-control" rows="8" style="font-size:12.5px; line-height:1.45;"></textarea>
+        <div style="font-size:11px; color:#64748B; margin-top:4px;">WhatsApp opens in a new window with this message ready for you to verify &amp; send.</div>
+      </div>
+      <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; margin-top:14px;">
+        <button type="button" class="btn btn-secondary" onclick="closeGuardAccessShareModal()">Close</button>
+        <button type="button" class="btn btn-secondary" id="ga-share-sms-btn" onclick="sendShareModalViaSms()">📩 Send via SMS</button>
+        <button type="button" class="btn btn-primary" style="background:#16A34A; border-color:#16A34A;" onclick="launchWhatsAppShareFromModal()">💬 Open in WhatsApp</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Guard Access History -->
+  <div id="modal-guard-access-history" class="modal-overlay" style="display:none; align-items:flex-start; padding:20px 16px; overflow-y:auto;" onclick="if(event.target===this)closeGuardAccessHistoryModal()">
+    <div class="modal-content" style="max-width:720px; width:100%; margin:auto;">
+      <div class="modal-header" style="display:flex; justify-content:space-between; align-items:center;">
+        <h3 id="ga-history-modal-title" style="font-size:17px; font-weight:800; margin:0;">🕒 Guard Login &amp; Link Access History</h3>
+        <button type="button" onclick="closeGuardAccessHistoryModal()" style="background:none; border:none; font-size:18px; cursor:pointer; color:#64748B;">✕</button>
+      </div>
+      <div id="ga-history-modal-body" style="max-height:460px; overflow-y:auto; font-size:12.5px;">Loading access history...</div>
+    </div>
+  </div>
+
+  <!-- Modal: Bulk Generate Guard Activation Links (Admin / HR / Operational Manager) -->
+  <div id="modal-bulk-guard-links" class="modal-overlay" style="display:none; align-items:flex-start; padding:20px 16px; overflow-y:auto;" onclick="if(event.target===this)closeBulkGenerateLinksModal()">
+    <div class="modal-content" style="max-width:740px; width:100%; margin:auto;">
+      <div class="modal-header" style="display:flex; justify-content:space-between; align-items:center;">
+        <h3 style="font-size:17px; font-weight:800; margin:0;">🔗 Bulk Generate Activation Links (Existing Guards)</h3>
+        <button type="button" onclick="closeBulkGenerateLinksModal()" style="background:none; border:none; font-size:18px; cursor:pointer; color:#64748B;">✕</button>
+      </div>
+      <p style="font-size:12.5px; color:#475569; margin:0 0 12px 0;">
+        Safely generate single-use activation links for existing unactivated guards. Already activated guard accounts and passwords are never reset or modified.
+      </p>
+      <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:10px; font-size:12px;">
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="bulk-links-only-unactivated" checked onchange="loadBulkLinksCandidates()"> Only unactivated guards
+        </label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="bulk-links-skip-active" checked> Skip guards who already have an active unused link
+        </label>
+      </div>
+      <div id="bulk-links-candidates-wrap" style="max-height:240px; overflow-y:auto; border:1px solid #E2E8F0; border-radius:8px; padding:10px; margin-bottom:12px; font-size:12px;">
+        Loading guards...
+      </div>
+      <div id="bulk-links-result-wrap" style="display:none; max-height:240px; overflow-y:auto; border:1px solid #BBF7D0; background:#F0FDF4; border-radius:8px; padding:10px; margin-bottom:12px; font-size:12px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:10px;">
+        <button type="button" class="btn btn-secondary" onclick="closeBulkGenerateLinksModal()">Close</button>
+        <button type="button" class="btn btn-primary" id="bulk-links-submit-btn" onclick="executeBulkGenerateGuardLinks()">Generate Unique Links</button>
+      </div>
     </div>
   </div>
 

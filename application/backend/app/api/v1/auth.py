@@ -856,6 +856,16 @@ def read_current_user(current_user: User = Depends(get_current_user)):
     return current_user
 
 
+def _finalize_guard_password_activation(db: Session, current_user: User, reason: str) -> None:
+    if (current_user.role or "").upper() != UserRole.GUARD.value:
+        return
+    if not getattr(current_user, "activated_at", None):
+        current_user.activated_at = now_eat()
+    if current_user.guard_id:
+        from application.backend.app.services.guard_access_service import revoke_guard_links
+        revoke_guard_links(db, current_user.guard_id, actor=current_user, reason=reason, commit=False)
+
+
 @router.post("/change-password")
 def change_password(
     payload: ChangePasswordRequest,
@@ -881,6 +891,7 @@ def change_password(
             )
     current_user.password_hash = get_password_hash(payload.new_password)
     current_user.must_change_password = False
+    _finalize_guard_password_activation(db, current_user, "Guard password changed via portal")
 
     audit_entry = AuditLog(
         user_id=current_user.id,
@@ -925,6 +936,7 @@ def set_new_password_after_reset(
 
     current_user.password_hash = get_password_hash(payload.new_password)
     current_user.must_change_password = False
+    _finalize_guard_password_activation(db, current_user, "Guard password setup completed")
 
     ip_addr = request.client.host if request.client else None
     audit_entry = AuditLog(

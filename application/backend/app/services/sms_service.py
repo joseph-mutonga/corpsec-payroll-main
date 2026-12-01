@@ -74,7 +74,8 @@ class GuardSMSService:
         recipient_type: str = "ALL",
         guard_ids: Optional[List[int]] = None,
         site_id: Optional[int] = None,
-        category: str = "GENERAL"
+        category: str = "GENERAL",
+        stored_text_override: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Dispatches SMS text messages to security guards according to specified target criteria.
@@ -124,13 +125,14 @@ class GuardSMSService:
         is_live_gateway = bool(api_key and os.getenv("TESTING") != "1")
 
         # 3. Create master message record
+        persisted_text = (stored_text_override or clean_text).strip()[:1000]
         master_msg = GuardSMSMessage(
             message_reference=ref_code,
             sender_id=sender.id,
             sender_name=sender_name,
             recipient_type=clean_type,
             site_id=site_id if clean_type == "SITE" else None,
-            message_text=clean_text,
+            message_text=persisted_text,
             category=category.upper().strip() if category else "GENERAL",
             total_recipients=len(valid_targets),
             delivered_count=0,
