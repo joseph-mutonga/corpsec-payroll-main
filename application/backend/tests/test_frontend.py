@@ -267,6 +267,59 @@ def test_30min_location_interval_frontend_hooks(client):
     assert "AUTO_30MIN" in sw_js
 
 
+def test_clients_crm_and_all_modals_properly_structured(client):
+    from html.parser import HTMLParser
+
+    html = client.get("/").text
+    assert 'id="client-edit-address"' in html
+    assert 'id="client-edit-city"' in html
+    assert 'id="client-edit-contact-name"' in html
+    assert 'id="modal-edit-milestone"' in html
+    assert 'id="modal-edit-ownership"' in html
+    assert 'id="modal-edit-recommendation"' in html
+    assert 'id="comp-rec-edit-id"' in html
+    assert 'id="modal-edit-service"' in html
+
+    class NestChecker(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack = []
+            self.violations = []
+
+        def handle_starttag(self, tag, attrs):
+            el_id = dict(attrs).get("id", "")
+            self.stack.append((tag, el_id))
+            if el_id.startswith(("panel-", "subtab-", "modal-")) and el_id != "modal-wa-image-preview":
+                parents = [pid for _, pid in self.stack[:-1] if pid.startswith(("panel-", "subtab-", "modal-"))]
+                if el_id.startswith("subtab-"):
+                    bad = [p for p in parents if p.startswith(("subtab-", "modal-"))]
+                    if bad:
+                        self.violations.append((el_id, bad))
+                elif el_id in (
+                    "modal-register-client",
+                    "modal-client-profile",
+                    "modal-create-contract",
+                    "modal-renew-contract",
+                    "modal-edit-client",
+                    "modal-edit-contract",
+                    "modal-add-incident",
+                    "modal-add-staff",
+                    "modal-edit-site",
+                ) and parents:
+                    self.violations.append((el_id, parents))
+
+        def handle_endtag(self, tag):
+            for idx in range(len(self.stack) - 1, -1, -1):
+                if self.stack[idx][0] == tag:
+                    self.stack.pop(idx)
+                    break
+
+    checker = NestChecker()
+    checker.feed(html)
+    assert checker.violations == []
+
+
+
 
 
 

@@ -4,6 +4,7 @@ import os
 import mimetypes
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, status
 from fastapi.responses import FileResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from application.backend.app.api.deps import get_db, require_admin_or_hr, get_current_user
@@ -83,8 +84,9 @@ def list_clients(
     for c in clients:
         res = ClientResponse.model_validate(c)
         res.active_contracts_count = sum(1 for ctr in c.contracts if ctr.status == "ACTIVE")
-        # Estimate total guards deployed via matching sites
-        sites = db.query(Site).filter(Site.client_name == c.name).all()
+        # Estimate total protected sites and guards deployed via matching sites
+        sites = db.query(Site).filter(func.lower(Site.client_name) == func.lower(c.name)).all()
+        res.sites_count = len(sites)
         guards_cnt = 0
         for s in sites:
             guards_cnt += db.query(Guard).filter(Guard.primary_site_id == s.id, Guard.status == "ACTIVE").count()
@@ -190,7 +192,7 @@ def get_client_full_profile(client_id: int, db: Session = Depends(get_db), curre
         contracts_data.append(c_res)
 
     # Associated Sites
-    sites = db.query(Site).filter(Site.client_name == client.name).all()
+    sites = db.query(Site).filter(func.lower(Site.client_name) == func.lower(client.name)).all()
     sites_data = []
     deployed_guards_total = 0
     for s in sites:

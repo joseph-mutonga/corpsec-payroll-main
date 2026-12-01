@@ -57,6 +57,7 @@ const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
 const GUARD_SYNC_TAG = 'corpsec-guard-sync';
 let clockSyncInFlight = null;
 let locationSyncInFlight = null;
+let requestsSyncInFlight = null;
 let fullOfflineSyncInFlight = null;
 let locationTrackingTimer = null;
 let locationWatchId = null;
@@ -71,16 +72,68 @@ function openOfflineIdb() {
       reject(new Error('IndexedDB unavailable'));
       return;
     }
-    const req = indexedDB.open(GUARD_OFFLINE_DB_NAME, 1);
+    const req = indexedDB.open(GUARD_OFFLINE_DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
       if (!db.objectStoreNames.contains('clock_queue')) db.createObjectStore('clock_queue', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('location_queue')) db.createObjectStore('location_queue', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('requests_queue')) db.createObjectStore('requests_queue', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('IndexedDB error'));
   });
+}
+
+async function idbReadMeta(key) {
+  try {
+    const db = await openOfflineIdb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction('meta', 'readonly');
+      const req = tx.objectStore('meta').get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => db.close();
+    });
+  } catch (e) {
+    return null;
+  }
+}
+
+async function idbReadAll(storeName) {
+  try {
+    const db = await openOfflineIdb();
+    return await new Promise((resolve) => {
+      if (!db.objectStoreNames.contains(storeName)) {
+        db.close();
+        resolve([]);
+        return;
+      }
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+      tx.oncomplete = () => db.close();
+    });
+  } catch (e) {
+    return [];
+  }
+}
+
+async function idbClearSyncedMetaIds(idsToRemove) {
+  if (!idsToRemove || !idsToRemove.length) return;
+  try {
+    const prev = (await idbReadMeta('recently_synced')) || { key: 'recently_synced', ids: [] };
+    const removeSet = new Set(idsToRemove);
+    const remaining = (prev.ids || []).filter((id) => !removeSet.has(id));
+    const db = await openOfflineIdb();
+    await new Promise((resolve) => {
+      const tx = db.transaction('meta', 'readwrite');
+      tx.objectStore('meta').put({ key: 'recently_synced', ids: remaining });
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    });
+  } catch (e) {}
 }
 
 async function syncAuthSnapshotToIdb() {
@@ -237,6 +290,7 @@ function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
   if (!el) return;
   const queue = getOfflineClockQueue();
   const locQueue = getOfflineLocationQueue();
+  const reqQueue = getOfflineRequestsQueue();
   if (syncNote) {
     el.style.display = 'block';
     if (tone === 'success') {
@@ -255,6 +309,7 @@ function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
     el.textContent = syncNote;
     return;
   }
+  const reqNote = reqQueue.length > 0 ? ` + ${reqQueue.length} pending form submission(s)` : '';
   if (queue.length > 0) {
     const latest = queue[queue.length - 1];
     const label = latest.action === 'clock_in' ? 'Clock-In' : 'Clock-Out';
@@ -266,15 +321,18 @@ function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
     el.style.background = '#FFFBEB';
     el.style.borderColor = '#FDE68A';
     el.style.color = '#92400E';
-    el.textContent = `📡 ${queue.length} offline record(s)${pingNote} queued (${label} at ${latest.captured_display}, ${gpsInfo}). Will sync automatically once signal returns.`;
+    el.textContent = `📡 ${queue.length} offline record(s)${pingNote}${reqNote} queued (${label} at ${latest.captured_display}, ${gpsInfo}). Auto-syncs and merges when loaded online.`;
     return;
   }
-  if (locQueue.length > 0) {
+  if (locQueue.length > 0 || reqQueue.length > 0) {
+    const parts = [];
+    if (locQueue.length > 0) parts.push(`${locQueue.length} 30-min GPS trail point(s)`);
+    if (reqQueue.length > 0) parts.push(`${reqQueue.length} leave/incident/off-day submission(s)`);
     el.style.display = 'block';
     el.style.background = '#FFFBEB';
     el.style.borderColor = '#FDE68A';
     el.style.color = '#92400E';
-    el.textContent = `📡 ${locQueue.length} offline 30-minute GPS trail point(s) saved on device. Will upload automatically as soon as internet reconnects.`;
+    el.textContent = `📡 ${parts.join(' and ')} saved offline on device. Auto-syncs and merges as soon as internet reconnects or page loads online.`;
     return;
   }
   el.style.display = 'none';
@@ -405,8 +463,56 @@ async function syncOfflineClockQueue({ skipLocationFollowup = false } = {}) {
 }
 
 // -------------------------------------------------------------
-// 2-MINUTE BACKGROUND GPS LOCATION TRACKING + OFFLINE QUEUE
+// 30-MINUTE WALL-CLOCK (:00 / :30) GPS LOCATION TRACKING + OFFLINE QUEUE
 // -------------------------------------------------------------
+function getKenyaWallClockSlotInfo(dateObj = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Nairobi',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(dateObj);
+  const map = {};
+  parts.forEach((p) => { map[p.type] = p.value; });
+  const hh = parseInt(map.hour || '0', 10);
+  const mm = parseInt(map.minute || '0', 10);
+  const slotMm = mm >= 30 ? '30' : '00';
+  const slotHh = String(hh).padStart(2, '0');
+  const dateKey = `${map.year}-${map.month}-${map.day}`;
+  return {
+    dateKey,
+    slotLabel: `${slotHh}:${slotMm}`,
+    slotKey: `${dateKey}@${slotHh}:${slotMm}`,
+  };
+}
+
+function getLastPingRecordedSlotStorageKey() {
+  const user = getStoredUser();
+  if (!user || !user.user_id) return null;
+  return `guard_last_gps_ping_slot_v1_${user.user_id}`;
+}
+
+function getLastPingRecordedSlot() {
+  const key = getLastPingRecordedSlotStorageKey();
+  if (!key) return '';
+  try {
+    return localStorage.getItem(key) || '';
+  } catch (e) {
+    return '';
+  }
+}
+
+function markLastPingRecordedSlot(slotKey) {
+  const key = getLastPingRecordedSlotStorageKey();
+  if (!key || !slotKey) return;
+  try {
+    localStorage.setItem(key, String(slotKey));
+  } catch (e) {}
+}
+
 function getLastPingRecordedMsKey() {
   const user = getStoredUser();
   if (!user || !user.user_id) return null;
@@ -494,7 +600,11 @@ function isGuardCurrentlyClockedIn() {
   if (lastServerClockedInState) return true;
   const user = getStoredUser();
   const snap = user && user.user_id ? getCachedShiftSnapshot(user.user_id) : null;
-  return Boolean(snap && snap.today_shift && snap.today_shift.is_clocked_in);
+  if (!snap || !snap.today_shift || !snap.today_shift.is_clocked_in) return false;
+  if (snap.saved_at_ms && (Date.now() - Number(snap.saved_at_ms)) > (13 * 3600 * 1000)) {
+    return false;
+  }
+  return true;
 }
 
 function readCurrentSatellitePosition(timeoutMs = 12000) {
@@ -540,7 +650,9 @@ async function captureAndSendLocationPing() {
   const gps = await readCurrentSatellitePosition(12000);
   if (!gps) return { captured: false, reason: 'gps_unavailable' };
 
-  markLastPingRecordedMs(Date.now());
+  const nowMs = Date.now();
+  markLastPingRecordedMs(nowMs);
+  markLastPingRecordedSlot(getKenyaWallClockSlotInfo(new Date(nowMs)).slotKey);
   const pingItem = {
     id: `ping_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     latitude: gps.latitude,
@@ -591,8 +703,11 @@ async function maybeRecordScheduledLocationPing({ force = false } = {}) {
   }
   if (pingCaptureInFlight) return pingCaptureInFlight;
 
+  const curSlotKey = getKenyaWallClockSlotInfo(new Date()).slotKey;
+  const lastSlotKey = getLastPingRecordedSlot();
   const elapsed = Date.now() - getLastPingRecordedMs();
-  if (!force && elapsed < (LOCATION_PING_INTERVAL_MS - 2000)) {
+  const crossedHalfHourSlot = Boolean(curSlotKey && curSlotKey !== lastSlotKey);
+  if (!force && !crossedHalfHourSlot && elapsed < (LOCATION_PING_INTERVAL_MS - 2000)) {
     return { captured: false, reason: 'interval_not_elapsed' };
   }
 
@@ -676,23 +791,209 @@ async function syncOfflineLocationQueue({ skipClockPrecheck = false } = {}) {
   return locationSyncInFlight;
 }
 
-async function syncAllOfflineQueues() {
+function getOfflineCacheKey(kind) {
+  const user = getStoredUser();
+  if (!user || !user.user_id) return null;
+  return `guard_offline_cache_${kind}_v1_${user.user_id}`;
+}
+
+function saveOfflineCache(kind, payload) {
+  const key = getOfflineCacheKey(kind);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify({ saved_at_ms: Date.now(), payload }));
+  } catch (e) {}
+}
+
+function getOfflineCache(kind) {
+  const key = getOfflineCacheKey(kind);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && parsed.payload !== undefined ? parsed.payload : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function getOfflineRequestsQueueKey() {
+  const user = getStoredUser();
+  if (!user || !user.user_id) return null;
+  return `guard_offline_requests_queue_v1_${user.user_id}`;
+}
+
+function getOfflineRequestsQueue() {
+  const key = getOfflineRequestsQueueKey();
+  if (!key) return [];
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveOfflineRequestsQueue(items) {
+  const key = getOfflineRequestsQueueKey();
+  const user = getStoredUser();
+  if (!key) return;
+  const normalized = (items || []).map((r) => (
+    r && r.id ? r : { ...r, id: `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` }
+  ));
+  try {
+    if (normalized.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(normalized));
+  } catch (e) {}
+  replaceStoreItemsForUserInIdb('requests_queue', user ? user.user_id : null, normalized);
+  if (normalized.length > 0) {
+    syncAuthSnapshotToIdb();
+    requestGuardBackgroundSync();
+  }
+}
+
+function enqueueOfflineRequest(item) {
+  const queue = getOfflineRequestsQueue();
+  const stamped = {
+    id: (item && item.id) || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    created_at_iso: toKenyaISOString(new Date()),
+    created_display: formatKenyaTimeLabel(new Date()),
+    ...item,
+  };
+  queue.push(stamped);
+  saveOfflineRequestsQueue(queue);
+  updateOfflineBanner();
+  renderOfflineClockQueueBanner();
+  return stamped;
+}
+
+async function reconcileOfflineQueuesWithIdb() {
+  const user = getStoredUser();
+  const uid = user && user.user_id ? user.user_id : null;
+  if (!uid) return;
+  try {
+    const [syncedMeta, idbClock, idbLoc, idbReqs] = await Promise.all([
+      idbReadMeta('recently_synced'),
+      idbReadAll('clock_queue'),
+      idbReadAll('location_queue'),
+      idbReadAll('requests_queue'),
+    ]);
+    const syncedSet = new Set((syncedMeta && Array.isArray(syncedMeta.ids)) ? syncedMeta.ids : []);
+
+    const mergeQueue = (lsItems, idbItems, sortKey) => {
+      const byId = new Map();
+      (lsItems || []).forEach((item) => {
+        if (item && item.id && !syncedSet.has(item.id)) byId.set(item.id, item);
+      });
+      (idbItems || []).forEach((item) => {
+        if (!item || !item.id || syncedSet.has(item.id)) return;
+        if (item.user_id && item.user_id !== uid) return;
+        if (!byId.has(item.id)) byId.set(item.id, item);
+      });
+      return Array.from(byId.values()).sort((a, b) =>
+        String(a[sortKey] || '').localeCompare(String(b[sortKey] || ''))
+      );
+    };
+
+    const mergedClock = mergeQueue(getOfflineClockQueue(), idbClock, 'captured_at_iso');
+    const mergedLoc = mergeQueue(getOfflineLocationQueue(), idbLoc, 'recorded_at');
+    const mergedReqs = mergeQueue(getOfflineRequestsQueue(), idbReqs, 'created_at_iso');
+
+    saveOfflineClockQueue(mergedClock);
+    saveOfflineLocationQueue(mergedLoc);
+    saveOfflineRequestsQueue(mergedReqs);
+    if (syncedSet.size > 0) {
+      await idbClearSyncedMetaIds(Array.from(syncedSet));
+    }
+  } catch (e) {}
+}
+
+async function syncOfflineRequestsQueue() {
+  if (requestsSyncInFlight) return requestsSyncInFlight;
+  const token = getToken();
+  const queue = getOfflineRequestsQueue();
+  if (!token || !navigator.onLine || queue.length === 0) return { synced: 0 };
+
+  requestsSyncInFlight = (async () => {
+    let syncedCount = 0;
+    const ordered = [...queue].sort((a, b) =>
+      String(a.created_at_iso || '').localeCompare(String(b.created_at_iso || ''))
+    );
+    for (const item of ordered) {
+      if (!navigator.onLine) break;
+      try {
+        const res = await apiFetch(item.endpoint, {
+          method: 'POST',
+          body: JSON.stringify(item.payload),
+        });
+        if (res.ok || res.status === 400 || res.status === 409 || res.status === 422) {
+          saveOfflineRequestsQueue(getOfflineRequestsQueue().filter((q) => q.id !== item.id));
+          if (res.ok) syncedCount += 1;
+        } else {
+          break;
+        }
+      } catch (e) {
+        break;
+      }
+    }
+    return { synced: syncedCount };
+  })().finally(() => {
+    requestsSyncInFlight = null;
+  });
+
+  return requestsSyncInFlight;
+}
+
+async function syncAllOfflineQueues({ refreshUiAfter = true } = {}) {
   if (fullOfflineSyncInFlight) return fullOfflineSyncInFlight;
-  if (!getToken() || !navigator.onLine) return { clock: { synced: 0 }, locations: { synced: 0 } };
-  if (getOfflineClockQueue().length === 0 && getOfflineLocationQueue().length === 0) {
-    return { clock: { synced: 0 }, locations: { synced: 0 } };
+  if (!getToken() || !navigator.onLine) {
+    return { clock: { synced: 0 }, locations: { synced: 0 }, requests: { synced: 0 }, totalSynced: 0 };
+  }
+  await reconcileOfflineQueuesWithIdb();
+  if (
+    getOfflineClockQueue().length === 0 &&
+    getOfflineLocationQueue().length === 0 &&
+    getOfflineRequestsQueue().length === 0
+  ) {
+    return { clock: { synced: 0 }, locations: { synced: 0 }, requests: { synced: 0 }, totalSynced: 0 };
   }
 
   fullOfflineSyncInFlight = (async () => {
     let clockRes = { synced: 0 };
     let locRes = { synced: 0 };
+    let reqRes = { synced: 0 };
     if (getOfflineClockQueue().length > 0) {
       clockRes = await syncOfflineClockQueue();
     }
     if (getOfflineLocationQueue().length > 0 && navigator.onLine) {
       locRes = await syncOfflineLocationQueue({ skipClockPrecheck: true });
     }
-    return { clock: clockRes, locations: locRes };
+    if (getOfflineRequestsQueue().length > 0 && navigator.onLine) {
+      reqRes = await syncOfflineRequestsQueue();
+    }
+    const totalSynced = (clockRes.synced || 0) + (locRes.synced || 0) + (reqRes.synced || 0);
+    if (totalSynced > 0) {
+      updateOfflineBanner();
+      renderOfflineClockQueueBanner(
+        `✅ Auto-synced & merged ${totalSynced} offline record(s) with server.`,
+        'success'
+      );
+      if (refreshUiAfter) {
+        if (!dashboardInFlight) loadDashboard();
+        loadGuardSelfOverview().catch(() => {});
+        const leaveSec = document.getElementById('section-leave');
+        const incSec = document.getElementById('section-incidents');
+        if (leaveSec && leaveSec.style.display !== 'none') {
+          loadLeaveRequests();
+          loadMyOffDayRequests();
+        }
+        if (incSec && incSec.style.display !== 'none') {
+          loadIncidents();
+        }
+      }
+    }
+    return { clock: clockRes, locations: locRes, requests: reqRes, totalSynced };
   })().finally(() => {
     fullOfflineSyncInFlight = null;
   });
@@ -746,6 +1047,20 @@ function startLocationTrackingLoop({ captureImmediately = false } = {}) {
     }, LOCATION_WATCHDOG_CHECK_MS);
   }
 
+  // Register 30-min PWA periodic background sync where browser supports it
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.ready.then((reg) => {
+      if (reg && 'periodicSync' in reg && typeof reg.periodicSync.register === 'function') {
+        reg.periodicSync.register('guard-30min-gps', { minInterval: LOCATION_PING_INTERVAL_MS }).catch(() => {});
+      }
+    }).catch(() => {});
+  }
+
+  // Request screen wake lock while portal stays open so 30-min GPS timer stays responsive
+  if (typeof navigator !== 'undefined' && navigator.wakeLock && document.visibilityState === 'visible') {
+    navigator.wakeLock.request('screen').catch(() => {});
+  }
+
   if (captureImmediately) {
     maybeRecordScheduledLocationPing({ force: true });
   } else {
@@ -782,6 +1097,7 @@ function saveCachedShiftSnapshot(userId, data) {
   try {
     // Cache ONLY non-sensitive shift schedule display (never payslip amounts or credentials)
     const minimal = {
+      saved_at_ms: Date.now(),
       employee_number: data.employee_number || '--',
       full_name: data.full_name || '',
       is_today_off: !!data.is_today_off,
@@ -831,12 +1147,14 @@ function updateOfflineBanner(customText = null) {
   if (!banner) return;
   const queued = getOfflineClockQueue();
   const locQueued = getOfflineLocationQueue();
+  const reqQueued = getOfflineRequestsQueue();
   if (!navigator.onLine) {
     const notes = [];
     if (queued.length > 0) notes.push(`${queued.length} clock action(s)`);
     if (locQueued.length > 0) notes.push(`${locQueued.length} GPS ping(s)`);
-    const queueNote = notes.length > 0 ? ` (${notes.join(', ')} queued for upload)` : '';
-    banner.textContent = customText || `You are offline. Phone GPS captures satellites directly and uploads automatically when signal returns.${queueNote}`;
+    if (reqQueued.length > 0) notes.push(`${reqQueued.length} form submission(s)`);
+    const queueNote = notes.length > 0 ? ` (${notes.join(', ')} queued for auto-sync)` : '';
+    banner.textContent = customText || `You are offline. Activity is saved on your device and will auto-sync & merge automatically when loaded online.${queueNote}`;
     banner.hidden = false;
   } else {
     banner.hidden = true;
@@ -1110,28 +1428,39 @@ function setupInstallPrompt() {
 }
 
 // App Initialization
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   updateOfflineBanner();
   syncAuthSnapshotToIdb();
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (event) => {
       const msg = event && event.data;
+      if (msg && msg.type === 'GUARD_PERIODIC_GPS_TICK') {
+        if (getToken() && isGuardCurrentlyClockedIn()) {
+          maybeRecordScheduledLocationPing();
+        }
+        return;
+      }
       if (!msg || msg.type !== 'GUARD_OFFLINE_SYNCED') return;
       const doneClockIds = new Set(msg.syncedClockIds || []);
       const doneLocIds = new Set(msg.syncedLocationIds || []);
+      const doneReqIds = new Set(msg.syncedRequestIds || []);
       if (doneClockIds.size > 0) {
         saveOfflineClockQueue(getOfflineClockQueue().filter((c) => !doneClockIds.has(c.id)));
       }
       if (doneLocIds.size > 0) {
         saveOfflineLocationQueue(getOfflineLocationQueue().filter((l) => !doneLocIds.has(l.id)));
       }
+      if (doneReqIds.size > 0) {
+        saveOfflineRequestsQueue(getOfflineRequestsQueue().filter((r) => !doneReqIds.has(r.id)));
+      }
       updateOfflineBanner();
-      const total = Number(msg.syncedCount || (doneClockIds.size + doneLocIds.size));
+      const total = Number(msg.syncedCount || (doneClockIds.size + doneLocIds.size + doneReqIds.size));
       if (total > 0) {
-        renderOfflineClockQueueBanner(`✅ Automatically synced ${total} offline record(s) on reconnect.`, 'success');
+        renderOfflineClockQueueBanner(`✅ Automatically synced & merged ${total} offline record(s) on reconnect.`, 'success');
         if (getToken() && !dashboardInFlight) {
           loadDashboard();
+          loadGuardSelfOverview().catch(() => {});
         }
       }
     });
@@ -1181,7 +1510,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   setInterval(() => {
     if (navigator.onLine && getToken()) {
-      if (getOfflineClockQueue().length > 0 || getOfflineLocationQueue().length > 0) {
+      if (
+        getOfflineClockQueue().length > 0 ||
+        getOfflineLocationQueue().length > 0 ||
+        getOfflineRequestsQueue().length > 0
+      ) {
         syncAllOfflineQueues();
       }
     }
@@ -1197,13 +1530,17 @@ document.addEventListener('DOMContentLoaded', () => {
       showForcePasswordView();
     } else {
       showPortalView();
-      switchPortalTab('home');
+      await reconcileOfflineQueuesWithIdb();
+      // Paint local state / cached shift + merged offline actions immediately
+      applyOfflineQueueUiState();
       if (isGuardCurrentlyClockedIn()) {
         startLocationTrackingLoop();
       }
+      // Sync & merge offline queues FIRST before loading dashboard when online
       if (navigator.onLine) {
-        syncAllOfflineQueues();
+        await syncAllOfflineQueues({ refreshUiAfter: false });
       }
+      switchPortalTab('home');
     }
   } else {
     showLoginView();
@@ -1397,6 +1734,10 @@ window.handlePortalLogin = async function (event) {
       showForcePasswordView();
     } else {
       showPortalView();
+      await reconcileOfflineQueuesWithIdb();
+      if (navigator.onLine) {
+        await syncAllOfflineQueues({ refreshUiAfter: false });
+      }
       switchPortalTab('home');
     }
   } catch (err) {
@@ -1812,6 +2153,7 @@ async function handleClockIn(shiftId) {
         applyOfflineQueueUiState();
         updateOfflineBanner();
         markLastPingRecordedMs(tappedAt.getTime());
+        markLastPingRecordedSlot(getKenyaWallClockSlotInfo(tappedAt).slotKey);
         startLocationTrackingLoop({ captureImmediately: false });
       };
 
@@ -1852,6 +2194,7 @@ async function handleClockIn(shiftId) {
 
         lastServerClockedInState = true;
         markLastPingRecordedMs(tappedAt.getTime());
+        markLastPingRecordedSlot(getKenyaWallClockSlotInfo(tappedAt).slotKey);
         startLocationTrackingLoop({ captureImmediately: false });
         alert(`✅ Clocked In Successfully!\n\nDevice GPS verified within site perimeter (Accuracy: ±${accuracy}m). Have a safe shift!`);
         loadDashboard();
@@ -1985,15 +2328,35 @@ async function handleLeaveSubmit(event) {
     return;
   }
 
+  const reqPayload = {
+    leave_type: leaveType,
+    start_date: startDate,
+    end_date: endDate,
+    reason: reason
+  };
+  const queueOfflineLeave = () => {
+    enqueueOfflineRequest({
+      kind: 'leave',
+      endpoint: '/guard-portal/leave',
+      payload: reqPayload,
+    });
+    if (successEl) {
+      successEl.innerHTML = `📡 <strong>Saved Offline:</strong> Leave request (${leaveType}, ${startDate} to ${endDate}) queued and will auto-sync & merge once online.`;
+      successEl.style.display = 'block';
+    }
+    document.getElementById('leave-form').reset();
+    loadLeaveRequests();
+  };
+
+  if (!navigator.onLine) {
+    queueOfflineLeave();
+    return;
+  }
+
   try {
     const res = await apiFetch('/guard-portal/leave', {
       method: 'POST',
-      body: JSON.stringify({
-        leave_type: leaveType,
-        start_date: startDate,
-        end_date: endDate,
-        reason: reason
-      })
+      body: JSON.stringify(reqPayload)
     });
 
     const data = await res.json();
@@ -2011,7 +2374,11 @@ async function handleLeaveSubmit(event) {
     loadLeaveRequests();
 
   } catch (err) {
-    showLeaveError('Network error or server unreachable.');
+    if (err.message && (err.message.includes('Network error') || err.message.includes('Failed to fetch'))) {
+      queueOfflineLeave();
+    } else {
+      showLeaveError('Network error or server unreachable.');
+    }
   }
 }
 
@@ -2025,39 +2392,74 @@ function showLeaveError(msg) {
   }
 }
 
+function renderMergedLeaveRequests(serverRequests) {
+  const container = document.getElementById('leave-history-list');
+  if (!container) return;
+  const pendingOffline = getOfflineRequestsQueue()
+    .filter((r) => r.kind === 'leave' && r.payload)
+    .map((r) => ({
+      leave_type: r.payload.leave_type,
+      start_date: r.payload.start_date,
+      end_date: r.payload.end_date,
+      reason: r.payload.reason,
+      duration_days: Math.max(1, Math.round((new Date(r.payload.end_date) - new Date(r.payload.start_date)) / 86400000) + 1),
+      status: 'PENDING_OFFLINE_SYNC',
+    }));
+  const combined = [...pendingOffline, ...(Array.isArray(serverRequests) ? serverRequests : [])];
+
+  if (combined.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">🏖️</div>
+        <div style="font-weight:700; color:#1E293B; margin-bottom:4px;">No leave requests yet</div>
+        <div style="font-size:12px; color:#64748B;">You have not submitted any leave applications. Use the form above to apply for leave.</div>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = combined.map(item => {
+    const isQueued = item.status === 'PENDING_OFFLINE_SYNC';
+    const badgeHtml = isQueued
+      ? '<span class="status-badge" style="background:#FEF3C7; color:#92400E;">🟡 Pending Offline Sync</span>'
+      : `<span class="status-badge ${item.status ? item.status.toLowerCase() : 'pending'}">${_portalEsc(item.status || 'PENDING')}</span>`;
+    return `
+      <div class="history-item">
+        <div class="history-header">
+          <span class="history-title">${_portalEsc(item.leave_type)} Leave (${item.duration_days || 1} day${(item.duration_days || 1) > 1 ? 's' : ''})</span>
+          ${badgeHtml}
+        </div>
+        <div class="history-date">📅 ${_portalEsc(item.start_date)} to ${_portalEsc(item.end_date)}</div>
+        <div class="history-desc">${_portalEsc(item.reason || 'No reason provided')}</div>
+      </div>
+    `;
+  }).join('');
+}
+
 async function loadLeaveRequests() {
   const container = document.getElementById('leave-history-list');
-  container.innerHTML = '<div style="text-align:center; padding:16px; color:#64748B;">Loading leave history...</div>';
+  const cached = getOfflineCache('leave');
+  if (cached) {
+    renderMergedLeaveRequests(cached);
+  } else if (container) {
+    container.innerHTML = '<div style="text-align:center; padding:16px; color:#64748B;">Loading leave history...</div>';
+  }
+
+  if (!navigator.onLine) {
+    renderMergedLeaveRequests(cached || []);
+    return;
+  }
 
   try {
     const res = await apiFetch('/guard-portal/leave');
     if (!res.ok) return;
 
     const requests = await res.json();
-    if (!requests || requests.length === 0) {
-      container.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-icon">🏖️</div>
-          <div style="font-weight:700; color:#1E293B; margin-bottom:4px;">No leave requests yet</div>
-          <div style="font-size:12px; color:#64748B;">You have not submitted any leave applications. Use the form above to apply for leave.</div>
-        </div>
-      `;
-      return;
-    }
-
-    container.innerHTML = requests.map(item => `
-      <div class="history-item">
-        <div class="history-header">
-          <span class="history-title">${item.leave_type} Leave (${item.duration_days || 1} day${(item.duration_days || 1) > 1 ? 's' : ''})</span>
-          <span class="status-badge ${item.status ? item.status.toLowerCase() : 'pending'}">${item.status || 'PENDING'}</span>
-        </div>
-        <div class="history-date">📅 ${item.start_date} to ${item.end_date}</div>
-        <div class="history-desc">${item.reason || 'No reason provided'}</div>
-      </div>
-    `).join('');
+    saveOfflineCache('leave', requests || []);
+    renderMergedLeaveRequests(requests || []);
 
   } catch (err) {
-    container.innerHTML = '<div style="color:#EF4444; padding:16px;">Failed to load leave history.</div>';
+    renderMergedLeaveRequests(cached || []);
   }
 }
 
@@ -2080,13 +2482,33 @@ async function handleIncidentSubmit(event) {
     return;
   }
 
+  const incPayload = {
+    incident_type: incidentType,
+    description: description
+  };
+  const queueOfflineIncident = () => {
+    const queued = enqueueOfflineRequest({
+      kind: 'incident',
+      endpoint: '/guard-portal/incidents',
+      payload: incPayload,
+    });
+    if (successEl) {
+      successEl.style.display = 'block';
+      successEl.innerHTML = `📡 <strong>Incident Saved Offline (${queued.created_display}):</strong> It will automatically sync and merge once your connection returns.`;
+    }
+    document.getElementById('incident-form').reset();
+    loadIncidents();
+  };
+
+  if (!navigator.onLine) {
+    queueOfflineIncident();
+    return;
+  }
+
   try {
     const res = await apiFetch('/guard-portal/incidents', {
       method: 'POST',
-      body: JSON.stringify({
-        incident_type: incidentType,
-        description: description
-      })
+      body: JSON.stringify(incPayload)
     });
 
     const data = await res.json();
@@ -2105,7 +2527,11 @@ async function handleIncidentSubmit(event) {
     loadIncidents();
 
   } catch (err) {
-    showIncidentError('Network error or server unreachable.');
+    if (err.message && (err.message.includes('Network error') || err.message.includes('Failed to fetch'))) {
+      queueOfflineIncident();
+    } else {
+      showIncidentError('Network error or server unreachable.');
+    }
   }
 }
 
@@ -2119,49 +2545,22 @@ function showIncidentError(msg) {
   }
 }
 
-async function loadIncidents() {
+function renderMergedIncidents(serverIncidents) {
   const container = document.getElementById('incident-history-list');
-  container.innerHTML = '<div style="text-align:center; padding:16px; color:#64748B;">Loading reported incidents...</div>';
+  if (!container) return;
+  const pendingOffline = getOfflineRequestsQueue()
+    .filter((r) => r.kind === 'incident' && r.payload)
+    .map((r) => ({
+      reference_number: 'OFFLINE-QUEUED',
+      incident_type: r.payload.incident_type,
+      description: r.payload.description,
+      incident_date: (r.created_at_iso || '').slice(0, 10),
+      incident_time: r.created_display || '',
+      status: 'PENDING_OFFLINE_SYNC',
+    }));
+  const list = [...pendingOffline, ...(Array.isArray(serverIncidents) ? serverIncidents : [])];
 
-  try {
-    const res = await apiFetch('/guard-portal/incidents');
-    if (!res.ok) {
-      container.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-icon">📋</div>
-          <div style="font-weight:700; color:#1E293B; margin-bottom:4px;">No incident reports submitted yet</div>
-          <div style="font-size:12px; color:#64748B;">Use the form above to log any security breaches, damage, or site incidents.</div>
-        </div>
-      `;
-      return;
-    }
-
-    let incidents = await res.json();
-    if (!Array.isArray(incidents)) incidents = [incidents];
-
-    if (!incidents || incidents.length === 0) {
-      container.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-icon">📋</div>
-          <div style="font-weight:700; color:#1E293B; margin-bottom:4px;">No incident reports submitted yet</div>
-          <div style="font-size:12px; color:#64748B;">Use the form above to log any security breaches, damage, or site incidents.</div>
-        </div>
-      `;
-      return;
-    }
-
-    container.innerHTML = incidents.map(item => `
-      <div class="history-item">
-        <div class="history-header">
-          <span class="history-title">${item.reference_number || 'INC-0000'} — ${item.incident_type}</span>
-          <span class="status-badge ${item.status === 'RESOLVED' ? 'approved' : 'open'}">${item.status || 'OPEN'}</span>
-        </div>
-        <div class="history-date">🕒 Reported: ${item.incident_date || ''} ${item.incident_time || ''}</div>
-        <div class="history-desc">${item.description}</div>
-      </div>
-    `).join('');
-
-  } catch (err) {
+  if (list.length === 0) {
     container.innerHTML = `
       <div class="empty-state">
         <div class="empty-icon">📋</div>
@@ -2169,6 +2568,55 @@ async function loadIncidents() {
         <div style="font-size:12px; color:#64748B;">Use the form above to log any security breaches, damage, or site incidents.</div>
       </div>
     `;
+    return;
+  }
+
+  container.innerHTML = list.map(item => {
+    const isQueued = item.status === 'PENDING_OFFLINE_SYNC';
+    const badgeHtml = isQueued
+      ? '<span class="status-badge" style="background:#FEF3C7; color:#92400E;">🟡 Pending Sync</span>'
+      : `<span class="status-badge ${item.status === 'RESOLVED' ? 'approved' : 'open'}">${_portalEsc(item.status || 'OPEN')}</span>`;
+    return `
+      <div class="history-item">
+        <div class="history-header">
+          <span class="history-title">${_portalEsc(item.reference_number || 'INC-0000')} — ${_portalEsc(item.incident_type)}</span>
+          ${badgeHtml}
+        </div>
+        <div class="history-date">🕒 Reported: ${_portalEsc(item.incident_date || '')} ${_portalEsc(item.incident_time || '')}</div>
+        <div class="history-desc">${_portalEsc(item.description)}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function loadIncidents() {
+  const container = document.getElementById('incident-history-list');
+  const cached = getOfflineCache('incidents');
+  if (cached) {
+    renderMergedIncidents(cached);
+  } else if (container) {
+    container.innerHTML = '<div style="text-align:center; padding:16px; color:#64748B;">Loading reported incidents...</div>';
+  }
+
+  if (!navigator.onLine) {
+    renderMergedIncidents(cached || []);
+    return;
+  }
+
+  try {
+    const res = await apiFetch('/guard-portal/incidents');
+    if (!res.ok) {
+      renderMergedIncidents(cached || []);
+      return;
+    }
+
+    let incidents = await res.json();
+    if (!Array.isArray(incidents)) incidents = [incidents];
+    saveOfflineCache('incidents', incidents);
+    renderMergedIncidents(incidents);
+
+  } catch (err) {
+    renderMergedIncidents(cached || []);
   }
 }
 
@@ -2576,10 +3024,30 @@ async function handleOffDaySubmit(event) {
     return;
   }
 
+  const offPayload = { start_date: startDate, end_date: endDate };
+  const queueOfflineOffDay = () => {
+    enqueueOfflineRequest({
+      kind: 'off_day',
+      endpoint: '/off-days/requests',
+      payload: offPayload,
+    });
+    if (successEl) {
+      successEl.innerHTML = `📡 <strong>Saved Offline:</strong> Off-day request (${startDate} to ${endDate}) will auto-sync & merge when online.`;
+      successEl.style.display = 'block';
+    }
+    document.getElementById('off-day-form').reset();
+    loadMyOffDayRequests();
+  };
+
+  if (!navigator.onLine) {
+    queueOfflineOffDay();
+    return;
+  }
+
   try {
     const res = await apiFetch('/off-days/requests', {
       method: 'POST',
-      body: JSON.stringify({ start_date: startDate, end_date: endDate })
+      body: JSON.stringify(offPayload)
     });
 
     const data = await res.json();
@@ -2599,46 +3067,80 @@ async function handleOffDaySubmit(event) {
     loadOffDayAllowance();
     loadMyOffDayRequests();
   } catch (err) {
-    if (alertEl) {
+    if (err.message && (err.message.includes('Network error') || err.message.includes('Failed to fetch'))) {
+      queueOfflineOffDay();
+    } else if (alertEl) {
       alertEl.innerText = '⚠️ Network error or server unreachable.';
       alertEl.style.display = 'block';
     }
   }
 }
 
-async function loadMyOffDayRequests() {
+function renderMergedOffDayRequests(serverReqs) {
   const container = document.getElementById('off-day-history-list');
   if (!container) return;
-  container.innerHTML = '<div style="text-align:center; padding:12px; color:#64748B;">Loading off-day requests...</div>';
+  const pendingOffline = getOfflineRequestsQueue()
+    .filter((r) => r.kind === 'off_day' && r.payload)
+    .map((r) => ({
+      start_date: r.payload.start_date,
+      end_date: r.payload.end_date,
+      days_count: Math.max(1, Math.round((new Date(r.payload.end_date) - new Date(r.payload.start_date)) / 86400000) + 1),
+      status: 'PENDING_OFFLINE_SYNC',
+    }));
+  const reqs = [...pendingOffline, ...(Array.isArray(serverReqs) ? serverReqs : [])];
+
+  if (reqs.length === 0) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">🗓️</div>
+        <div style="font-weight:700; color:#1E293B; margin-bottom:4px;">No off-day requests</div>
+        <div style="font-size:12px; color:#64748B;">Use the form above to select your off days.</div>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = reqs.map(item => {
+    const isQueued = item.status === 'PENDING_OFFLINE_SYNC';
+    const badgeHtml = isQueued
+      ? '<span class="status-badge" style="background:#FEF3C7; color:#92400E;">🟡 Pending Sync</span>'
+      : `<span class="status-badge ${item.status ? item.status.toLowerCase() : 'pending'}">${_portalEsc(item.status)}</span>`;
+    return `
+      <div class="history-item">
+        <div class="history-header">
+          <span class="history-title">Off Days (${item.days_count} day${item.days_count > 1 ? 's' : ''})</span>
+          ${badgeHtml}
+        </div>
+        <div class="history-date">📅 ${_portalEsc(item.start_date)} to ${_portalEsc(item.end_date)}</div>
+        ${item.rejection_reason ? `<div class="history-desc" style="color:#EF4444;">Reason: ${_portalEsc(item.rejection_reason)}</div>` : ''}
+      </div>
+    `;
+  }).join('');
+}
+
+async function loadMyOffDayRequests() {
+  const container = document.getElementById('off-day-history-list');
+  const cached = getOfflineCache('off_days');
+  if (cached) {
+    renderMergedOffDayRequests(cached);
+  } else if (container) {
+    container.innerHTML = '<div style="text-align:center; padding:12px; color:#64748B;">Loading off-day requests...</div>';
+  }
+
+  if (!navigator.onLine) {
+    renderMergedOffDayRequests(cached || []);
+    return;
+  }
 
   try {
     const res = await apiFetch('/off-days/requests');
     if (!res.ok) return;
 
     const reqs = await res.json();
-    if (!reqs || reqs.length === 0) {
-      container.innerHTML = `
-        <div class="empty-state">
-          <div class="empty-icon">🗓️</div>
-          <div style="font-weight:700; color:#1E293B; margin-bottom:4px;">No off-day requests</div>
-          <div style="font-size:12px; color:#64748B;">Use the form above to select your off days.</div>
-        </div>
-      `;
-      return;
-    }
-
-    container.innerHTML = reqs.map(item => `
-      <div class="history-item">
-        <div class="history-header">
-          <span class="history-title">Off Days (${item.days_count} day${item.days_count > 1 ? 's' : ''})</span>
-          <span class="status-badge ${item.status ? item.status.toLowerCase() : 'pending'}">${item.status}</span>
-        </div>
-        <div class="history-date">📅 ${item.start_date} to ${item.end_date}</div>
-        ${item.rejection_reason ? `<div class="history-desc" style="color:#EF4444;">Reason: ${item.rejection_reason}</div>` : ''}
-      </div>
-    `).join('');
+    saveOfflineCache('off_days', reqs || []);
+    renderMergedOffDayRequests(reqs || []);
   } catch (err) {
-    console.error('loadMyOffDayRequests error:', err);
+    renderMergedOffDayRequests(cached || []);
   }
 }
 
@@ -2731,73 +3233,97 @@ function _portalEsc(s) {
     .replace(/'/g, '&#39;');
 }
 
+function renderGuardSelfOverview(data) {
+  if (!data) return;
+  const annEl = document.getElementById('dash-announcements-list');
+  if (annEl) {
+    const anns = data.announcements || [];
+    annEl.innerHTML = anns.length
+      ? anns.slice(0, 5).map(a => `
+          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px;">
+            <div style="font-weight:700; color:#0F172A;">${_portalEsc(a.title)}</div>
+            <div style="color:#475569; margin-top:2px;">${_portalEsc(a.message)}</div>
+          </div>
+        `).join('')
+      : '<div style="color:#64748B;">No new operational notices for your profile.</div>';
+  }
+
+  const upEl = document.getElementById('dash-upcoming-shifts-list');
+  if (upEl) {
+    const shifts = data.upcoming_shifts || [];
+    upEl.innerHTML = shifts.length
+      ? shifts.map(s => {
+          const isOff = s.status === 'OFF_DAY';
+          const badgeStyle = isOff ? 'background:#ECFDF5;color:#065F46;' : 'background:#EFF6FF;color:#1D4ED8;';
+          return `<div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
+            <div><strong style="color:#0F172A;">${_portalEsc(s.day_label)}</strong><br><span style="color:#64748B;">${_portalEsc(s.site_name)}</span></div>
+            <div style="text-align:right;"><span class="status-badge" style="${badgeStyle} font-size:10.5px;">${_portalEsc(s.shift_name)}</span><div style="font-size:11px; color:#475569; margin-top:2px;">${_portalEsc(s.time_window)}</div></div>
+          </div>`;
+        }).join('')
+      : '<div style="color:#64748B;">No upcoming roster data available yet.</div>';
+  }
+
+  const attEl = document.getElementById('dash-attendance-history-list');
+  if (attEl) {
+    const serverRecs = Array.isArray(data.attendance_records) ? data.attendance_records : [];
+    const offlineClock = getOfflineClockQueue().map(q => ({
+      shift_date: (q.captured_at_iso || '').slice(0, 10) || 'Today',
+      site_name: (data.guard && data.guard.site_name) || 'Assigned Site',
+      clock_in: q.action === 'clock_in' ? (q.captured_display || 'Offline') : '—',
+      clock_out: q.action === 'clock_out' ? (q.captured_display || 'Offline') : 'Queued',
+      status: 'OFFLINE_SYNC_PENDING',
+    }));
+    const recs = [...offlineClock, ...serverRecs];
+    attEl.innerHTML = recs.length
+      ? recs.slice(0, 7).map(r => {
+          const badgeCss = r.status === 'OFFLINE_SYNC_PENDING'
+            ? 'background:#FEF3C7;color:#92400E;'
+            : (r.status === 'LATE' ? 'background:#FEF2F2;color:#B91C1C;' : 'background:#ECFDF5;color:#065F46;');
+          const statusLbl = r.status === 'OFFLINE_SYNC_PENDING' ? 'PENDING SYNC' : r.status;
+          return `
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
+            <div><strong style="color:#0F172A;">${_portalEsc(r.shift_date)}</strong> • ${_portalEsc(r.site_name)}<br><span style="color:#64748B;">In: ${_portalEsc(r.clock_in || '—')} | Out: ${_portalEsc(r.clock_out || 'Active')}</span></div>
+            <span class="status-badge" style="font-size:10.5px; ${badgeCss}">${_portalEsc(statusLbl)}</span>
+          </div>
+        `;
+        }).join('')
+      : '<div style="color:#64748B;">No recent attendance records found.</div>';
+  }
+
+  const docsEl = document.getElementById('prof-documents-list');
+  if (docsEl) {
+    const docs = data.documents || [];
+    const missing = data.missing_documents || [];
+    let html = '';
+    if (docs.length) {
+      html += docs.map(d => `
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
+          <div><strong style="color:#0F172A;">${_portalEsc(d.document_type_label || d.document_type)}</strong><div style="color:#64748B;">${_portalEsc(d.title)}${d.expiry_date ? ' • Exp ' + _portalEsc(d.expiry_date) : ''}</div></div>
+          <span class="status-badge" style="font-size:10.5px; background:${d.is_expired ? '#FEE2E2;color:#991B1B;' : (d.verification_status === 'VERIFIED' ? '#ECFDF5;color:#065F46;' : '#EFF6FF;color:#1D4ED8;')}">${d.is_expired ? 'EXPIRED' : _portalEsc(d.verification_status)}</span>
+        </div>
+      `).join('');
+    } else {
+      html += '<div style="color:#64748B; margin-bottom:6px;">No compliance documents uploaded yet.</div>';
+    }
+    if (missing.length) {
+      html += `<div style="margin-top:8px; padding:8px; border-radius:8px; background:#FFFBEB; color:#92400E; font-size:11px;">Pending documents: ${_portalEsc(missing.map(m => m.label).join(', '))}</div>`;
+    }
+    docsEl.innerHTML = html;
+  }
+}
+
 async function loadGuardSelfOverview() {
+  const cached = getOfflineCache('self_overview');
+  if (cached) {
+    renderGuardSelfOverview(cached);
+  }
+  if (!navigator.onLine) return;
   try {
     const res = await apiFetch('/guard-portal/self-overview');
     if (!res.ok) return;
     const data = await res.json();
-
-    const annEl = document.getElementById('dash-announcements-list');
-    if (annEl) {
-      const anns = data.announcements || [];
-      annEl.innerHTML = anns.length
-        ? anns.slice(0, 5).map(a => `
-            <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px;">
-              <div style="font-weight:700; color:#0F172A;">${_portalEsc(a.title)}</div>
-              <div style="color:#475569; margin-top:2px;">${_portalEsc(a.message)}</div>
-            </div>
-          `).join('')
-        : '<div style="color:#64748B;">No new operational notices for your profile.</div>';
-    }
-
-    const upEl = document.getElementById('dash-upcoming-shifts-list');
-    if (upEl) {
-      const shifts = data.upcoming_shifts || [];
-      upEl.innerHTML = shifts.length
-        ? shifts.map(s => {
-            const isOff = s.status === 'OFF_DAY';
-            const badgeStyle = isOff ? 'background:#ECFDF5;color:#065F46;' : 'background:#EFF6FF;color:#1D4ED8;';
-            return `<div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
-              <div><strong style="color:#0F172A;">${_portalEsc(s.day_label)}</strong><br><span style="color:#64748B;">${_portalEsc(s.site_name)}</span></div>
-              <div style="text-align:right;"><span class="status-badge" style="${badgeStyle} font-size:10.5px;">${_portalEsc(s.shift_name)}</span><div style="font-size:11px; color:#475569; margin-top:2px;">${_portalEsc(s.time_window)}</div></div>
-            </div>`;
-          }).join('')
-        : '<div style="color:#64748B;">No upcoming roster data available yet.</div>';
-    }
-
-    const attEl = document.getElementById('dash-attendance-history-list');
-    if (attEl) {
-      const recs = data.attendance_records || [];
-      attEl.innerHTML = recs.length
-        ? recs.slice(0, 7).map(r => `
-            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
-              <div><strong style="color:#0F172A;">${_portalEsc(r.shift_date)}</strong> • ${_portalEsc(r.site_name)}<br><span style="color:#64748B;">In: ${_portalEsc(r.clock_in || '—')} | Out: ${_portalEsc(r.clock_out || 'Active')}</span></div>
-              <span class="status-badge" style="font-size:10.5px; background:${r.status === 'LATE' ? '#FEF2F2;color:#B91C1C;' : '#ECFDF5;color:#065F46;'}">${_portalEsc(r.status)}</span>
-            </div>
-          `).join('')
-        : '<div style="color:#64748B;">No recent attendance records found.</div>';
-    }
-
-    const docsEl = document.getElementById('prof-documents-list');
-    if (docsEl) {
-      const docs = data.documents || [];
-      const missing = data.missing_documents || [];
-      let html = '';
-      if (docs.length) {
-        html += docs.map(d => `
-          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #F1F5F9; padding:6px 0;">
-            <div><strong style="color:#0F172A;">${_portalEsc(d.document_type_label || d.document_type)}</strong><div style="color:#64748B;">${_portalEsc(d.title)}${d.expiry_date ? ' • Exp ' + _portalEsc(d.expiry_date) : ''}</div></div>
-            <span class="status-badge" style="font-size:10.5px; background:${d.is_expired ? '#FEE2E2;color:#991B1B;' : (d.verification_status === 'VERIFIED' ? '#ECFDF5;color:#065F46;' : '#EFF6FF;color:#1D4ED8;')}">${d.is_expired ? 'EXPIRED' : _portalEsc(d.verification_status)}</span>
-          </div>
-        `).join('');
-      } else {
-        html += '<div style="color:#64748B; margin-bottom:6px;">No compliance documents uploaded yet.</div>';
-      }
-      if (missing.length) {
-        html += `<div style="margin-top:8px; padding:8px; border-radius:8px; background:#FFFBEB; color:#92400E; font-size:11px;">Pending documents: ${_portalEsc(missing.map(m => m.label).join(', '))}</div>`;
-      }
-      docsEl.innerHTML = html;
-    }
-  } catch (e) { }
+    saveOfflineCache('self_overview', data);
+    renderGuardSelfOverview(data);
+  } catch (e) {}
 }
 window.loadGuardSelfOverview = loadGuardSelfOverview;

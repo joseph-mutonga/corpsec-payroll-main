@@ -5,7 +5,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from application.backend.app.api.deps import (
-    get_db, require_admin, require_admin_or_hr, get_current_user, is_financial_restricted_role
+    get_db, require_admin, require_admin_or_hr, require_operations_access, get_current_user, is_financial_restricted_role
 )
 from application.backend.app.models.site import Site
 from application.backend.app.models.region import Region
@@ -71,13 +71,33 @@ def _format_site(site: Site, strip_financial: bool = False) -> dict:
     }
 
 
+@router.get("/client-options")
+def list_site_client_options(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_operations_access)
+):
+    """Non-financial client organization lookup for site onboarding (Admin, HR, Operational Manager)."""
+    from application.backend.app.models.client_contract import Client
+    clients = db.query(Client).order_by(Client.name.asc()).all()
+    return [
+        {
+            "id": c.id,
+            "name": c.name,
+            "client_code": c.client_code,
+            "county": c.county,
+            "physical_address": c.physical_address,
+        }
+        for c in clients
+    ]
+
+
 @router.post("", response_model=SiteResponse, status_code=status.HTTP_201_CREATED)
 def create_client_site(
     payload: SiteCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin_or_hr)
+    admin: User = Depends(require_operations_access)
 ):
-    """Create a new Client Site with basic salary, daily rates, allowances, geofence radius, and assigned supervisor."""
+    """Create a new Client Site (Admin, HR, or Operational Manager; financial fields restricted to Admin/HR)."""
     existing = db.query(Site).filter(Site.site_name == payload.site_name).first()
     if existing:
         raise HTTPException(
@@ -120,6 +140,7 @@ def create_client_site(
             detail="A client company must be selected or provided from Clients & Contracts."
         )
 
+    strip_fin = is_financial_restricted_role(admin.role)
     site = Site(
         site_name=payload.site_name,
         location=payload.location,
@@ -130,16 +151,21 @@ def create_client_site(
         latitude=payload.latitude if payload.latitude is not None else -1.286389,
         longitude=payload.longitude if payload.longitude is not None else 36.817223,
         geofence_radius=payload.geofence_radius if payload.geofence_radius is not None else 200.0,
-        basic_salary=payload.basic_salary,
-        daily_rate=payload.daily_rate,
-        night_allowance=payload.night_allowance,
-        transport_allowance=payload.transport_allowance,
-        housing_allowance=payload.housing_allowance
+        basic_salary=15000.0 if strip_fin else payload.basic_salary,
+        daily_rate=1200.0 if strip_fin else payload.daily_rate,
+        night_allowance=200.0 if strip_fin else payload.night_allowance,
+        transport_allowance=100.0 if strip_fin else payload.transport_allowance,
+        housing_allowance=150.0 if strip_fin else payload.housing_allowance,
     )
     db.add(site)
     db.commit()
     db.refresh(site)
 
+    audit_summary = (
+        f"Created site '{site.site_name}' (Location: {site.location}, Supervisor: {site.supervisor_id})"
+        if strip_fin
+        else f"Created site '{site.site_name}' (Basic Salary: KES {site.basic_salary}, Supervisor: {site.supervisor_id})"
+    )
     audit_entry = AuditLog(
         user_id=admin.id,
         user_name=admin.email,
@@ -147,13 +173,13 @@ def create_client_site(
         action="CREATE_SITE",
         target_entity="Site",
         target_id=str(site.id),
-        new_values=f"Created site '{site.site_name}' (Basic Salary: KES {site.basic_salary}, Supervisor: {site.supervisor_id})",
+        new_values=audit_summary,
         reason="Administrative onboarding"
     )
     db.add(audit_entry)
     db.commit()
 
-    return _format_site(site)
+    return _format_site(site, strip_financial=strip_fin)
 
 
 @router.get("", response_model=List[SiteResponse])
@@ -165,7 +191,7 @@ def list_client_sites(
     current_user: User = Depends(get_current_user)
 ):
     """List client sites."""
-    query = db.query(Site).options(joinedload(Site.region), joinedload(Site.supervisor))
+    query = db.query(Site).options(joinedload(Site.region), joinedload(Site.supervisor), joinedload(Site.guards))
     if region_id:
         query = query.filter(Site.region_id == region_id)
     if supervisor_id:
@@ -179,6 +205,100 @@ def list_client_sites(
     sites = query.order_by(Site.id.desc()).all()
     strip_fin = is_financial_restricted_role(current_user.role)
     return [_format_site(s, strip_financial=strip_fin) for s in sites]
+
+
+@router.get("/{site_id}/guards")
+def list_site_guards(
+    site_id: int,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    search: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """List all guards assigned to a client site (with strict financial scrubbing for restricted roles)."""
+    site = (
+        db.query(Site)
+        .options(joinedload(Site.region), joinedload(Site.supervisor))
+        .filter(Site.id == site_id)
+        .first()
+    )
+    if not site:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Site not found")
+
+    role_upper = (current_user.role or "").upper()
+    allowed_roles = {
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.SUPERVISOR.value,
+    }
+    if role_upper not in allowed_roles:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Authorized operations access required.")
+
+    if role_upper == UserRole.SUPERVISOR.value and site.supervisor_id != current_user.id:
+        assigned_here = (
+            db.query(Guard.id)
+            .filter(Guard.primary_site_id == site_id, Guard.supervisor_id == current_user.id)
+            .first()
+        )
+        if not assigned_here:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view guards for this site.")
+
+    strip_fin = is_financial_restricted_role(current_user.role)
+
+    query = (
+        db.query(Guard)
+        .options(joinedload(Guard.shift), joinedload(Guard.supervisor))
+        .filter(Guard.primary_site_id == site_id)
+    )
+    if status_filter and status_filter.strip() and status_filter.strip().upper() != "ALL":
+        query = query.filter(func.upper(Guard.status) == status_filter.strip().upper())
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        query = query.filter(
+            (Guard.full_name.ilike(term)) |
+            (Guard.employee_number.ilike(term)) |
+            (Guard.phone.ilike(term)) |
+            (Guard.national_id.ilike(term))
+        )
+
+    guards = query.order_by(Guard.status.asc(), Guard.full_name.asc()).all()
+    active_count = sum(1 for g in guards if (g.status or "").upper() == "ACTIVE")
+    inactive_count = len(guards) - active_count
+
+    guards_data = []
+    for g in guards:
+        eff_salary = None if strip_fin else (g.basic_salary if g.basic_salary is not None else site.basic_salary)
+        sup_name = None
+        if g.supervisor:
+            sup_name = g.supervisor.full_name or g.supervisor.email
+        elif site.supervisor:
+            sup_name = site.supervisor.full_name or site.supervisor.email
+        guards_data.append({
+            "id": g.id,
+            "employee_number": g.employee_number,
+            "full_name": g.full_name,
+            "phone": g.phone,
+            "national_id": g.national_id,
+            "status": g.status,
+            "shift_id": g.shift_id,
+            "shift_name": g.shift.name if g.shift else None,
+            "shift_time": f"{g.shift.start_time} - {g.shift.end_time}" if g.shift else None,
+            "supervisor_id": g.supervisor_id or site.supervisor_id,
+            "supervisor_name": sup_name,
+            "is_reliever": bool(g.is_reliever),
+            "is_super_guard": bool(g.is_super_guard) or (site.super_guard_id == g.id),
+            "hire_date": str(g.hire_date) if g.hire_date else None,
+            "basic_salary": eff_salary,
+        })
+
+    return {
+        "site": _format_site(site, strip_financial=strip_fin),
+        "total_guards": len(guards_data),
+        "active_guards": active_count,
+        "inactive_guards": inactive_count,
+        "guards": guards_data,
+    }
 
 
 @router.get("/{site_id}", response_model=SiteResponse)

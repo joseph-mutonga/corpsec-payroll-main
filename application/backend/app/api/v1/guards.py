@@ -1,5 +1,7 @@
+import os
 import re
 import secrets
+import shutil
 from datetime import datetime
 from typing import List, Optional, Tuple
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
@@ -967,3 +969,142 @@ def sync_guard_phone_credentials_endpoint(
     """Admin-only safe batch initialization/normalization of guard phone-number login credentials."""
     summary = initialize_guard_phone_credentials(db, dry_run=dry_run, overwrite_custom_passwords=False)
     return {"status": "SUCCESS", "dry_run": dry_run, "summary": summary}
+
+
+def _cleanup_user_foreign_keys(db: Session, target_user_ids: List[int], fallback_user_id: int) -> None:
+    """Detach or purge every FK pointing to users.id for deleted guard portal accounts."""
+    from application.backend.app.core.database import Base
+
+    purge_user_tables = {
+        "user_sessions",
+        "email_otps",
+        "team_messages",
+        "team_chat_reads",
+        "queue_members",
+        "agent_statuses",
+        "call_notes",
+        "notifications",
+    }
+    for tbl in reversed(Base.metadata.sorted_tables):
+        if tbl.name == "users":
+            continue
+        user_fk_cols = [
+            col for col in tbl.columns
+            if any(fk.column.table.name == "users" for fk in col.foreign_keys)
+        ]
+        for col in user_fk_cols:
+            if col.nullable:
+                db.execute(tbl.update().where(col.in_(target_user_ids)).values({col.name: None}))
+            elif tbl.name in purge_user_tables:
+                db.execute(tbl.delete().where(col.in_(target_user_ids)))
+            else:
+                db.execute(tbl.update().where(col.in_(target_user_ids)).values({col.name: fallback_user_id}))
+
+
+@router.delete("/{guard_id}", status_code=status.HTTP_200_OK)
+def delete_guard(
+    guard_id: int,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_operations_access)
+):
+    """Permanently delete a security guard and clean up all linked portal credentials, files, and child records."""
+    from application.backend.app.core.database import Base
+    from application.backend.app.models.guard_document import GuardDocument
+    from application.backend.app.models.payroll import PayrollRecord, Payslip
+    from application.backend.app.api.v1.guard_documents import GUARD_DOCS_DIR
+
+    guard = db.query(Guard).filter(Guard.id == guard_id).first()
+    if not guard:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
+
+    emp_no = guard.employee_number
+    full_name = guard.full_name
+    guard_email = (guard.email or "").strip().lower()
+    guard_phone = (guard.phone or "").strip()
+
+    # 1. Remove Site super-guard reference and delete any stored compliance files on disk
+    db.query(Site).filter(Site.super_guard_id == guard.id).update(
+        {Site.super_guard_id: None},
+        synchronize_session=False
+    )
+
+    guard_docs = db.query(GuardDocument).filter(GuardDocument.guard_id == guard.id).all()
+    for doc in guard_docs:
+        if doc.file_path and os.path.exists(doc.file_path):
+            try:
+                os.remove(doc.file_path)
+            except Exception:
+                pass
+
+    guard_doc_dir = os.path.join(GUARD_DOCS_DIR, str(guard.id))
+    if os.path.exists(guard_doc_dir):
+        try:
+            shutil.rmtree(guard_doc_dir)
+        except Exception:
+            pass
+
+    # 2. Remove linked GUARD portal User accounts (never delete non-guard management accounts)
+    linked_users = db.query(User).filter(User.guard_id == guard.id).all()
+    guard_user_ids = [u.id for u in linked_users if (u.role or "").upper() == UserRole.GUARD.value]
+    linked_user_emails = [(u.email or "").strip().lower() for u in linked_users if u.email]
+
+    db.query(User).filter(User.guard_id == guard.id).update(
+        {User.guard_id: None},
+        synchronize_session=False
+    )
+
+    if guard_user_ids:
+        _cleanup_user_foreign_keys(db, guard_user_ids, fallback_user_id=actor.id)
+        db.query(User).filter(User.id.in_(guard_user_ids)).delete(synchronize_session=False)
+
+    # 3. Clean up payslips linked to this guard's payroll records before purging child tables
+    pr_ids = [r[0] for r in db.query(PayrollRecord.id).filter(PayrollRecord.guard_id == guard.id).all()]
+    if pr_ids:
+        db.query(Payslip).filter(Payslip.payroll_record_id.in_(pr_ids)).delete(synchronize_session=False)
+
+    # 4. Detach corporate inventory/notifications and purge guard-owned child rows in reverse FK order
+    preserve_and_detach_tables = {
+        "assets",
+        "asset_maintenance",
+        "inventory_transactions",
+        "notifications",
+        "users",
+    }
+    db.flush()
+    for tbl in reversed(Base.metadata.sorted_tables):
+        if tbl.name == "guards":
+            continue
+        guard_fk_cols = [
+            col for col in tbl.columns
+            if any(fk.column.table.name == "guards" for fk in col.foreign_keys)
+        ]
+        for col in guard_fk_cols:
+            if col.nullable and tbl.name in preserve_and_detach_tables:
+                db.execute(tbl.update().where(col == guard.id).values({col.name: None}))
+            else:
+                db.execute(tbl.delete().where(col == guard.id))
+
+    # 5. Delete the guard record itself and write an audit log entry
+    db.query(Guard).filter(Guard.id == guard.id).delete(synchronize_session=False)
+    db.add(AuditLog(
+        user_id=actor.id,
+        user_name=actor.email,
+        role=actor.role,
+        action="DELETE_GUARD",
+        target_entity="Guard",
+        target_id=str(emp_no),
+        reason=f"Permanently deleted guard {full_name} ({emp_no})",
+    ))
+    db.commit()
+
+    for ident in [guard_phone, guard_email, (emp_no or "").lower(), *linked_user_emails]:
+        if ident:
+            login_security_store.reset_account(ident)
+
+    return {
+        "status": "SUCCESS",
+        "id": guard_id,
+        "employee_number": emp_no,
+        "full_name": full_name,
+        "message": f"Guard {full_name} ({emp_no}) permanently deleted.",
+    }

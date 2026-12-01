@@ -1,9 +1,11 @@
 import pytest
+from datetime import date
 from starlette.testclient import TestClient
 from sqlalchemy.orm import Session
 import os
 
 from application.backend.app.models.user import User, UserRole
+from application.backend.app.models.guard import Guard
 from application.backend.app.models.client_contract import Client, ClientContract
 from application.backend.app.models.site import Site
 from application.backend.app.core.security import create_access_token, get_password_hash
@@ -100,6 +102,13 @@ def test_site_creation_and_client_linkage(client: TestClient, db: Session):
     assert site_data_2["client_name"] == client_name
     assert site_data_2["client_id"] == test_client.id
 
+    # 6. Verify GET /api/v1/clients populates sites_count for the Protected Sites KPI
+    list_res = client.get("/api/v1/clients", headers=headers)
+    assert list_res.status_code == 200
+    matched_client = next((c for c in list_res.json() if c["id"] == test_client.id), None)
+    assert matched_client is not None
+    assert matched_client["sites_count"] >= 2
+
 
 def test_site_frontend_elements_for_client_linkage():
     with open("application/frontend/index.html", "r", encoding="utf-8") as f:
@@ -118,3 +127,92 @@ def test_site_frontend_elements_for_client_linkage():
     assert "handleNewSiteClientChange" in js
     assert "openAddSiteModal" in js
     assert "openEditSiteModal" in js
+    assert 'id="modal-site-guards"' in html
+    assert 'id="site-guards-table-body"' in html
+    assert "openSiteGuardsModal" in js
+    assert "filterSiteGuardsTable" in js
+
+
+def _get_or_create_role_headers(db: Session, email: str, role: UserRole, full_name: str, phone: str) -> tuple[User, dict]:
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        user = User(
+            email=email,
+            password_hash=get_password_hash("RolePass123!"),
+            full_name=full_name,
+            role=role.value,
+            phone=phone,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    return user, {"Authorization": f"Bearer {create_access_token(str(user.id))}"}
+
+
+def test_list_site_guards_endpoint_and_rbac(client: TestClient, db: Session):
+    admin_headers = get_admin_headers(db)
+    _, opmgr_headers = _get_or_create_role_headers(
+        db, "opmgr.siteguards@corpsec.co.ke", UserRole.OPERATIONAL_MANAGER, "Ops Site Mgr", "0711990022"
+    )
+    _, unassigned_sup_headers = _get_or_create_role_headers(
+        db, "sup.unassigned.guards@corpsec.co.ke", UserRole.SUPERVISOR, "Unassigned Sup", "0711990033"
+    )
+    _, guard_headers = _get_or_create_role_headers(
+        db, "guard.siteguards@corpsec.co.ke", UserRole.GUARD, "Plain Guard", "0711990044"
+    )
+
+    site_name = f"View Guards Test Site {os.urandom(3).hex()}"
+    site = Site(
+        site_name=site_name,
+        location="Westlands, Nairobi",
+        client_name="Safeguard Logistics East Africa",
+        basic_salary=22000.0,
+        daily_rate=1800.0,
+    )
+    db.add(site)
+    db.commit()
+    db.refresh(site)
+
+    guard = Guard(
+        employee_number=f"SG-{os.urandom(3).hex().upper()}",
+        full_name="Deployed Sentinel Guard",
+        national_id=f"39{int.from_bytes(os.urandom(3), 'big') % 1000000:06d}",
+        phone=f"0722{int.from_bytes(os.urandom(3), 'big') % 1000000:06d}",
+        primary_site_id=site.id,
+        hire_date=date.today(),
+        basic_salary=25500.0,
+        status="ACTIVE",
+    )
+    db.add(guard)
+    db.commit()
+    db.refresh(guard)
+
+    # Admin sees guard and financial salary + site guard_count populated
+    sites_res = client.get("/api/v1/sites", headers=admin_headers)
+    assert sites_res.status_code == 200
+    site_row = next((s for s in sites_res.json() if s["id"] == site.id), None)
+    assert site_row is not None
+    assert site_row["guard_count"] >= 1
+
+    admin_guards_res = client.get(f"/api/v1/sites/{site.id}/guards", headers=admin_headers)
+    assert admin_guards_res.status_code == 200, admin_guards_res.text
+    payload = admin_guards_res.json()
+    assert payload["total_guards"] >= 1
+    assert payload["active_guards"] >= 1
+    matched_admin = next((g for g in payload["guards"] if g["id"] == guard.id), None)
+    assert matched_admin is not None
+    assert matched_admin["basic_salary"] == 25500.0
+
+    # Operational Manager sees guards at the site, with salary scrubbed to None
+    opmgr_res = client.get(f"/api/v1/sites/{site.id}/guards", headers=opmgr_headers)
+    assert opmgr_res.status_code == 200, opmgr_res.text
+    op_payload = opmgr_res.json()
+    assert op_payload["site"]["basic_salary"] is None
+    assert op_payload["site"]["daily_rate"] is None
+    matched_op = next((g for g in op_payload["guards"] if g["id"] == guard.id), None)
+    assert matched_op is not None
+    assert matched_op["basic_salary"] is None
+
+    # Unassigned supervisor and guard users are denied
+    assert client.get(f"/api/v1/sites/{site.id}/guards", headers=unassigned_sup_headers).status_code == 403
+    assert client.get(f"/api/v1/sites/{site.id}/guards", headers=guard_headers).status_code == 403

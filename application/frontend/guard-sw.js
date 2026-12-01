@@ -8,7 +8,7 @@
  * - API security: Strict bypass for /api/* (never caches auth/OTP/payroll/personal data).
  */
 
-const GUARD_SW_VERSION = '20261201_v11';
+const GUARD_SW_VERSION = '20261201_v13';
 const GUARD_SHELL_CACHE = `corpsec-guard-shell-${GUARD_SW_VERSION}`;
 const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
 const GUARD_SYNC_TAG = 'corpsec-guard-sync';
@@ -76,12 +76,13 @@ function openOfflineDb() {
       reject(new Error('IndexedDB unavailable'));
       return;
     }
-    const req = indexedDB.open(GUARD_OFFLINE_DB_NAME, 1);
+    const req = indexedDB.open(GUARD_OFFLINE_DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
       if (!db.objectStoreNames.contains('clock_queue')) db.createObjectStore('clock_queue', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('location_queue')) db.createObjectStore('location_queue', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('requests_queue')) db.createObjectStore('requests_queue', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
@@ -138,11 +139,26 @@ async function idbDeleteIds(storeName, ids) {
   } catch (e) {}
 }
 
+async function idbMarkRecentlySynced(ids) {
+  if (!ids || !ids.length) return;
+  try {
+    const prev = (await idbGetMeta('recently_synced')) || { key: 'recently_synced', ids: [] };
+    const merged = Array.from(new Set([...(prev.ids || []), ...ids])).slice(-500);
+    const db = await openOfflineDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction('meta', 'readwrite');
+      tx.objectStore('meta').put({ key: 'recently_synced', ids: merged });
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    });
+  } catch (e) {}
+}
+
 async function flushOfflineQueuesInSW() {
   if (swSyncInFlight) return swSyncInFlight;
   swSyncInFlight = (async () => {
     const auth = await idbGetMeta('auth');
-    if (!auth || !auth.token) return { syncedClockIds: [], syncedLocationIds: [] };
+    if (!auth || !auth.token) return { syncedClockIds: [], syncedLocationIds: [], syncedRequestIds: [] };
 
     const apiBase = auth.apiBase || '/api/v1';
     const userId = auth.user_id || null;
@@ -156,9 +172,13 @@ async function flushOfflineQueuesInSW() {
     const rawLocations = (await idbGetAll('location_queue'))
       .filter((x) => !userId || !x.user_id || x.user_id === userId)
       .sort((a, b) => String(a.recorded_at || '').localeCompare(String(b.recorded_at || '')));
+    const rawRequests = (await idbGetAll('requests_queue'))
+      .filter((x) => !userId || !x.user_id || x.user_id === userId)
+      .sort((a, b) => String(a.created_at_iso || '').localeCompare(String(b.created_at_iso || '')));
 
     const syncedClockIds = [];
     const syncedLocationIds = [];
+    const syncedRequestIds = [];
 
     const uploadClockItem = async (item) => {
       const endpointBase = item.action === 'clock_in' ? '/attendance/clock-in' : '/attendance/clock-out';
@@ -179,6 +199,7 @@ async function flushOfflineQueuesInSW() {
       if (res.ok || res.status === 400 || res.status === 409 || res.status === 422) {
         syncedClockIds.push(item.id);
         await idbDeleteIds('clock_queue', [item.id]);
+        await idbMarkRecentlySynced([item.id]);
         return true;
       }
       throw new Error(`Clock sync deferred (${res.status})`);
@@ -214,6 +235,7 @@ async function flushOfflineQueuesInSW() {
           const doneIds = batch.map((b) => b.id);
           syncedLocationIds.push(...doneIds);
           await idbDeleteIds('location_queue', doneIds);
+          await idbMarkRecentlySynced(doneIds);
         } else {
           break;
         }
@@ -231,20 +253,43 @@ async function flushOfflineQueuesInSW() {
       }
     }
 
-    if (syncedClockIds.length || syncedLocationIds.length) {
+    // 4. Upload queued leave, off-day, and incident submissions
+    for (const reqItem of rawRequests) {
+      if (!reqItem || !reqItem.endpoint || !reqItem.payload) continue;
+      try {
+        const res = await fetch(`${apiBase}${reqItem.endpoint}`, {
+          method: 'POST',
+          headers: { ...authHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify(reqItem.payload),
+        });
+        if (res.ok || res.status === 400 || res.status === 409 || res.status === 422) {
+          syncedRequestIds.push(reqItem.id);
+          await idbDeleteIds('requests_queue', [reqItem.id]);
+          await idbMarkRecentlySynced([reqItem.id]);
+        } else {
+          break;
+        }
+      } catch (e) {
+        break;
+      }
+    }
+
+    if (syncedClockIds.length || syncedLocationIds.length || syncedRequestIds.length) {
       const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
       clients.forEach((client) => {
         client.postMessage({
           type: 'GUARD_OFFLINE_SYNCED',
           syncedClockIds,
           syncedLocationIds,
+          syncedRequestIds,
           syncedClock: syncedClockIds.length,
           syncedLocations: syncedLocationIds.length,
+          syncedRequests: syncedRequestIds.length,
         });
       });
     }
 
-    return { syncedClockIds, syncedLocationIds };
+    return { syncedClockIds, syncedLocationIds, syncedRequestIds };
   })().finally(() => {
     swSyncInFlight = null;
   });
@@ -263,6 +308,18 @@ self.addEventListener('message', (event) => {
 self.addEventListener('sync', (event) => {
   if (event.tag === GUARD_SYNC_TAG) {
     event.waitUntil(flushOfflineQueuesInSW());
+  }
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'guard-30min-gps') {
+    event.waitUntil((async () => {
+      await flushOfflineQueuesInSW();
+      const clients = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' });
+      clients.forEach((client) => {
+        client.postMessage({ type: 'GUARD_PERIODIC_GPS_TICK' });
+      });
+    })());
   }
 });
 

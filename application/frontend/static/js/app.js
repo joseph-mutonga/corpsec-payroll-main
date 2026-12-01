@@ -94,6 +94,31 @@ document.addEventListener('DOMContentLoaded', () => {
 
   updateLoginPortalLinks();
   checkAuthStatus();
+
+  let _wasOfflineMgmt = !navigator.onLine;
+  window.addEventListener('offline', () => {
+    _wasOfflineMgmt = true;
+    if (typeof showToast === 'function') {
+      showToast('Connection lost. Changes will sync automatically once internet returns.', 'warning');
+    }
+  });
+  const _syncMgmtAfterReconnect = () => {
+    if (!navigator.onLine || !authToken || !isAuthSessionVerified) return;
+    if (!_wasOfflineMgmt) return;
+    _wasOfflineMgmt = false;
+    if (typeof refreshDashboard === 'function') refreshDashboard(false);
+    const active = window.currentActiveTab || 'dashboard';
+    if (active && active !== 'dashboard' && active !== 'documents' && typeof switchTab === 'function') {
+      switchTab(active, false);
+    }
+    if (typeof showToast === 'function') {
+      showToast('Back online — synced and merged latest data from server.', 'success');
+    }
+  };
+  window.addEventListener('online', _syncMgmtAfterReconnect);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') _syncMgmtAfterReconnect();
+  });
 });
 
 let isAuthSessionVerified = false;
@@ -1357,13 +1382,19 @@ function updateUserProfileDisplay(userData) {
   const thGuardsSal = document.getElementById('th-guards-salary');
   if (thGuardsSal) thGuardsSal.style.display = isFinRestricted ? 'none' : '';
   const sitesAdminActs = document.getElementById('sites-admin-actions');
-  if (sitesAdminActs) sitesAdminActs.style.display = isFinRestricted ? 'none' : 'flex';
+  if (sitesAdminActs) sitesAdminActs.style.display = (roleUpper === 'SUPERVISOR') ? 'none' : 'flex';
+  const btnManageRegions = document.getElementById('btn-sites-manage-regions');
+  if (btnManageRegions) btnManageRegions.style.display = isFinRestricted ? 'none' : '';
+  const btnBulkSal = document.getElementById('btn-sites-bulk-salary');
+  if (btnBulkSal) btnBulkSal.style.display = isFinRestricted ? 'none' : '';
   const sitesHeading = document.getElementById('sites-panel-heading');
   if (sitesHeading) sitesHeading.innerText = isFinRestricted ? 'Client Sites & Guard Deployment Coverage' : 'Client Site Directory & Regional Salaries';
-  ['th-sites-salary', 'th-sites-rate', 'th-sites-night', 'th-sites-actions'].forEach(tid => {
+  ['th-sites-salary', 'th-sites-rate', 'th-sites-night'].forEach(tid => {
     const thEl = document.getElementById(tid);
     if (thEl) thEl.style.display = isFinRestricted ? 'none' : '';
   });
+  const thSitesActions = document.getElementById('th-sites-actions');
+  if (thSitesActions) thSitesActions.style.display = '';
   const dropdownSysSettingsBtn = document.getElementById('dropdown-profile-settings-btn');
   if (dropdownSysSettingsBtn) dropdownSysSettingsBtn.style.display = isAdminUser ? '' : 'none';
 
@@ -2250,6 +2281,9 @@ async function loadGuards() {
           const deactivateBtnHtml = isSupDirUser
             ? ''
             : `<button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; color:#DC2626; border-color:#FCA5A5;" onclick="openDeactivateGuardModal(${g.id}, '${safeName}', '${safeEmp}')">🛑 Deactivate</button>`;
+          const deleteBtnHtml = isSupDirUser
+            ? ''
+            : `<button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; background:#FEF2F2; color:#B91C1C; border-color:#FCA5A5;" onclick="deleteGuardRecord(${g.id}, '${safeName}', '${safeEmp}')" title="Permanently delete guard">🗑️ Delete</button>`;
 
           tr.innerHTML = `
             <td><b>${g.employee_number}</b></td>
@@ -2266,6 +2300,7 @@ async function loadGuards() {
               <button class="btn btn-primary" style="padding:4px 10px; font-size:12px;" onclick="viewGuardFile(${g.id})">📋 View File</button>
               <button class="btn btn-secondary" style="padding:4px 10px; font-size:12px; color:#1D4ED8; border-color:#BFDBFE;" onclick="openAmendGuardModal(${g.id})">✏️ Amend</button>
               ${deactivateBtnHtml}
+              ${deleteBtnHtml}
             </td>
           `;
           activeTbody.appendChild(tr);
@@ -2280,11 +2315,16 @@ async function loadGuards() {
       if (inactiveGuards.length === 0) {
         inactiveTbody.innerHTML = '<tr id="empty-inactive-guards-row"><td colspan="7" style="text-align:center; padding:32px; color:#64748B;">No deactivated guards in archive. All security personnel are currently in active service.</td></tr>';
       } else {
+        const archiveDirUser = getLoggedInUser();
+        const isSupArchiveUser = Boolean(archiveDirUser && (archiveDirUser.role || '').toUpperCase() === 'SUPERVISOR');
         inactiveGuards.forEach(g => {
           const tr = document.createElement('tr');
           const safeName = (g.full_name || '').replace(/'/g, "\\'");
           const safeEmp = (g.employee_number || '').replace(/'/g, "\\'");
           const reasonText = g.deactivation_reason ? `<span style="color:#991B1B; font-weight:500;">${g.deactivation_reason}</span>` : '<span style="color:#94A3B8; font-style:italic;">Administrative deactivation</span>';
+          const deleteArchiveBtnHtml = isSupArchiveUser
+            ? ''
+            : `<button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; background:#FEF2F2; color:#B91C1C; border-color:#FCA5A5;" onclick="deleteGuardRecord(${g.id}, '${safeName}', '${safeEmp}')" title="Permanently delete guard">🗑️ Delete</button>`;
 
           tr.innerHTML = `
             <td><b>${g.employee_number}</b></td>
@@ -2296,6 +2336,7 @@ async function loadGuards() {
             <td style="display:flex; gap:6px; flex-wrap:wrap;">
               <button class="btn btn-primary" style="padding:4px 10px; font-size:12px; background:#475569; border-color:#475569;" onclick="viewGuardFile(${g.id})">📋 View Historical File</button>
               <button class="btn" style="background:#16A34A; color:#FFFFFF; padding:4px 10px; font-size:12px; font-weight:600; border-radius:6px; border:none; cursor:pointer;" onclick="openReactivateGuardModal(${g.id}, '${safeName}', '${safeEmp}')">✅ Reactivate Guard</button>
+              ${deleteArchiveBtnHtml}
             </td>
           `;
           inactiveTbody.appendChild(tr);
@@ -2487,6 +2528,11 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
             🛑 Deactivate Guard
           </button>
         `}
+        ${!isSupervisor ? `
+          <button type="button" class="btn" style="background:#991B1B; color:#FFFFFF; font-weight:700; padding:6px 14px; font-size:12px; border-radius:6px; border:none; cursor:pointer;" onclick="deleteGuardRecord(${g.id}, '${safeName}', '${safeEmp}')">
+            🗑️ Delete Guard
+          </button>
+        ` : ''}
         <div class="guard-status-badge ${g.status === 'ACTIVE' ? 'status-active' : 'status-inactive'}">
           STATUS: ${g.status || 'ACTIVE'}
         </div>
@@ -3398,7 +3444,8 @@ async function loadSites() {
     if (tbody) {
       tbody.innerHTML = '';
       if (sites.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:24px; color:#64748B;">No client sites registered. Click "+ Add New Site" to create one.</td></tr>';
+        const emptyColspan = isFinancialRestrictedUser() ? 7 : 10;
+        tbody.innerHTML = `<tr><td colspan="${emptyColspan}" style="text-align:center; padding:24px; color:#64748B;">No client sites registered. Click "+ Add New Site" to create one.</td></tr>`;
       } else {
         const hideSiteRates = isFinancialRestrictedUser();
         sites.forEach(s => {
@@ -3415,12 +3462,20 @@ async function loadSites() {
           const superGuardBadge = s.super_guard_name
             ? `<span class="badge" style="background:#E0F2FE; color:#0369A1; font-weight:700;">🛡️ ${s.super_guard_name}</span>`
             : `<span style="font-size:11px; color:#94A3B8; font-style:italic;">None</span>`;
+          const guardCount = Number(s.guard_count || 0);
+          const actionBtns = [
+            `<button class="btn btn-secondary" style="padding:4px 10px; font-size:12px;" onclick="openSiteGuardsModal(${s.id})">👁️ View Guards (${guardCount})</button>`
+          ];
+          if (!hideSiteRates) {
+            actionBtns.push(`<button class="btn btn-primary" style="padding:4px 10px; font-size:12px;" onclick="openEditSiteModal(${s.id})">✏️ Edit Site</button>`);
+            actionBtns.push(`<button class="btn btn-secondary" style="padding:4px 10px; font-size:12px;" onclick="openGenerateInvoiceModal(${s.id})">🧾 Invoice Site</button>`);
+          }
 
           tr.innerHTML = `
-            <td><b>${s.site_name}</b></td>
+            <td><b>${escapeHtml(s.site_name)}</b></td>
             <td>${regName}</td>
             <td>${s.client_code ? `<span class="badge" style="background:#EEF2FF; color:#4F46E5; font-size:10px; margin-right:4px;">${escapeHtml(s.client_code)}</span>` : ''}${escapeHtml(s.client_name)}</td>
-            <td>${s.location}</td>
+            <td>${escapeHtml(s.location)}</td>
             <td>${supBadge}</td>
             ${hideSiteRates ? '' : `<td>${basicSal}</td><td>KES ${Number(s.daily_rate || 0).toLocaleString()}</td><td>KES ${Number(s.night_allowance || 0).toLocaleString()}</td>`}
             <td>
@@ -3429,10 +3484,9 @@ async function loadSites() {
                 <div>${superGuardBadge}</div>
               </div>
             </td>
-            ${hideSiteRates ? '' : `<td>
-              <button class="btn btn-primary" style="padding:4px 10px; font-size:12px;" onclick="openEditSiteModal(${s.id})">✏️ Edit Site</button>
-              <button class="btn btn-secondary" style="padding:4px 10px; font-size:12px; margin-left:4px;" onclick="openGenerateInvoiceModal(${s.id})">🧾 Invoice Site</button>
-            </td>`}
+            <td style="white-space:nowrap;">
+              <div style="display:flex; gap:4px; flex-wrap:wrap;">${actionBtns.join('')}</div>
+            </td>
           `;
           tbody.appendChild(tr);
         });
@@ -3447,6 +3501,131 @@ async function loadSites() {
     console.error('loadSites error:', err);
   }
 }
+
+let cachedSiteGuardsModalData = { site: null, guards: [] };
+
+async function openSiteGuardsModal(siteId) {
+  const modal = document.getElementById('modal-site-guards');
+  const titleEl = document.getElementById('site-guards-modal-title');
+  const subEl = document.getElementById('site-guards-modal-subtitle');
+  const pillsEl = document.getElementById('site-guards-stats-pills');
+  const tbody = document.getElementById('site-guards-table-body');
+  const searchEl = document.getElementById('site-guards-search');
+  const statusEl = document.getElementById('site-guards-status-filter');
+  const thSalary = document.getElementById('th-site-guards-salary');
+
+  const hideRates = isFinancialRestrictedUser();
+  if (thSalary) thSalary.style.display = hideRates ? 'none' : '';
+  if (searchEl) searchEl.value = '';
+  if (statusEl) statusEl.value = 'ALL';
+
+  const localSite = (cachedSites || []).find(s => Number(s.id) === Number(siteId));
+  if (titleEl) titleEl.innerText = `🛡️ Guards Deployed at ${localSite ? localSite.site_name : 'Site #' + siteId}`;
+  if (subEl) subEl.innerText = localSite ? `${localSite.client_name || ''} • ${localSite.location || ''}` : 'Loading site details...';
+  if (pillsEl) pillsEl.innerHTML = '';
+  if (tbody) tbody.innerHTML = `<tr><td colspan="${hideRates ? 7 : 8}" style="text-align:center; padding:24px; color:#64748B;">Loading deployed guards from database...</td></tr>`;
+  if (modal) modal.style.display = 'flex';
+
+  try {
+    const res = await apiFetch(`/sites/${siteId}/guards`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `Failed to load site guards (HTTP ${res.status})`);
+    }
+    const site = data.site || localSite || {};
+    const guards = Array.isArray(data.guards) ? data.guards : [];
+    cachedSiteGuardsModalData = { site, guards };
+
+    if (titleEl) titleEl.innerText = `🛡️ Guards Deployed at ${site.site_name || 'Site'}`;
+    if (subEl) {
+      const supTxt = site.supervisor_name ? `Supervisor: ${site.supervisor_name}` : 'No Supervisor Assigned';
+      subEl.innerText = `${site.client_name || 'Client'} • ${site.location || 'Location'} • ${supTxt}`;
+    }
+    if (pillsEl) {
+      pillsEl.innerHTML = `
+        <span class="badge" style="background:#EFF6FF; color:#1D4ED8; font-weight:700;">Total: ${data.total_guards ?? guards.length}</span>
+        <span class="badge" style="background:#ECFDF5; color:#059669; font-weight:700;">Active: ${data.active_guards ?? 0}</span>
+        ${(data.inactive_guards || 0) > 0 ? `<span class="badge" style="background:#FEE2E2; color:#991B1B; font-weight:700;">Inactive: ${data.inactive_guards}</span>` : ''}
+      `;
+    }
+    renderSiteGuardsTable(guards);
+  } catch (err) {
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="${hideRates ? 7 : 8}" style="text-align:center; padding:24px; color:#DC2626;">❌ ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+}
+
+function closeSiteGuardsModal() {
+  const modal = document.getElementById('modal-site-guards');
+  if (modal) modal.style.display = 'none';
+}
+
+function filterSiteGuardsTable() {
+  const q = (document.getElementById('site-guards-search')?.value || '').toLowerCase().trim();
+  const st = (document.getElementById('site-guards-status-filter')?.value || 'ALL').toUpperCase();
+  const list = (cachedSiteGuardsModalData.guards || []).filter(g => {
+    if (st !== 'ALL' && (g.status || '').toUpperCase() !== st) return false;
+    if (!q) return true;
+    const hay = `${g.employee_number || ''} ${g.full_name || ''} ${g.phone || ''} ${g.shift_name || ''} ${g.supervisor_name || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+  renderSiteGuardsTable(list);
+}
+
+function renderSiteGuardsTable(guards) {
+  const tbody = document.getElementById('site-guards-table-body');
+  if (!tbody) return;
+  const hideRates = isFinancialRestrictedUser();
+  const colspan = hideRates ? 7 : 8;
+
+  if (!guards || guards.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="${colspan}" style="text-align:center; padding:28px; color:#64748B;">No guards assigned to this site match your filter.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = guards.map(g => {
+    const isAct = (g.status || '').toUpperCase() === 'ACTIVE';
+    const statusBadge = isAct
+      ? '<span class="badge" style="background:#DCFCE7; color:#166534; font-weight:700;">ACTIVE</span>'
+      : `<span class="badge" style="background:#FEE2E2; color:#991B1B; font-weight:700;">${escapeHtml(g.status || 'INACTIVE')}</span>`;
+    const roleBadges = [
+      g.is_super_guard ? '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-size:10px; margin-left:4px;">🛡️ Super Guard</span>' : '',
+      g.is_reliever ? '<span class="badge" style="background:#EEF2FF; color:#4338CA; font-size:10px; margin-left:4px;">🔄 Reliever</span>' : ''
+    ].join('');
+    const shiftTxt = g.shift_name
+      ? `<div><strong>${escapeHtml(g.shift_name)}</strong></div>${g.shift_time ? `<div style="font-size:11px; color:#64748B;">${escapeHtml(g.shift_time)}</div>` : ''}`
+      : '<span style="color:#94A3B8; font-size:11px;">Unassigned</span>';
+    const salCell = hideRates ? '' : `<td>KES ${Number(g.basic_salary || 0).toLocaleString()}</td>`;
+
+    const sgUser = getLoggedInUser();
+    const isSupSgUser = Boolean(sgUser && (sgUser.role || '').toUpperCase() === 'SUPERVISOR');
+    const sgSafeName = (g.full_name || '').replace(/'/g, "\\'");
+    const sgSafeEmp = (g.employee_number || '').replace(/'/g, "\\'");
+    const sgDeleteBtn = isSupSgUser
+      ? ''
+      : ` <button type="button" class="btn btn-secondary" style="padding:3px 8px; font-size:11px; background:#FEF2F2; color:#B91C1C; border-color:#FCA5A5;" onclick="deleteGuardRecord(${g.id}, '${sgSafeName}', '${sgSafeEmp}')" title="Permanently delete guard">🗑️</button>`;
+
+    return `
+      <tr>
+        <td><code>${escapeHtml(g.employee_number || '—')}</code></td>
+        <td><strong>${escapeHtml(g.full_name || 'Guard')}</strong>${roleBadges}</td>
+        <td>${escapeHtml(g.phone || '—')}</td>
+        <td>${shiftTxt}</td>
+        <td>${escapeHtml(g.supervisor_name || 'Unassigned')}</td>
+        ${salCell}
+        <td>${statusBadge}</td>
+        <td style="text-align:right; white-space:nowrap;">
+          <button type="button" class="btn btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="closeSiteGuardsModal(); viewGuardFile(${g.id});">📂 Guard File</button>${sgDeleteBtn}
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+window.openSiteGuardsModal = openSiteGuardsModal;
+window.closeSiteGuardsModal = closeSiteGuardsModal;
+window.filterSiteGuardsTable = filterSiteGuardsTable;
 
 function renderAnalyticsSiteDistribution(distribution = null) {
   const containerList = document.getElementById('reports-site-progress-list');
@@ -4062,9 +4241,11 @@ function renderGeofenceAuditQueue() {
       statusHtml += `<div style="font-size:10.5px; color:#B45309; font-weight:700; margin-top:4px;">⏳ Pending HR Review</div>`;
     }
 
+    const capturedSlots = entry.captured_slots_count != null ? entry.captured_slots_count : (entry.shift_timeline ? entry.shift_timeline.filter(s => s.status === 'RECORDED').length : entry.total_pings);
+    const expectedSlots = entry.expected_pings_per_shift || 24;
     const outDurationText = isOut
       ? `<strong style="color:#B91C1C;">${entry.out_of_site_duration_minutes} min</strong> <span style="color:#64748B;">(${entry.out_of_site_pings} / ${entry.total_pings} pings)</span>`
-      : `<span style="color:#15803D; font-weight:600;">0 min</span> <span style="color:#64748B;">(0 / ${entry.total_pings} pings)</span>`;
+      : `<span style="color:#15803D; font-weight:600;">0 min</span> <span style="color:#64748B;">(${capturedSlots} / ${expectedSlots} trail pts)</span>`;
     const offlineNote = entry.offline_queued_pings > 0
       ? `<div style="font-size:10.5px; color:#4338CA; margin-top:3px;">📡 ${entry.offline_queued_pings} offline ping(s) synced</div>`
       : '';
@@ -4113,6 +4294,12 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
   const actionsEl = document.getElementById('gps-trail-audit-actions');
 
   const thresh = Math.round(Number(entry.threshold_meters || currentGeofenceThresholdMeters || 500));
+  const timeline = Array.isArray(entry.shift_timeline) ? entry.shift_timeline : [];
+  const expectedSlots = entry.expected_pings_per_shift || timeline.length || 24;
+  const capturedSlots = entry.captured_slots_count != null
+    ? entry.captured_slots_count
+    : timeline.filter(s => s.status === 'RECORDED').length;
+
   if (titleEl) titleEl.innerText = `📍 ${entry.alert_id}: ${entry.guard_name}`;
   if (subEl) subEl.innerText = `${entry.site_name} • Shift ${entry.shift_date} (${entry.shift_time})`;
   if (sumEl) {
@@ -4121,32 +4308,104 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
       : 'Not Configured';
     sumEl.innerHTML = `
       <strong>Assigned Site Coordinates:</strong> ${siteCoords} &nbsp;|&nbsp;
+      <strong>30-Min Shift Trail:</strong> ${capturedSlots} / ${expectedSlots} Locations &nbsp;|&nbsp;
       <strong>Total Pings:</strong> ${entry.total_pings} &nbsp;|&nbsp;
       <strong>Out-of-Site (&gt;${thresh}m):</strong> ${entry.out_of_site_pings} (~${entry.out_of_site_duration_minutes} min)
     `;
   }
 
   if (bodyEl) {
-    bodyEl.innerHTML = (entry.logs || []).map(p => {
-      const isOut = p.geofence_status === 'OUT_OF_SITE';
-      const badge = isOut
-        ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">OUT OF SITE (${Math.round(p.distance_meters || 0)}m)</span>`
-        : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN ${thresh}m (${Math.round(p.distance_meters || 0)}m)</span>`;
-      const distTxt = p.distance_meters != null ? `${Math.round(p.distance_meters)}m` : '—';
-      const accTxt = p.accuracy != null ? `±${Math.round(p.accuracy)}m` : '—';
-      const coordUrl = `https://maps.google.com/?q=${p.latitude},${p.longitude}`;
-      const srcTxt = `${escapeHtml(p.source || 'AUTO_30MIN')}${p.offline_queued ? ' (Offline Sync)' : ''}`;
-      return `
-        <tr>
-          <td>${escapeHtml(formatKenyaTime(p.recorded_at))}</td>
-          <td><a href="${coordUrl}" target="_blank" rel="noopener noreferrer" style="color:#2563EB; font-family:monospace;">${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}</a></td>
-          <td>${accTxt}</td>
-          <td><b>${distTxt}</b></td>
-          <td>${badge}</td>
-          <td>${srcTxt}</td>
-        </tr>
-      `;
-    }).join('');
+    if (timeline.length > 0) {
+      const matchedLogIds = new Set();
+      const rowsHtml = timeline.map(slot => {
+        if (slot.status === 'RECORDED' && slot.latitude != null && slot.longitude != null) {
+          if (slot.log_id) matchedLogIds.add(slot.log_id);
+          const isOut = slot.geofence_status === 'OUT_OF_SITE';
+          const badge = isOut
+            ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">OUT OF SITE (${Math.round(slot.distance_meters || 0)}m)</span>`
+            : (slot.geofence_status === 'NO_SITE_COORDS'
+              ? `<span class="badge" style="background:#F1F5F9; color:#475569;">NO SITE COORDS</span>`
+              : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN ${thresh}m (${Math.round(slot.distance_meters || 0)}m)</span>`);
+          const distTxt = slot.distance_meters != null ? `${Math.round(slot.distance_meters)}m` : '—';
+          const accTxt = slot.accuracy != null ? `±${Math.round(slot.accuracy)}m` : '—';
+          const coordUrl = `https://maps.google.com/?q=${slot.latitude},${slot.longitude}`;
+          const recTime = slot.recorded_at ? formatKenyaTime(slot.recorded_at) : slot.slot_time;
+          const timeCell = recTime && recTime !== slot.slot_time
+            ? `<b>#${slot.slot_number} • ${escapeHtml(slot.slot_time)}</b><div style="font-size:10.5px; color:#64748B;">Captured ${escapeHtml(recTime)}</div>`
+            : `<b>#${slot.slot_number} • ${escapeHtml(slot.slot_time)}</b>`;
+          const srcTxt = `${escapeHtml(slot.source || 'AUTO_30MIN')}${slot.offline_queued ? ' (Offline Sync)' : ''}`;
+          return `
+            <tr>
+              <td>${timeCell}</td>
+              <td><a href="${coordUrl}" target="_blank" rel="noopener noreferrer" style="color:#2563EB; font-family:monospace;">${Number(slot.latitude).toFixed(5)}, ${Number(slot.longitude).toFixed(5)}</a></td>
+              <td>${accTxt}</td>
+              <td><b>${distTxt}</b></td>
+              <td>${badge}</td>
+              <td>${srcTxt}</td>
+            </tr>
+          `;
+        }
+        const isPending = slot.status === 'PENDING';
+        const statusBadge = isPending
+          ? `<span class="badge" style="background:#EFF6FF; color:#1D4ED8;">⏳ PENDING (${escapeHtml(slot.slot_time)})</span>`
+          : `<span class="badge" style="background:#F1F5F9; color:#64748B;">NOT CAPTURED</span>`;
+        return `
+          <tr style="opacity:0.75; background:#FAFAFA;">
+            <td><b>#${slot.slot_number} • ${escapeHtml(slot.slot_time)}</b></td>
+            <td style="color:#94A3B8; font-style:italic;">${isPending ? 'Scheduled 30-min check' : 'No GPS signal received'}</td>
+            <td>—</td>
+            <td>—</td>
+            <td>${statusBadge}</td>
+            <td style="color:#64748B;">AUTO_30MIN</td>
+          </tr>
+        `;
+      });
+
+      // Append any extra pings outside the 24 checkpoint windows so all DB records remain visible
+      const extraLogs = (entry.logs || []).filter(p => !matchedLogIds.has(p.id));
+      extraLogs.forEach(p => {
+        const isOut = p.geofence_status === 'OUT_OF_SITE';
+        const badge = isOut
+          ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">OUT OF SITE (${Math.round(p.distance_meters || 0)}m)</span>`
+          : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN ${thresh}m (${Math.round(p.distance_meters || 0)}m)</span>`;
+        const distTxt = p.distance_meters != null ? `${Math.round(p.distance_meters)}m` : '—';
+        const accTxt = p.accuracy != null ? `±${Math.round(p.accuracy)}m` : '—';
+        const coordUrl = `https://maps.google.com/?q=${p.latitude},${p.longitude}`;
+        const srcTxt = `${escapeHtml(p.source || 'AUTO_30MIN')}${p.offline_queued ? ' (Offline Sync)' : ''}`;
+        rowsHtml.push(`
+          <tr>
+            <td>${escapeHtml(formatKenyaTime(p.recorded_at))}</td>
+            <td><a href="${coordUrl}" target="_blank" rel="noopener noreferrer" style="color:#2563EB; font-family:monospace;">${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}</a></td>
+            <td>${accTxt}</td>
+            <td><b>${distTxt}</b></td>
+            <td>${badge}</td>
+            <td>${srcTxt}</td>
+          </tr>
+        `);
+      });
+      bodyEl.innerHTML = rowsHtml.join('');
+    } else {
+      bodyEl.innerHTML = (entry.logs || []).map(p => {
+        const isOut = p.geofence_status === 'OUT_OF_SITE';
+        const badge = isOut
+          ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">OUT OF SITE (${Math.round(p.distance_meters || 0)}m)</span>`
+          : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN ${thresh}m (${Math.round(p.distance_meters || 0)}m)</span>`;
+        const distTxt = p.distance_meters != null ? `${Math.round(p.distance_meters)}m` : '—';
+        const accTxt = p.accuracy != null ? `±${Math.round(p.accuracy)}m` : '—';
+        const coordUrl = `https://maps.google.com/?q=${p.latitude},${p.longitude}`;
+        const srcTxt = `${escapeHtml(p.source || 'AUTO_30MIN')}${p.offline_queued ? ' (Offline Sync)' : ''}`;
+        return `
+          <tr>
+            <td>${escapeHtml(formatKenyaTime(p.recorded_at))}</td>
+            <td><a href="${coordUrl}" target="_blank" rel="noopener noreferrer" style="color:#2563EB; font-family:monospace;">${Number(p.latitude).toFixed(5)}, ${Number(p.longitude).toFixed(5)}</a></td>
+            <td>${accTxt}</td>
+            <td><b>${distTxt}</b></td>
+            <td>${badge}</td>
+            <td>${srcTxt}</td>
+          </tr>
+        `;
+      }).join('');
+    }
   }
 
   const attArg = entry.attendance_id ? entry.attendance_id : 'null';
@@ -7680,11 +7939,13 @@ async function loadRegions() {
 // --- Client Company Retrieval from Clients & Contracts for Sites ---
 async function loadClientsForSiteDropdown(selectElId, selectedClientName = '') {
   const sel = document.getElementById(selectElId);
+  const customInput = document.getElementById('new-site-client-custom');
   if (!sel) return;
 
   try {
     if (!cachedClients || cachedClients.length === 0) {
-      const res = await apiFetch('/clients');
+      const endpoint = isFinancialRestrictedUser() ? '/sites/client-options' : '/clients';
+      const res = await apiFetch(endpoint);
       if (res.ok) {
         cachedClients = await res.json();
       }
@@ -7694,12 +7955,9 @@ async function loadClientsForSiteDropdown(selectElId, selectedClientName = '') {
   }
 
   const clients = Array.isArray(cachedClients) ? cachedClients : [];
-  if (clients.length === 0) {
-    sel.innerHTML = '<option value="">⚠️ No clients found — Register in Clients & Contracts first</option>';
-    return;
-  }
-
-  let optionsHtml = '<option value="">-- Select Client Organization from Clients & Contracts --</option>';
+  let optionsHtml = clients.length === 0
+    ? '<option value="">-- Choose or Enter Client Organization --</option>'
+    : '<option value="">-- Select Client Organization --</option>';
   let foundSelected = false;
 
   clients.forEach(c => {
@@ -7709,33 +7967,63 @@ async function loadClientsForSiteDropdown(selectElId, selectedClientName = '') {
   });
 
   if (selectedClientName && !foundSelected) {
-    optionsHtml += `<option value="${escapeHtml(selectedClientName)}" selected>🏢 ${escapeHtml(selectedClientName)} (Legacy / Custom Name)</option>`;
+    optionsHtml += `<option value="${escapeHtml(selectedClientName)}" selected>🏢 ${escapeHtml(selectedClientName)} (Custom)</option>`;
+  }
+
+  if (selectElId === 'new-site-client') {
+    optionsHtml += `<option value="__custom__" ${clients.length === 0 && !selectedClientName ? 'selected' : ''}>➕ Enter Client Organization Name Manually</option>`;
   }
 
   sel.innerHTML = optionsHtml;
+
+  if (selectElId === 'new-site-client' && customInput) {
+    const useCustom = sel.value === '__custom__';
+    customInput.style.display = useCustom ? 'block' : 'none';
+    customInput.required = useCustom;
+    if (!useCustom) customInput.value = '';
+  }
 }
 
 function handleNewSiteClientChange(e) {
   const selectedName = e.target.value;
-  if (!selectedName || !cachedClients) return;
+  const customInput = document.getElementById('new-site-client-custom');
+  if (customInput) {
+    const isCustom = selectedName === '__custom__';
+    customInput.style.display = isCustom ? 'block' : 'none';
+    customInput.required = isCustom;
+    if (isCustom) customInput.focus();
+  }
+  if (!selectedName || selectedName === '__custom__' || !cachedClients) return;
   const client = cachedClients.find(c => c.name.toLowerCase() === selectedName.toLowerCase());
   if (client) {
     const locInput = document.getElementById('new-site-location');
     if (locInput && !locInput.value.trim()) {
-      locInput.value = client.physical_address || client.city || '';
+      locInput.value = client.physical_address || client.county || client.city || '';
     }
   }
 }
 
 // --- Site Management Updates & Edit Functionality ---
 async function openAddSiteModal(presetClientName = '') {
-  await loadRegions();
-  try {
-    if (!supervisorsCache || supervisorsCache.length === 0) {
-      const supRes = await apiFetch('/supervisors');
-      if (supRes.ok) supervisorsCache = await supRes.json();
-    }
-  } catch (e) { }
+  const hideFin = isFinancialRestrictedUser();
+  const finFieldsWrap = document.getElementById('new-site-financial-fields');
+  const regClientLink = document.getElementById('new-site-register-client-link');
+  const basicSalInp = document.getElementById('new-site-basic-salary');
+  const rateInp = document.getElementById('new-site-rate');
+
+  if (finFieldsWrap) finFieldsWrap.style.display = hideFin ? 'none' : 'flex';
+  if (regClientLink) regClientLink.style.display = hideFin ? 'none' : '';
+  if (basicSalInp) basicSalInp.required = !hideFin;
+  if (rateInp) rateInp.required = !hideFin;
+
+  await Promise.allSettled([
+    loadRegions(),
+    (!supervisorsCache || supervisorsCache.length === 0)
+      ? apiFetch('/supervisors').then(r => r.ok ? r.json() : null).then(d => { if (Array.isArray(d)) supervisorsCache = d; }).catch(() => {})
+      : Promise.resolve(),
+    (!cachedGuards || cachedGuards.length === 0) ? loadGuards().catch(() => {}) : Promise.resolve(),
+    loadClientsForSiteDropdown('new-site-client', presetClientName)
+  ]);
 
   const supSelect = document.getElementById('new-site-supervisor-select');
   if (supSelect) {
@@ -7751,11 +8039,8 @@ async function openAddSiteModal(presetClientName = '') {
   if (sgSelect) {
     const guards = cachedGuards || [];
     sgSelect.innerHTML = '<option value="">No Super Guard (Unassigned)</option>' +
-      guards.map(g => `<option value="${g.id}">🛡️ ${g.full_name} (${g.employee_number})</option>`).join('');
+      guards.map(g => `<option value="${g.id}">🛡️ ${escapeHtml(g.full_name)} (${escapeHtml(g.employee_number)})</option>`).join('');
   }
-
-  // Retrieve client companies directly from Clients & Contracts module
-  await loadClientsForSiteDropdown('new-site-client', presetClientName);
 
   const modal = document.getElementById('modal-add-site');
   if (modal) modal.style.display = 'flex';
@@ -7768,15 +8053,23 @@ function closeAddSiteModal() {
 
 async function handleAddSiteSubmit(e) {
   e.preventDefault();
+  const hideFin = isFinancialRestrictedUser();
   const site_name = document.getElementById('new-site-name').value.trim();
   const region_id_val = document.getElementById('new-site-region-select')?.value;
   const region_id = region_id_val ? parseInt(region_id_val) : null;
   const supervisor_id_val = document.getElementById('new-site-supervisor-select')?.value;
   const supervisor_id = supervisor_id_val ? parseInt(supervisor_id_val) : null;
-  const client_name = document.getElementById('new-site-client').value.trim();
+  const clientSelectVal = document.getElementById('new-site-client').value.trim();
+  const customClientVal = document.getElementById('new-site-client-custom')?.value?.trim() || '';
+  const client_name = clientSelectVal === '__custom__' ? customClientVal : clientSelectVal;
   const location = document.getElementById('new-site-location').value.trim();
-  const basic_salary = parseFloat(document.getElementById('new-site-basic-salary').value) || 15000;
-  const daily_rate = parseFloat(document.getElementById('new-site-rate').value) || 1200;
+  const basic_salary = parseFloat(document.getElementById('new-site-basic-salary')?.value) || 15000;
+  const daily_rate = parseFloat(document.getElementById('new-site-rate')?.value) || 1200;
+
+  if (!client_name) {
+    showToast('Please select or enter a client company organization.', 'warning');
+    return;
+  }
 
   const rawLat = parseFloat(document.getElementById('new-site-latitude')?.value);
   const latitude = isNaN(rawLat) ? null : rawLat;
@@ -7787,26 +8080,30 @@ async function handleAddSiteSubmit(e) {
   const rawSg = parseInt(document.getElementById('new-site-super-guard-select')?.value);
   const super_guard_id = isNaN(rawSg) ? null : rawSg;
 
+  const payload = {
+    site_name,
+    region_id,
+    supervisor_id,
+    client_name,
+    location,
+    latitude,
+    longitude,
+    geofence_radius,
+    super_guard_id
+  };
+  if (!hideFin) {
+    payload.basic_salary = basic_salary;
+    payload.daily_rate = daily_rate;
+    payload.night_allowance = 200.0;
+    payload.transport_allowance = 100.0;
+    payload.housing_allowance = 150.0;
+  }
+
   try {
     const res = await apiFetch('/sites', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        site_name,
-        region_id,
-        supervisor_id,
-        client_name,
-        location,
-        basic_salary,
-        daily_rate,
-        night_allowance: 200.0,
-        transport_allowance: 100.0,
-        housing_allowance: 150.0,
-        latitude,
-        longitude,
-        geofence_radius,
-        super_guard_id
-      })
+      body: JSON.stringify(payload)
     });
     const data = await res.json();
     if (!res.ok) {
@@ -7816,7 +8113,7 @@ async function handleAddSiteSubmit(e) {
     closeAddSiteModal();
     showToast(`✅ Site "${data.site_name}" created successfully!`, 'success');
     loadSites();
-    loadSupervisors();
+    if (typeof loadSupervisors === 'function') loadSupervisors();
   } catch (err) {
     showToast('Error creating site: ' + err.message, 'danger');
   }
@@ -10426,6 +10723,48 @@ function reactivateGuard(guardId) {
   openReactivateGuardModal(guardId, guard ? guard.full_name : '', guard ? guard.employee_number : '');
 }
 
+async function deleteGuardRecord(guardId, guardName, empNo) {
+  const guard = (cachedGuards || []).find(g => g.id == guardId);
+  const label = guardName || (guard ? guard.full_name : `Guard #${guardId}`);
+  const code = empNo || (guard ? guard.employee_number : '');
+  const displayLabel = code ? `${label} (${code})` : label;
+
+  if (!confirm(`Are you sure you want to permanently delete ${displayLabel}?\n\nThis removes the guard profile, portal login, attendance logs, and stored documents permanently and cannot be undone.\n(Use Deactivate if you only want to archive this guard.)`)) {
+    return;
+  }
+
+  try {
+    const res = await apiFetch(`/guards/${guardId}`, { method: 'DELETE' });
+    const rawText = await res.text();
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch (_) {
+      data = { detail: rawText || `Failed to delete guard (${res.status})` };
+    }
+    if (!res.ok) throw new Error(data.detail || `Failed to delete guard (${res.status})`);
+
+    showToast(data.message || `🗑️ ${displayLabel} permanently deleted.`, 'success');
+    cachedGuards = (cachedGuards || []).filter(g => g.id != guardId);
+
+    if (currentViewedGuard && currentViewedGuard.id == guardId) {
+      currentViewedGuard = null;
+      backToGuardsList();
+    }
+    await loadGuards();
+
+    const sgModal = document.getElementById('modal-site-guards');
+    if (sgModal && sgModal.style.display === 'flex' && cachedSiteGuardsModalData?.site?.id) {
+      await openSiteGuardsModal(cachedSiteGuardsModalData.site.id);
+    }
+    if (typeof loadSites === 'function' && (cachedSites || []).length > 0) {
+      await loadSites();
+    }
+  } catch (err) {
+    showToast(err.message || 'Could not delete guard', 'danger');
+  }
+}
+
 function filterInactiveGuardsTable(searchTerm) {
   const term = (searchTerm || '').toLowerCase();
   const rows = document.querySelectorAll('#inactive-guards-table-body tr');
@@ -10562,6 +10901,7 @@ window.openReactivateGuardModal = openReactivateGuardModal;
 window.closeReactivateGuardModal = closeReactivateGuardModal;
 window.submitReactivateGuard = submitReactivateGuard;
 window.reactivateGuard = reactivateGuard;
+window.deleteGuardRecord = deleteGuardRecord;
 window.filterInactiveGuardsTable = filterInactiveGuardsTable;
 
 
@@ -12564,30 +12904,11 @@ function renderClientsTable(clients) {
         <td>${escapeHtml(c.city || '—')}</td>
         <td style="text-align:center;"><span class="badge" style="background:#EFF6FF; color:#2563EB;">${c.active_contracts_count || 0}</span></td>
         <td style="text-align:center;">${badge}</td>
-        <td style="text-align:center; white-space:nowrap;">
-          ${c.document_url ? `
-            <div style="display:inline-flex; align-items:center; gap:3px;">
-              <button type="button" class="btn btn-sm" style="background:#ECFDF5; color:#065F46; border:1px solid #A7F3D0; font-size:11px; padding:3px 8px; border-radius:6px; cursor:pointer;" onclick="openContractDocumentModal('${c.id}', '${escapeHtml(c.contract_reference || c.contract_ref)}', '${escapeHtml(c.title)}', '${escapeHtml(c.client_name || '')}', '${escapeHtml(c.document_url)}', '${escapeHtml(c.document_name || '')}')">
-                📄 View PDF
-              </button>
-              <a href="${c.document_url}?download=true${authToken ? `&token=${encodeURIComponent(authToken)}` : ''}" class="btn btn-sm" style="background:#F1F5F9; color:#475569; border:1px solid #CBD5E1; font-size:11px; padding:3px 6px; border-radius:6px; text-decoration:none;" title="Download PDF proof" download>
-                ⬇️
-              </a>
-              <button type="button" class="btn btn-sm" style="background:transparent; color:#64748B; border:none; font-size:11px; padding:3px 4px; cursor:pointer;" title="Upload replacement PDF" onclick="triggerContractUpload('${c.id}', '${escapeHtml(c.contract_reference || c.contract_ref)}')">
-                🔄
-              </button>
-            </div>
-          ` : `
-            <button type="button" class="btn btn-sm" style="background:#FFFBEB; color:#B45309; border:1px dashed #FCD34D; font-size:11px; padding:3px 8px; border-radius:6px; cursor:pointer;" onclick="triggerContractUpload('${c.id}', '${escapeHtml(c.contract_reference || c.contract_ref)}')">
-              📤 Upload PDF
-            </button>
-          `}
-        </td>
         <td style="text-align:right; white-space:nowrap;">
-          <button class="btn btn-secondary" style="font-size:11px; padding:3px 8px; margin-right:4px;" onclick="viewClientProfile('${c.id}')">👤 Profile</button>
-          <button class="btn btn-secondary" style="font-size:11px; padding:3px 8px; margin-right:4px;" onclick="openEditClientModal('${c.id}')">✏️ Edit</button>
-          <button class="btn btn-primary" style="font-size:11px; padding:3px 8px; margin-right:4px;" onclick="openCreateContractModal('${c.id}')">+ SLA</button>
-          <button class="btn btn-secondary" style="font-size:11px; padding:3px 8px; color:#DC2626; border-color:#FCA5A5;" onclick="deleteClient('${c.id}', '${escapeHtml(c.name)}')">🗑️</button>
+          <button class="btn btn-secondary" style="font-size:11px; padding:3px 7px; margin-right:3px;" onclick="viewClientProfile('${c.id}')">👤 Profile</button>
+          <button class="btn btn-secondary" style="font-size:11px; padding:3px 7px; margin-right:3px;" onclick="openEditClientModal('${c.id}')">✏️ Edit</button>
+          <button class="btn btn-primary" style="font-size:11px; padding:3px 7px; margin-right:3px;" onclick="openCreateContractModal('${c.id}')">+ SLA</button>
+          <button class="btn btn-secondary" style="font-size:11px; padding:3px 7px; color:#DC2626; border-color:#FCA5A5;" onclick="deleteClient('${c.id}', '${escapeHtml(c.name)}')" title="Delete client">🗑️</button>
         </td>
       </tr>
     `;
@@ -12599,7 +12920,7 @@ function renderContractsTable(contracts) {
   if (!tbody) return;
 
   if (!contracts || contracts.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:#64748B;">No service contracts recorded yet.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center; padding:32px; color:#64748B;">No service contracts recorded yet.</td></tr>';
     return;
   }
 
@@ -12750,9 +13071,9 @@ async function viewClientProfile(clientId) {
 
     // Metrics
     document.getElementById('cp-stat-contracts').innerText = (data.contracts || []).length;
-    document.getElementById('cp-stat-guards').innerText = data.total_guards_deployed || 0;
+    document.getElementById('cp-stat-guards').innerText = data.total_guards_deployed ?? data.deployed_guards_count ?? 0;
     document.getElementById('cp-stat-sites').innerText = (data.sites || []).length;
-    document.getElementById('cp-stat-billed').innerText = `KES ${(Number(data.financial_summary?.total_invoiced) || 0).toLocaleString('en-KE', { minimumFractionDigits: 0 })}`;
+    document.getElementById('cp-stat-billed').innerText = `KES ${(Number(data.financial_summary?.total_invoiced ?? data.financial_summary?.total_billed) || 0).toLocaleString('en-KE', { minimumFractionDigits: 0 })}`;
 
     // Contact & Location
     document.getElementById('cp-contact-name').innerText = client.primary_contact_name || '-';
@@ -12838,11 +13159,17 @@ function openCreateContractForClient() {
 }
 
 // Modal Handlers: Create Contract
-function openCreateContractModal(clientId) {
+async function openCreateContractModal(clientId) {
   const clientSelect = document.getElementById('contract-create-client-id');
+  if ((!cachedClients || cachedClients.length === 0) && typeof apiFetch === 'function') {
+    try {
+      const cRes = await apiFetch('/clients');
+      if (cRes.ok) cachedClients = (await cRes.json()) || [];
+    } catch (_) {}
+  }
   if (clientSelect) {
     clientSelect.innerHTML = '<option value="">Select Client Organization...</option>' +
-      cachedClients.map(c => `<option value="${c.id}" ${String(clientId) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)} (${c.client_code})</option>`).join('');
+      (cachedClients || []).map(c => `<option value="${c.id}" ${String(clientId) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)} (${c.client_code})</option>`).join('');
   }
   const m = document.getElementById('modal-create-contract');
   if (m) m.style.display = 'flex';
@@ -17273,10 +17600,10 @@ function openEditRecommendationModal(id) {
     showToast('Recommendation not found', 'warning');
     return;
   }
-  document.getElementById('rec-edit-id').value = r.id;
+  document.getElementById('comp-rec-edit-id').value = r.id;
   document.getElementById('rec-edit-client-name').value = r.client_name || '';
   document.getElementById('rec-edit-recommender-name').value = r.author_name || r.recommender_name || '';
-  document.getElementById('rec-edit-title').value = r.designation || r.recommender_title || '';
+  document.getElementById('comp-rec-edit-title').value = r.designation || r.recommender_title || '';
   document.getElementById('rec-edit-rating').value = r.rating || 5;
   document.getElementById('rec-edit-date').value = r.recommendation_date ? r.recommendation_date.substring(0, 10) : '';
   document.getElementById('rec-edit-contact').value = r.service_scope || '';
@@ -17313,7 +17640,7 @@ function closeEditRecommendationModal() {
 
 async function handleEditRecommendationSubmit(e) {
   e.preventDefault();
-  const id = document.getElementById('rec-edit-id').value;
+  const id = document.getElementById('comp-rec-edit-id').value;
   const btn = document.getElementById('btn-update-rec');
   if (btn) btn.disabled = true;
 
@@ -17330,7 +17657,7 @@ async function handleEditRecommendationSubmit(e) {
     const payload = {
       client_name: document.getElementById('rec-edit-client-name').value.trim(),
       author_name: document.getElementById('rec-edit-recommender-name').value.trim(),
-      designation: document.getElementById('rec-edit-title').value.trim(),
+      designation: document.getElementById('comp-rec-edit-title').value.trim(),
       rating: parseInt(document.getElementById('rec-edit-rating').value) || 5,
       recommendation_date: document.getElementById('rec-edit-date').value,
       service_scope: document.getElementById('rec-edit-contact').value.trim() || null,

@@ -1195,4 +1195,65 @@ def test_30min_gps_interval_offline_sync_and_duration(client, db):
     assert entry["out_of_site_duration_minutes"] == 60
 
 
+def test_gps_trail_shows_24_half_hour_shift_locations_starting_0600(client, db):
+    """Verify /geofence-audit builds a 24-slot 30-min shift timeline (06:00, 06:30, ..., 17:30) with all 24 real pings."""
+    guard_headers = _get_guard_headers(client, "CS-00452", "Guard@123456")
+    admin_headers = _get_admin_headers(client)
+    guard = db.query(Guard).filter(Guard.employee_number == "CS-00452").first()
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first()
+    site.latitude = -1.286389
+    site.longitude = 36.817223
+    day_shift = db.query(Shift).filter(Shift.start_time == "06:00:00").first()
+    if not day_shift:
+        day_shift = Shift(name="Day 06-18", shift_type="DAY", start_time="06:00:00", end_time="18:00:00", is_night_shift=False)
+        db.add(day_shift)
+        db.commit()
+        db.refresh(day_shift)
+
+    shift_day = date(2026, 11, 20)
+    att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=day_shift.id,
+        shift_date=shift_day,
+        actual_clock_in=datetime(2026, 11, 20, 6, 0, 0),
+        actual_clock_out=datetime(2026, 11, 20, 18, 0, 0),
+        regular_hours=12.0,
+        status="PRESENT",
+    )
+    db.add(att)
+    db.commit()
+    db.refresh(att)
+
+    pings = []
+    for idx in range(24):
+        dt = datetime(2026, 11, 20, 6, 0, 0) + timedelta(minutes=30 * idx)
+        pings.append({
+            "latitude": -1.286400,
+            "longitude": 36.817223,
+            "accuracy": 10.0,
+            "recorded_at": dt.strftime("%Y-%m-%dT%H:%M:%S+03:00"),
+            "offline_queued": False,
+            "attendance_id": att.id,
+            "source": "CLOCK_IN" if idx == 0 else "AUTO_30MIN",
+        })
+
+    up_res = client.post("/api/v1/attendance/location-ping", json={"pings": pings}, headers=guard_headers)
+    assert up_res.status_code == 200, up_res.text
+    assert up_res.json()["saved"] == 24
+
+    audit_res = client.get("/api/v1/attendance/geofence-audit?shift_date=2026-11-20", headers=admin_headers)
+    assert audit_res.status_code == 200, audit_res.text
+    entry = next((a for a in audit_res.json() if a["guard_id"] == guard.id and a["attendance_id"] == att.id), None)
+    assert entry is not None
+    assert entry["expected_interval_minutes"] == 30
+    assert entry["expected_pings_per_shift"] == 24
+    assert entry["captured_slots_count"] == 24
+    assert len(entry["shift_timeline"]) == 24
+    assert entry["shift_timeline"][0]["slot_time"] == "06:00"
+    assert entry["shift_timeline"][1]["slot_time"] == "06:30"
+    assert entry["shift_timeline"][23]["slot_time"] == "17:30"
+    assert all(slot["status"] == "RECORDED" for slot in entry["shift_timeline"])
+
+
 

@@ -33,7 +33,7 @@
     html.is-admin-host #login-brand-subtitle { display: none !important; }
     html.is-admin-host #login-brand-subtitle-mgmt { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261201_v20" defer></script>
+  <script src="/static/js/app.js?v=20261201_v26" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -588,6 +588,7 @@
           <!-- Operational Quick Actions -->
           <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:22px;">
             <button class="btn btn-primary" onclick="openAddGuardModal()">🛡️ Register New Guard</button>
+            <button class="btn btn-secondary" onclick="openAddSiteModal()">🏢 Add New Site</button>
             <button class="btn btn-secondary" onclick="switchTab('guard-documents'); openUploadGuardDocModal();">📄 Upload Guard Document</button>
             <button class="btn btn-secondary" onclick="switchTab('shifts')">📅 Manage Shift Roster</button>
             <button class="btn btn-secondary" onclick="switchTab('leave')">🏖️ Review Leave Requests</button>
@@ -2122,9 +2123,9 @@
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
           <h2 id="sites-panel-heading" style="font-size:16px; font-weight:700;">Client Site Directory &amp; Regional Salaries</h2>
           <div id="sites-admin-actions" style="display:flex; gap:12px;">
-            <button class="btn btn-secondary" onclick="openRegionModal()">🗺️ Manage Regions</button>
-            <button class="btn btn-secondary" onclick="openBulkSalaryModal()">📊 Bulk Salary Change</button>
-            <button class="btn btn-primary" onclick="openAddSiteModal()">+ Add New Site</button>
+            <button id="btn-sites-manage-regions" class="btn btn-secondary" onclick="openRegionModal()">🗺️ Manage Regions</button>
+            <button id="btn-sites-bulk-salary" class="btn btn-secondary" onclick="openBulkSalaryModal()">📊 Bulk Salary Change</button>
+            <button id="btn-sites-add-new" class="btn btn-primary" onclick="openAddSiteModal()">+ Add New Site</button>
           </div>
         </div>
 
@@ -3012,7 +3013,7 @@
               <span class="metric-trend trend-up">Active</span>
             </div>
             <div>
-              <div class="metric-label" id="dash-card-guards-label">Active Guards</div>
+              <div class="metric-label" id="reports-metric-guards-label">Active Guards</div>
               <div class="metric-value" id="reports-metric-guards">0</div>
               <div style="font-size:11px; color:#64748B;">Unique guards on roster</div>
             </div>
@@ -6675,6 +6676,17 @@
                 <input type="text" id="prof-core-values" class="form-control"
                   placeholder="Integrity, Vigilance, Professionalism, Accountability">
               </div>
+              <div class="form-group" style="margin-bottom:16px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:12px;">
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:6px;">📄 Official Profile / License Supporting Document (Optional PDF/Image)</label>
+                <input type="hidden" id="prof-document-url">
+                <input type="hidden" id="prof-document-name">
+                <div id="prof-current-doc-preview" style="display:none; align-items:center; gap:8px; margin-bottom:8px; background:#ECFDF5; border:1px solid #A7F3D0; padding:6px 10px; border-radius:6px; font-size:12px;">
+                  <span>📎 <strong id="prof-doc-name-txt">Official Document</strong></span>
+                  <button type="button" class="btn btn-sm btn-secondary" style="font-size:11px; padding:2px 8px;" onclick="viewCompanyDoc(document.getElementById('prof-document-url').value)">View</button>
+                  <button type="button" class="btn btn-sm btn-secondary" style="font-size:11px; padding:2px 8px; color:#DC2626;" onclick="removeProfileDoc()">Remove</button>
+                </div>
+                <input type="file" id="prof-document-file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" style="padding:6px;">
+              </div>
               <div style="display:flex; justify-content:flex-end;">
                 <button type="submit" class="btn btn-primary" id="btn-save-company-prof">💾 Save Profile
                   Changes</button>
@@ -6719,6 +6731,11 @@
                 <div id="founding-story-val"
                   style="font-size:13px; color:#475569; line-height:1.6; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; padding:16px;">
                   -</div>
+              </div>
+              <div id="founding-doc-container" style="display:none; margin-top:14px;">
+                <button type="button" class="btn btn-secondary" style="font-size:12px; color:#047857; border-color:#A7F3D0; background:#ECFDF5;" onclick="viewCompanyDoc(cachedFoundingHistory?.document_url)">
+                  📄 Founding Document: <strong id="founding-doc-name-txt">Founding Charter Document</strong>
+                </button>
               </div>
             </div>
           </div>
@@ -6821,60 +6838,60 @@
                 </div>
               </div>
             </div>
-            <!-- Subtab: Corporate Clients Portfolio -->
-            <div id="subtab-history-clients" style="display:none;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-                <div>
-                  <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">🏢 Corporate Clients & Deployed
-                    Sites</h3>
-                  <p style="font-size:12px; color:#64748B; margin:4px 0 0 0;">Premier commercial, industrial,
-                    healthcare, maritime logistics, and government facilities guarded by CorpSec.</p>
-                </div>
-                <button class="btn btn-secondary" style="font-size:12px;" onclick="loadCompanyClientsPortfolio()">🔄
-                  Refresh Portfolio</button>
-              </div>
-              <div id="company-clients-grid"
-                style="display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px;">
-                <div style="text-align:center; padding:24px; color:#64748B;">Loading corporate clients...</div>
-              </div>
-            </div>
+          </div>
 
-            <!-- Subtab: Client Recommendations & Written Commendations -->
-            <div id="subtab-history-recommendations" style="display:none;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-                <div>
-                  <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">⭐ Client Recommendations &
-                    Commendations</h3>
-                  <p style="font-size:12px; color:#64748B; margin:4px 0 0 0;">Formal client endorsements, PSRA
-                    verification letters, and stakeholder satisfaction testimonials.</p>
-                </div>
-                <button class="btn btn-primary" style="font-size:12px;" onclick="openAddRecommendationModal()">+ Add
-                  Client Recommendation</button>
+          <!-- Subtab: Corporate Clients Portfolio -->
+          <div id="subtab-history-clients" style="display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+              <div>
+                <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">🏢 Corporate Clients & Deployed
+                  Sites</h3>
+                <p style="font-size:12px; color:#64748B; margin:4px 0 0 0;">Premier commercial, industrial,
+                  healthcare, maritime logistics, and government facilities guarded by CorpSec.</p>
               </div>
-              <div id="company-recommendations-grid"
-                style="display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px;">
-                <div style="text-align:center; padding:24px; color:#64748B;">Loading recommendations...</div>
-              </div>
+              <button class="btn btn-secondary" style="font-size:12px;" onclick="loadCompanyClientsPortfolio()">🔄
+                Refresh Portfolio</button>
             </div>
-
-            <!-- Subtab: Security Services Portfolio -->
-            <div id="subtab-history-services" style="display:none;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-                <div>
-                  <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">🛡️ Core Security Services &
-                    Capabilities</h3>
-                  <p style="font-size:12px; color:#64748B; margin:4px 0 0 0;">Standard operational services, pricing
-                    baselines, equipment deployments, and SLA benchmarks.</p>
-                </div>
-                <button class="btn btn-primary" style="font-size:12px;" onclick="openAddServiceModal()">+ Add Service
-                  Offering</button>
-              </div>
-              <div id="company-services-grid"
-                style="display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px;">
-                <div style="text-align:center; padding:24px; color:#64748B;">Loading services portfolio...</div>
-              </div>
+            <div id="company-clients-grid"
+              style="display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px;">
+              <div style="text-align:center; padding:24px; color:#64748B;">Loading corporate clients...</div>
             </div>
+          </div>
 
+          <!-- Subtab: Client Recommendations & Written Commendations -->
+          <div id="subtab-history-recommendations" style="display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+              <div>
+                <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">⭐ Client Recommendations &
+                  Commendations</h3>
+                <p style="font-size:12px; color:#64748B; margin:4px 0 0 0;">Formal client endorsements, PSRA
+                  verification letters, and stakeholder satisfaction testimonials.</p>
+              </div>
+              <button class="btn btn-primary" style="font-size:12px;" onclick="openAddRecommendationModal()">+ Add
+                Client Recommendation</button>
+            </div>
+            <div id="company-recommendations-grid"
+              style="display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px;">
+              <div style="text-align:center; padding:24px; color:#64748B;">Loading recommendations...</div>
+            </div>
+          </div>
+
+          <!-- Subtab: Security Services Portfolio -->
+          <div id="subtab-history-services" style="display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+              <div>
+                <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">🛡️ Core Security Services &
+                  Capabilities</h3>
+                <p style="font-size:12px; color:#64748B; margin:4px 0 0 0;">Standard operational services, pricing
+                  baselines, equipment deployments, and SLA benchmarks.</p>
+              </div>
+              <button class="btn btn-primary" style="font-size:12px;" onclick="openAddServiceModal()">+ Add Service
+                Offering</button>
+            </div>
+            <div id="company-services-grid"
+              style="display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:16px;">
+              <div style="text-align:center; padding:24px; color:#64748B;">Loading services portfolio...</div>
+            </div>
           </div>
       </section>
 
@@ -8072,30 +8089,34 @@
           <div>
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
               <label style="font-size:12px; font-weight:700; color:#334155;">Client Company Organization *</label>
-              <a href="javascript:void(0)" onclick="closeAddSiteModal(); openRegisterClientModal();"
+              <a id="new-site-register-client-link" href="javascript:void(0)" onclick="closeAddSiteModal(); openRegisterClientModal();"
                 style="font-size:11px; color:#4F46E5; text-decoration:none; font-weight:600;">+ Register Client</a>
             </div>
             <select id="new-site-client" class="form-control" required style="width:100%;"
               onchange="handleNewSiteClientChange(event)">
               <option value="">Loading client companies from Clients & Contracts...</option>
             </select>
-            <small style="color:#64748B; font-size:11px; margin-top:2px; display:block;">Retrieved from Clients &
-              Contracts registry to ensure site is attached to the client company.</small>
+            <input type="text" id="new-site-client-custom" class="form-control"
+              style="display:none; margin-top:6px;"
+              placeholder="Enter Client Company / Organization Name">
+            <small style="color:#64748B; font-size:11px; margin-top:2px; display:block;">Select client company organization for this site.</small>
           </div>
           <div>
             <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Location</label>
             <input type="text" id="new-site-location" class="form-control" required placeholder="e.g. Karen, Nairobi">
           </div>
-          <div>
-            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Default Guard Basic Salary
-              (KES)</label>
-            <input type="number" id="new-site-basic-salary" class="form-control" value="15000" required
-              placeholder="Default pay for guards at this site">
-          </div>
-          <div>
-            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Daily Billing Rate
-              (KES)</label>
-            <input type="number" id="new-site-rate" class="form-control" value="1200" required>
+          <div id="new-site-financial-fields" style="display:flex; flex-direction:column; gap:12px;">
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Default Guard Basic Salary
+                (KES)</label>
+              <input type="number" id="new-site-basic-salary" class="form-control" value="15000" required
+                placeholder="Default pay for guards at this site">
+            </div>
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Daily Billing Rate
+                (KES)</label>
+              <input type="number" id="new-site-rate" class="form-control" value="1200" required>
+            </div>
           </div>
           <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
             <div>
@@ -9159,6 +9180,63 @@
             <label
               style="font-size:12px; font-weight:700; display:flex; align-items:center; gap:8px; cursor:pointer; color:#166534;">
               <input type="checkbox" id="amend-guard-is-super-guard"
+                style="width:16px; height:16px; accent-color:#059669;"> ⭐ Designated Site Super Guard (Mandate Active)
+            </label>
+            <div style="font-size:11px; color:#15803D; margin-top:3px; margin-left:24px;">
+              Uncheck this box to immediately remove this guard as a Super Guard and revoke all site clock-in mandates.
+            </div>
+          </div>
+          <div id="amend-guard-pay-banking-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
+            <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">Payment
+              &amp; Banking Details</label>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div>
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Payment
+                  Method</label>
+                <select id="amend-guard-pay-method" class="form-control" onchange="toggleAmendPayFields()">
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="M-Pesa">M-Pesa</option>
+                </select>
+              </div>
+              <div id="amend-mpesa-group" style="display:none;">
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">M-Pesa
+                  Number</label>
+                <input type="text" id="amend-guard-mpesa" class="form-control" placeholder="e.g. 0712345678">
+              </div>
+            </div>
+            <div id="amend-bank-group" style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:10px;">
+              <div>
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Bank
+                  Name</label>
+                <input type="text" id="amend-guard-bank-name" class="form-control" placeholder="e.g. Equity Bank">
+              </div>
+              <div>
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Bank
+                  Account Number</label>
+                <input type="text" id="amend-guard-bank-account" class="form-control" placeholder="e.g. 01234567890">
+              </div>
+            </div>
+          </div>
+          <div id="amend-guard-statutory-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
+            <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">Statutory
+              Registration</label>
+            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px;">
+              <div>
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">KRA
+                  PIN</label>
+                <input type="text" id="amend-guard-kra" class="form-control" placeholder="e.g. A012345678Z">
+              </div>
+              <div>
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">NSSF
+                  Number</label>
+                <input type="text" id="amend-guard-nssf" class="form-control" placeholder="e.g. 12345678">
+              </div>
+              <div>
+                <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">SHIF
+                  Number</label>
+                <input type="text" id="amend-guard-shif" class="form-control" placeholder="e.g. SHIF-123456">
+              </div>
+            </div>
           </div>
           <div id="amend-guard-academic-emergency-section" style="border-top:1px solid #E2E8F0; padding-top:12px;">
             <label style="font-size:13px; font-weight:800; display:block; margin-bottom:8px; color:#1E3A5F;">🎓 Academic
@@ -10080,6 +10158,65 @@
           <button type="submit" class="btn btn-primary">💾 Save Site Changes</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- Modal: View All Guards Deployed at Site    -->
+  <!-- ========================================== -->
+  <div id="modal-site-guards" class="modal-overlay"
+    style="display:none; align-items:flex-start; padding:20px 16px; overflow-y:auto;"
+    onclick="if(event.target===this) closeSiteGuardsModal()">
+    <div class="modal-content" style="max-width: 920px; width:100%; margin:auto; max-height:90vh; display:flex; flex-direction:column;">
+      <div class="modal-header"
+        style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:1px solid #E2E8F0; padding-bottom:12px;">
+        <div>
+          <h3 id="site-guards-modal-title" style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">🛡️ Site Deployed Guards</h3>
+          <div id="site-guards-modal-subtitle" style="font-size:12px; color:#64748B; margin-top:4px;">Loading site details...</div>
+        </div>
+        <button type="button" onclick="closeSiteGuardsModal()"
+          style="background:none; border:none; font-size:20px; cursor:pointer; color:#64748B;">✕</button>
+      </div>
+
+      <div id="site-guards-summary-bar"
+        style="display:flex; flex-wrap:wrap; gap:10px; padding:12px 0; border-bottom:1px solid #F1F5F9; align-items:center; justify-content:space-between;">
+        <div id="site-guards-stats-pills" style="display:flex; gap:8px; flex-wrap:wrap;"></div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <input type="text" id="site-guards-search" class="form-control"
+            placeholder="Search guard by name, ID, phone, shift..."
+            style="font-size:12px; width:240px;" oninput="filterSiteGuardsTable()">
+          <select id="site-guards-status-filter" class="form-control" style="font-size:12px; width:130px;" onchange="filterSiteGuardsTable()">
+            <option value="ALL">All Status</option>
+            <option value="ACTIVE">Active Only</option>
+            <option value="INACTIVE">Inactive Only</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="overflow-y:auto; overflow-x:auto; flex:1; margin-top:10px;">
+        <table class="data-table" style="font-size:12.5px;">
+          <thead>
+            <tr>
+              <th>Emp No</th>
+              <th>Guard Name</th>
+              <th>Phone</th>
+              <th>Assigned Shift</th>
+              <th>Supervisor</th>
+              <th id="th-site-guards-salary">Salary (KES)</th>
+              <th>Status</th>
+              <th style="text-align:right;">Action</th>
+            </tr>
+          </thead>
+          <tbody id="site-guards-table-body">
+            <tr><td colspan="8" style="text-align:center; padding:24px; color:#64748B;">Loading guards...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="modal-footer"
+        style="padding-top:12px; border-top:1px solid #E2E8F0; display:flex; justify-content:flex-end; margin-top:12px;">
+        <button type="button" class="btn btn-secondary" onclick="closeSiteGuardsModal()">Close</button>
+      </div>
     </div>
   </div>
 
@@ -11360,6 +11497,7 @@
             <label style="font-size:12px; font-weight:700;">Contract Type</label>
             <select id="contract-create-type" class="form-control">
               <option value="ANNUAL">Annual Guarding SLA</option>
+              <option value="SECURITY_GUARDING">Security Guarding SLA</option>
               <option value="MULTI_YEAR">Multi-Year Security Contract</option>
               <option value="PROJECT">Project / Construction Security</option>
               <option value="AD_HOC">Ad-Hoc / Event Security</option>
@@ -11652,6 +11790,22 @@
         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:12px;">
           <div class="form-group">
             <label style="font-size:12px; font-weight:700;">Physical Address *</label>
+            <input type="text" id="client-edit-address" class="form-control" placeholder="Street, Building, Floor" required>
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">County / City *</label>
+            <input type="text" id="client-edit-city" class="form-control" placeholder="Nairobi, Mombasa, Kisumu" required>
+          </div>
+        </div>
+
+        <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:12px; margin-bottom:12px;">
+          <div style="font-size:11px; font-weight:800; color:#475569; text-transform:uppercase; margin-bottom:8px;">
+            Primary Contact Person</div>
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
+            <div class="form-group">
+              <label style="font-size:11px; font-weight:700;">Contact Name *</label>
+              <input type="text" id="client-edit-contact-name" class="form-control" required>
+            </div>
             <div class="form-group">
               <label style="font-size:11px; font-weight:700;">Designation / Title</label>
               <input type="text" id="client-edit-contact-title" class="form-control">
@@ -11661,8 +11815,8 @@
               <input type="text" id="client-edit-contact-phone" class="form-control" required>
             </div>
             <div class="form-group">
-              <label style="font-size:11px; font-weight:700;">Email Address *</label>
-              <input type="email" id="client-edit-contact-email" class="form-control" required>
+              <label style="font-size:11px; font-weight:700;">Email Address</label>
+              <input type="email" id="client-edit-contact-email" class="form-control">
             </div>
           </div>
         </div>
@@ -11731,6 +11885,7 @@
             <label style="font-size:12px; font-weight:700;">Contract Type</label>
             <select id="contract-edit-type" class="form-control">
               <option value="ANNUAL">Annual Guarding SLA</option>
+              <option value="SECURITY_GUARDING">Security Guarding SLA</option>
               <option value="MULTI_YEAR">Multi-Year Security Contract</option>
               <option value="PROJECT">Project / Construction Security</option>
               <option value="AD_HOC">Ad-Hoc / Event Security</option>
@@ -12039,6 +12194,16 @@
         <div class="form-group" style="margin-bottom:16px;">
           <label style="font-size:12px; font-weight:700;">Background Story & Genesis *</label>
           <textarea id="founding-edit-story" class="form-control" rows="4" required></textarea>
+        </div>
+        <div class="form-group" style="margin-bottom:16px;">
+          <label style="font-size:12px; font-weight:700;">📄 Founding Charter / Historical Document (Optional)</label>
+          <input type="hidden" id="founding-edit-document-url">
+          <input type="hidden" id="founding-edit-document-name">
+          <div id="founding-edit-doc-preview" style="display:none; align-items:center; gap:8px; margin-bottom:6px; background:#ECFDF5; border:1px solid #A7F3D0; padding:6px 10px; border-radius:6px; font-size:12px;">
+            <span>📎 <strong id="founding-edit-doc-name-txt">Founding Document</strong></span>
+            <button type="button" class="btn btn-sm btn-secondary" style="font-size:11px; padding:2px 8px; color:#DC2626;" onclick="removeFoundingEditDoc()">Remove</button>
+          </div>
+          <input type="file" id="founding-edit-document-file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" style="padding:6px;">
         </div>
         <div class="modal-footer"
           style="padding-top:12px; border-top:1px solid #E2E8F0; display:flex; justify-content:flex-end; gap:10px;">
@@ -13521,6 +13686,10 @@
             <textarea id="rec-statement" class="form-control" rows="3" required
               placeholder="Quotes, SLA feedback, performance review..."></textarea>
           </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">📄 Signed Recommendation Letter (Optional)</label>
+            <input type="file" id="rec-document-file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" style="padding:6px;">
+          </div>
         </div>
         <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
           <button type="button" class="btn btn-secondary" onclick="closeAddRecommendationModal()">Cancel</button>
@@ -13582,17 +13751,305 @@
           <div>
             <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">SLA Specification</label>
             <input type="text" id="srv-sla" class="form-control"
-              placeholder="e.g. 100% Post Coverage, <7 min response time">
+              placeholder="e.g. 100% Post Coverage, &lt;7 min response time">
           </div>
           <div>
             <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Description *</label>
             <textarea id="srv-desc" class="form-control" rows="2" required
               placeholder="Scope of service, personnel qualifications..."></textarea>
           </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">📄 Service Brochure / SLA Spec (Optional)</label>
+            <input type="file" id="srv-document-file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" style="padding:6px;">
+          </div>
         </div>
         <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
           <button type="button" class="btn btn-secondary" onclick="closeAddServiceModal()">Cancel</button>
           <button type="submit" class="btn btn-primary">🛡️ Save Service Offering</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Corporate Milestone -->
+  <div id="modal-edit-milestone" class="modal-overlay" style="display:none;"
+    onclick="if(event.target === this) closeEditMilestoneModal()">
+    <div class="modal-content" style="max-width: 580px; max-height:90vh; overflow-y:auto;">
+      <div class="modal-header">
+        <h3 style="font-size:18px; font-weight:800; color:#0F172A;">✏️ Amend Corporate Milestone</h3>
+        <button type="button" onclick="closeEditMilestoneModal()" style="background:none; border:none; font-size:18px; cursor:pointer;">✕</button>
+      </div>
+      <form id="form-edit-milestone" onsubmit="handleEditMilestoneSubmit(event)">
+        <input type="hidden" id="milestone-edit-id">
+        <div class="form-group" style="margin-bottom:12px;">
+          <label style="font-size:12px; font-weight:700;">Milestone Title *</label>
+          <input type="text" id="milestone-edit-title" class="form-control" required>
+        </div>
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:12px;">
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Event Date *</label>
+            <input type="date" id="milestone-edit-date" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Category *</label>
+            <select id="milestone-edit-category" class="form-control" required>
+              <option value="EXPANSION">Geographical Expansion</option>
+              <option value="LICENSING">Regulatory Licensing (PSRA/Govt)</option>
+              <option value="ACCREDITATION">ISO &amp; Quality Accreditation</option>
+              <option value="CONTRACT">Major Key Account Secured</option>
+              <option value="TECHNOLOGY">Technology &amp; CCTV Deployment</option>
+              <option value="FOUNDING">Founding &amp; Establishment</option>
+              <option value="AWARD">Industry Award &amp; Recognition</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label style="font-size:12px; font-weight:700;">Location / Branch</label>
+          <input type="text" id="milestone-edit-location" class="form-control">
+        </div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label style="font-size:12px; font-weight:700;">Description *</label>
+          <textarea id="milestone-edit-desc" class="form-control" rows="3" required></textarea>
+        </div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label style="font-size:12px; font-weight:700;">Strategic Significance / Impact</label>
+          <input type="text" id="milestone-edit-impact" class="form-control">
+        </div>
+        <div class="form-group" style="margin-bottom:16px;">
+          <label style="font-size:12px; font-weight:700;">📄 Supporting Document (Optional)</label>
+          <input type="hidden" id="milestone-edit-document-url">
+          <input type="hidden" id="milestone-edit-document-name">
+          <div id="milestone-edit-doc-preview" style="display:none; align-items:center; gap:8px; margin-bottom:6px; background:#ECFDF5; border:1px solid #A7F3D0; padding:6px 10px; border-radius:6px; font-size:12px;">
+            <span>📎 <strong id="milestone-edit-doc-name-txt">Document</strong></span>
+            <button type="button" class="btn btn-sm btn-secondary" style="font-size:11px; padding:2px 8px; color:#DC2626;" onclick="removeMilestoneEditDoc()">Remove</button>
+          </div>
+          <input type="file" id="milestone-edit-document-file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" style="padding:6px;">
+        </div>
+        <div class="modal-footer" style="padding-top:12px; border-top:1px solid #E2E8F0; display:flex; justify-content:flex-end; gap:10px;">
+          <button type="button" class="btn btn-secondary" onclick="closeEditMilestoneModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-update-milestone">Save Milestone Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Ownership & Director Record -->
+  <div id="modal-edit-ownership" class="modal-overlay" style="display:none;"
+    onclick="if(event.target === this) closeEditOwnershipModal()">
+    <div class="modal-content" style="max-width: 580px; max-height:90vh; overflow-y:auto;">
+      <div class="modal-header">
+        <h3 style="font-size:18px; font-weight:800; color:#0F172A;">✏️ Amend Director / Shareholder Record</h3>
+        <button type="button" onclick="closeEditOwnershipModal()" style="background:none; border:none; font-size:18px; cursor:pointer;">✕</button>
+      </div>
+      <form id="form-edit-ownership" onsubmit="handleEditOwnershipSubmit(event)">
+        <input type="hidden" id="owner-edit-id">
+        <div class="form-group" style="margin-bottom:12px;">
+          <label style="font-size:12px; font-weight:700;">Full Name / Entity Name *</label>
+          <input type="text" id="owner-edit-name" class="form-control" required>
+        </div>
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:12px;">
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Role / Board Designation *</label>
+            <select id="owner-edit-role" class="form-control" required>
+              <option value="BOARD_CHAIR">Board Chairperson</option>
+              <option value="MANAGING_DIRECTOR">Managing Director / CEO</option>
+              <option value="DIRECTOR">Executive Director</option>
+              <option value="NON_EXEC_DIRECTOR">Non-Executive Director</option>
+              <option value="SHAREHOLDER">Institutional / Individual Shareholder</option>
+              <option value="FOUNDER">Founding Partner</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Shareholding (%) *</label>
+            <input type="number" step="0.01" id="owner-edit-share-pct" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Number of Shares</label>
+            <input type="number" id="owner-edit-shares-count" class="form-control">
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Status</label>
+            <select id="owner-edit-status" class="form-control">
+              <option value="ACTIVE">ACTIVE</option>
+              <option value="RESIGNED">RESIGNED</option>
+              <option value="RETIRED">RETIRED</option>
+              <option value="INACTIVE">INACTIVE</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Appointment Date *</label>
+            <input type="date" id="owner-edit-appoint-date" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Resignation Date</label>
+            <input type="date" id="owner-edit-resign-date" class="form-control">
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">National ID / Reg No</label>
+            <input type="text" id="owner-edit-id-number" class="form-control">
+          </div>
+          <div class="form-group">
+            <label style="font-size:12px; font-weight:700;">Board Resolution Ref</label>
+            <input type="text" id="owner-edit-resolution" class="form-control">
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label style="font-size:12px; font-weight:700;">Contact &amp; Biographical Notes</label>
+          <textarea id="owner-edit-notes" class="form-control" rows="2"></textarea>
+        </div>
+        <div class="form-group" style="margin-bottom:16px;">
+          <label style="font-size:12px; font-weight:700;">📄 Legal / CR12 Document (Optional)</label>
+          <input type="hidden" id="owner-edit-document-url">
+          <input type="hidden" id="owner-edit-document-name">
+          <div id="owner-edit-doc-preview" style="display:none; align-items:center; gap:8px; margin-bottom:6px; background:#ECFDF5; border:1px solid #A7F3D0; padding:6px 10px; border-radius:6px; font-size:12px;">
+            <span>📎 <strong id="owner-edit-doc-name-txt">Legal Document</strong></span>
+            <button type="button" class="btn btn-sm btn-secondary" style="font-size:11px; padding:2px 8px; color:#DC2626;" onclick="removeOwnerEditDoc()">Remove</button>
+          </div>
+          <input type="file" id="owner-edit-document-file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" style="padding:6px;">
+        </div>
+        <div class="modal-footer" style="padding-top:12px; border-top:1px solid #E2E8F0; display:flex; justify-content:flex-end; gap:10px;">
+          <button type="button" class="btn btn-secondary" onclick="closeEditOwnershipModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-update-ownership">Save Governance Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Client Recommendation -->
+  <div id="modal-edit-recommendation" class="modal-overlay" style="display:none;"
+    onclick="if(event.target === this) closeEditRecommendationModal()">
+    <div class="modal-content" style="max-width: 540px; max-height:90vh; overflow-y:auto;">
+      <div class="modal-header">
+        <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">✏️ Amend Client Recommendation</h3>
+        <button type="button" onclick="closeEditRecommendationModal()" style="background:none; border:none; font-size:18px; cursor:pointer;">✕</button>
+      </div>
+      <form id="form-edit-recommendation" onsubmit="handleEditRecommendationSubmit(event)">
+        <input type="hidden" id="comp-rec-edit-id">
+        <div style="display:flex; flex-direction:column; gap:12px; margin-top:14px; margin-bottom:18px;">
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Client Organization Name *</label>
+            <input type="text" id="rec-edit-client-name" class="form-control" required>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Recommender Name *</label>
+              <input type="text" id="rec-edit-recommender-name" class="form-control" required>
+            </div>
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Title / Designation *</label>
+              <input type="text" id="comp-rec-edit-title" class="form-control" required>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Star Rating (1 - 5) *</label>
+              <select id="rec-edit-rating" class="form-control" required>
+                <option value="5">⭐⭐⭐⭐⭐ (5 Stars)</option>
+                <option value="4">⭐⭐⭐⭐ (4 Stars)</option>
+                <option value="3">⭐⭐⭐ (3 Stars)</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Recommendation Date *</label>
+              <input type="date" id="rec-edit-date" class="form-control" required>
+            </div>
+          </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Official Contact / Scope</label>
+            <input type="text" id="rec-edit-contact" class="form-control">
+          </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Testimonial Statement *</label>
+            <textarea id="rec-edit-statement" class="form-control" rows="3" required></textarea>
+          </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">📄 Recommendation Letter (Optional)</label>
+            <input type="hidden" id="rec-edit-document-url">
+            <input type="hidden" id="rec-edit-document-name">
+            <div id="rec-edit-doc-preview" style="display:none; align-items:center; gap:8px; margin-bottom:6px; background:#ECFDF5; border:1px solid #A7F3D0; padding:6px 10px; border-radius:6px; font-size:12px;">
+              <span>📎 <strong id="rec-edit-doc-name-txt">Letter</strong></span>
+              <button type="button" class="btn btn-sm btn-secondary" style="font-size:11px; padding:2px 8px; color:#DC2626;" onclick="removeRecEditDoc()">Remove</button>
+            </div>
+            <input type="file" id="rec-edit-document-file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" style="padding:6px;">
+          </div>
+        </div>
+        <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="btn btn-secondary" onclick="closeEditRecommendationModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-update-rec">Save Recommendation</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Security Service -->
+  <div id="modal-edit-service" class="modal-overlay" style="display:none;"
+    onclick="if(event.target === this) closeEditServiceModal()">
+    <div class="modal-content" style="max-width: 540px; max-height:90vh; overflow-y:auto;">
+      <div class="modal-header">
+        <h3 style="font-size:18px; font-weight:800; color:#0F172A; margin:0;">✏️ Amend Security Service Offering</h3>
+        <button type="button" onclick="closeEditServiceModal()" style="background:none; border:none; font-size:18px; cursor:pointer;">✕</button>
+      </div>
+      <form id="form-edit-service" onsubmit="handleEditServiceSubmit(event)">
+        <input type="hidden" id="srv-edit-id">
+        <div style="display:flex; flex-direction:column; gap:12px; margin-top:14px; margin-bottom:18px;">
+          <div style="display:grid; grid-template-columns:1fr 2fr; gap:12px;">
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Service Code *</label>
+              <input type="text" id="srv-edit-code" class="form-control" required>
+            </div>
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Service Title *</label>
+              <input type="text" id="srv-edit-name" class="form-control" required>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Category *</label>
+              <select id="srv-edit-category" class="form-control" required>
+                <option value="Manned Guarding">Manned Guarding</option>
+                <option value="Armed Response">Armed Response</option>
+                <option value="Executive Protection">Executive Protection</option>
+                <option value="Canine Unit">Canine Unit</option>
+                <option value="Electronic Security">Electronic Security</option>
+                <option value="Risk Consulting">Risk Consulting</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Billing Model *</label>
+              <select id="srv-edit-billing" class="form-control" required>
+                <option value="MONTHLY_CONTRACT">Monthly Contract</option>
+                <option value="DAILY_RATE">Daily Rate</option>
+                <option value="PER_INCIDENT">Per Incident / Dispatch</option>
+                <option value="PROJECT_BASED">Project Based</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Base Price / Rate (KES)</label>
+            <input type="number" step="0.01" id="srv-edit-price" class="form-control">
+          </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">SLA Specification</label>
+            <input type="text" id="srv-edit-sla" class="form-control">
+          </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">Description *</label>
+            <textarea id="srv-edit-desc" class="form-control" rows="2" required></textarea>
+          </div>
+          <div>
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">📄 Service Spec Brochure (Optional)</label>
+            <input type="hidden" id="srv-edit-document-url">
+            <input type="hidden" id="srv-edit-document-name">
+            <div id="srv-edit-doc-preview" style="display:none; align-items:center; gap:8px; margin-bottom:6px; background:#ECFDF5; border:1px solid #A7F3D0; padding:6px 10px; border-radius:6px; font-size:12px;">
+              <span>📎 <strong id="srv-edit-doc-name-txt">Spec Sheet</strong></span>
+              <button type="button" class="btn btn-sm btn-secondary" style="font-size:11px; padding:2px 8px; color:#DC2626;" onclick="removeSrvEditDoc()">Remove</button>
+            </div>
+            <input type="file" id="srv-edit-document-file" class="form-control" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" style="padding:6px;">
+          </div>
+        </div>
+        <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="btn btn-secondary" onclick="closeEditServiceModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-update-service">Save Service Changes</button>
         </div>
       </form>
     </div>

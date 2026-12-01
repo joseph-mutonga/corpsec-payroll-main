@@ -345,7 +345,6 @@ def test_strict_financial_isolation_all_endpoints_forbidden(client):
         ("/api/v1/salary-advances", {"advance_type": "GUARD", "guard_id": g1_id, "amount": 2000}),
         ("/api/v1/expenses", {"category": "PETTY_CASH", "description": "Test", "amount": 500}),
         ("/api/v1/invoices/generate", {"site_id": ctx["site_a"]["id"], "billing_period": "Nov 2026", "issue_date": "2026-11-30", "due_date": "2026-12-14"}),
-        ("/api/v1/sites", {"site_name": "Bad Site", "location": "Nowhere", "client_name": "X"}),
         (f"/api/v1/sites/{ctx['site_a']['id']}/bulk-salary-change", {"adjustment_value": 500, "effective_date": "2026-12-01", "reason": "Test"}),
         ("/api/v1/overtime/1/approve", {}),
     ]
@@ -381,6 +380,55 @@ def test_global_guard_management_and_field_level_scrubbing(client):
     for s in op_sites:
         for fin_key in ("basic_salary", "daily_rate", "night_allowance", "transport_allowance", "housing_allowance"):
             assert s[fin_key] is None, f"Site financial field {fin_key} leaked: {s[fin_key]}"
+
+    # Operational Manager CAN add a client site (with financial fields stripped/defaulted), while Supervisor remains 403
+    from application.backend.app.models.client_contract import Client
+    db = SessionLocal()
+    if not db.query(Client).first():
+        db.add(Client(
+            client_code="CLT-OPTEST",
+            name="Kilimani Client Ltd",
+            physical_address="Kilimani Rd",
+            county="Nairobi",
+            contact_person="Jane Doe",
+            phone="0700112233",
+        ))
+        db.commit()
+    db.close()
+
+    client_opts = client.get("/api/v1/sites/client-options", headers=opmgr_headers)
+    assert client_opts.status_code == 200
+    assert len(client_opts.json()) >= 1
+    assert "name" in client_opts.json()[0] and "county" in client_opts.json()[0]
+    assert client.get("/api/v1/sites/client-options", headers=sup_headers).status_code == 403
+
+    op_add_site = client.post(
+        "/api/v1/sites",
+        json={
+            "site_name": "OpMgr Created Site",
+            "location": "Kilimani, Nairobi",
+            "client_name": "Kilimani Client Ltd",
+            "basic_salary": 99999.0,
+            "daily_rate": 8888.0,
+        },
+        headers=opmgr_headers,
+    )
+    assert op_add_site.status_code == 201, op_add_site.text
+    op_site_json = op_add_site.json()
+    assert op_site_json["site_name"] == "OpMgr Created Site"
+    for fin_key in ("basic_salary", "daily_rate", "night_allowance", "transport_allowance", "housing_allowance"):
+        assert op_site_json[fin_key] is None, f"Site financial field {fin_key} leaked on create"
+
+    # Admin verifies Operational Manager's attempted salary/billing override was ignored (defaults preserved)
+    adm_created_site = client.get(f"/api/v1/sites/{op_site_json['id']}", headers=admin_headers).json()
+    assert adm_created_site["basic_salary"] == 15000.0
+    assert adm_created_site["daily_rate"] == 1200.0
+
+    assert client.post(
+        "/api/v1/sites",
+        json={"site_name": "Sup Unauthorized Site", "location": "Nowhere", "client_name": "X"},
+        headers=sup_headers,
+    ).status_code == 403
 
     # Detail view scrubs both Guard financial fields AND nested site rates
     g1_detail = client.get(f"/api/v1/guards/{ctx['guard1']['id']}", headers=opmgr_headers)

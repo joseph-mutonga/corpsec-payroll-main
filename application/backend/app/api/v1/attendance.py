@@ -1,6 +1,6 @@
 import calendar
 from datetime import datetime, date, timedelta
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session, joinedload
@@ -99,23 +99,47 @@ def _record_gps_log(
     matched_att = None
     resolved_att_id = attendance_id
     if not resolved_att_id:
-        matched_att = db.query(Attendance).filter(
-            Attendance.guard_id == guard.id,
-            Attendance.shift_date == rec_at.date(),
-            Attendance.actual_clock_in.isnot(None),
-        ).order_by(Attendance.id.desc()).first()
+        open_or_active_cands = (
+            db.query(Attendance)
+            .filter(
+                Attendance.guard_id == guard.id,
+                Attendance.actual_clock_in.isnot(None),
+                Attendance.actual_clock_in <= rec_at + timedelta(minutes=15),
+            )
+            .order_by(Attendance.shift_date.desc(), Attendance.id.desc())
+            .limit(10)
+            .all()
+        )
+        for cand in open_or_active_cands:
+            c_in = to_eat_naive(cand.actual_clock_in)
+            if rec_at < c_in - timedelta(minutes=15):
+                continue
+            if cand.actual_clock_out is None:
+                matched_att = cand
+                break
+            c_out = to_eat_naive(cand.actual_clock_out)
+            if rec_at <= c_out + timedelta(minutes=30):
+                matched_att = cand
+                break
+        if not matched_att:
+            cand_dates = [rec_at.date()]
+            if rec_at.hour < 8:
+                cand_dates.append((rec_at - timedelta(days=1)).date())
+            matched_att = (
+                db.query(Attendance)
+                .filter(
+                    Attendance.guard_id == guard.id,
+                    Attendance.shift_date.in_(cand_dates),
+                    Attendance.actual_clock_in.isnot(None),
+                )
+                .order_by(Attendance.shift_date.desc(), Attendance.id.desc())
+                .first()
+            )
         if not matched_att:
             matched_att = db.query(Attendance).filter(
                 Attendance.guard_id == guard.id,
                 Attendance.actual_clock_in.isnot(None),
                 Attendance.actual_clock_out.is_(None),
-            ).order_by(Attendance.id.desc()).first()
-        if not matched_att:
-            matched_att = db.query(Attendance).filter(
-                Attendance.guard_id == guard.id,
-                Attendance.actual_clock_in.isnot(None),
-                Attendance.actual_clock_in <= rec_at,
-                Attendance.actual_clock_out >= rec_at,
             ).order_by(Attendance.id.desc()).first()
         if matched_att:
             resolved_att_id = matched_att.id
@@ -345,6 +369,32 @@ def clock_in(
     if offline_queued:
         notes_val += f" | Queued offline at {now.strftime('%H:%M')} EAT, synced at {now_eat().strftime('%H:%M')} EAT"
 
+    if existing and is_offline_sync and existing.actual_clock_in:
+        existing_in = to_eat_naive(existing.actual_clock_in)
+        is_auto_closed = bool(
+            existing.notes and ("Auto clocked out" in existing.notes or "Auto-closed" in existing.notes)
+        )
+        # Idempotent offline clock-in merge: never erase an already recorded valid clock-out
+        if abs((existing_in - now).total_seconds()) < 300 or (existing.actual_clock_out and not is_auto_closed):
+            if now < existing_in:
+                existing.actual_clock_in = now
+                if existing.actual_clock_out:
+                    s_dur = candidate_shift.duration_hours if candidate_shift else 12.0
+                    reg_h, ot_h = calculate_shift_hours(existing.actual_clock_in, to_eat_naive(existing.actual_clock_out), s_dur)
+                    existing.regular_hours = reg_h
+                    existing.overtime_hours = ot_h
+                tag_attendance_lateness_on_clock_in(db, existing)
+                db.commit()
+                db.refresh(existing)
+            if latitude is not None and longitude is not None:
+                if _record_gps_log(
+                    db, guard, existing.id, existing.site_id,
+                    latitude, longitude, accuracy, now, now_eat(),
+                    True, "CLOCK_IN",
+                ):
+                    db.commit()
+            return existing
+
     if not existing:
         existing = Attendance(
             guard_id=guard.id,
@@ -390,8 +440,9 @@ def clock_out(
     db: Session = Depends(get_db),
     guard_user: User = Depends(require_guard)
 ):
-    """Guard Mobile Clock-Out Endpoint matching Screen 19 (supports offline-captured timestamp sync)."""
-    now, today, _ = _resolve_event_timestamp(recorded_at, "clock-out")
+    """Guard Mobile Clock-Out Endpoint matching Screen 19 (supports offline-captured timestamp sync & auto-close merge)."""
+    now, today, was_timestamp_supplied = _resolve_event_timestamp(recorded_at, "clock-out")
+    is_offline_sync = offline_queued or was_timestamp_supplied
 
     check_period_not_locked(db, today)
 
@@ -401,19 +452,49 @@ def clock_out(
         Attendance.actual_clock_out.is_(None)
     ).order_by(Attendance.shift_date.desc()).first()
 
+    merged_from_auto_close = False
     if not att:
-        today_att = db.query(Attendance).filter(
+        recent_cands = db.query(Attendance).filter(
             Attendance.guard_id == guard_user.guard_id,
-            Attendance.shift_date == today
-        ).first()
-        if today_att and today_att.actual_clock_out:
-            if offline_queued and abs((today_att.actual_clock_out - now).total_seconds()) < 120:
-                return today_att
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Already clocked out for today")
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No active clock-in record found for today")
+            Attendance.actual_clock_in.isnot(None),
+            Attendance.shift_date >= today - timedelta(days=2),
+        ).order_by(Attendance.shift_date.desc(), Attendance.id.desc()).all()
 
-    if now < att.actual_clock_in:
-        now = att.actual_clock_in
+        for cand in recent_cands:
+            c_in = to_eat_naive(cand.actual_clock_in)
+            if not (c_in - timedelta(minutes=5) <= now <= c_in + timedelta(hours=24)):
+                continue
+            if cand.actual_clock_out:
+                c_out = to_eat_naive(cand.actual_clock_out)
+                if is_offline_sync and abs((c_out - now).total_seconds()) < 120:
+                    if latitude is not None and longitude is not None:
+                        guard_obj = db.query(Guard).filter(Guard.id == cand.guard_id).first()
+                        if guard_obj and _record_gps_log(
+                            db, guard_obj, cand.id, cand.site_id,
+                            latitude, longitude, accuracy, now, now_eat(),
+                            True, "CLOCK_OUT",
+                        ):
+                            db.commit()
+                    return cand
+                note_txt = cand.notes or ""
+                if is_offline_sync and ("Auto clocked out" in note_txt or "Auto-closed" in note_txt):
+                    att = cand
+                    merged_from_auto_close = True
+                    break
+
+        if not att:
+            today_att = db.query(Attendance).filter(
+                Attendance.guard_id == guard_user.guard_id,
+                Attendance.shift_date == today
+            ).first()
+            if today_att and today_att.actual_clock_out:
+                if offline_queued and abs((today_att.actual_clock_out - now).total_seconds()) < 120:
+                    return today_att
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Already clocked out for today")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No active clock-in record found for today")
+
+    if now < to_eat_naive(att.actual_clock_in):
+        now = to_eat_naive(att.actual_clock_in)
 
     att.actual_clock_out = now
 
@@ -426,9 +507,11 @@ def clock_out(
     reg_hrs, ot_hrs = calculate_shift_hours(att.actual_clock_in, att.actual_clock_out, shift_duration)
     att.regular_hours = reg_hrs
     att.overtime_hours = ot_hrs
-    if offline_queued:
+    if merged_from_auto_close:
+        att.notes = f"{att.notes or ''} | Merged offline clock-out at {now.strftime('%H:%M')} EAT (synced {now_eat().strftime('%H:%M')} EAT)".strip(" |")
+    elif offline_queued:
         att.notes = f"{att.notes or ''} | Clock-out queued offline at {now.strftime('%H:%M')} EAT, synced at {now_eat().strftime('%H:%M')} EAT".strip(" |")
-    
+
     sync_overtime_claim(db, att)
 
     db.commit()
@@ -438,7 +521,7 @@ def clock_out(
         if guard_obj and _record_gps_log(
             db, guard_obj, att.id, att.site_id,
             latitude, longitude, accuracy, now, now_eat(),
-            bool(offline_queued), "CLOCK_OUT",
+            bool(offline_queued or was_timestamp_supplied), "CLOCK_OUT",
         ):
             db.commit()
     return att
@@ -616,6 +699,22 @@ class GuardLocationLogResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ShiftGpsSlotResponse(BaseModel):
+    slot_number: int
+    slot_time: str
+    slot_timestamp: datetime
+    status: str  # RECORDED | MISSED | PENDING
+    recorded_at: Optional[datetime] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    accuracy: Optional[float] = None
+    distance_meters: Optional[float] = None
+    geofence_status: Optional[str] = None
+    offline_queued: bool = False
+    source: Optional[str] = None
+    log_id: Optional[int] = None
+
+
 class GeofenceAuditEntryResponse(BaseModel):
     alert_id: str
     representative_log_id: int
@@ -639,6 +738,10 @@ class GeofenceAuditEntryResponse(BaseModel):
     audit_status: str  # PENDING_REVIEW | APPROVED | FLAGGED | AUTO_OK
     audit_notes: Optional[str] = None
     threshold_meters: float = 500.0
+    expected_interval_minutes: int = 30
+    expected_pings_per_shift: int = 24
+    captured_slots_count: int = 0
+    shift_timeline: List[ShiftGpsSlotResponse] = []
     logs: List[GuardLocationLogResponse] = []
 
 
@@ -781,6 +884,7 @@ def record_guard_location_pings(
     max_distance_meters: Optional[float] = None
     latest_ts: Optional[datetime] = None
 
+    seen_rec_at = set()
     for item in items:
         if not (-90.0 <= item.latitude <= 90.0) or not (-180.0 <= item.longitude <= 180.0):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GPS coordinates.")
@@ -788,6 +892,10 @@ def record_guard_location_pings(
         rec_at = to_eat_naive(item.recorded_at) if item.recorded_at else server_now
         if rec_at > server_now + timedelta(minutes=10):
             rec_at = server_now
+        if rec_at in seen_rec_at:
+            skipped_count += 1
+            continue
+        seen_rec_at.add(rec_at)
 
         log_entry = _record_gps_log(
             db=db,
@@ -1044,6 +1152,100 @@ def update_geofence_settings_put(
     return _apply_geofence_threshold_update(payload, db, current_user)
 
 
+def _resolve_shift_slot_anchor(
+    shift_obj: Optional[Shift],
+    sdate: date,
+    bucket: List[GuardLocationLog],
+) -> datetime:
+    """Resolve the 24-slot 30-min shift start timestamp (e.g. 06:00 Day Shift or 18:00 Night Shift)."""
+    start_hh, start_mm = 6, 0
+    if shift_obj and getattr(shift_obj, "start_time", None):
+        parts = str(shift_obj.start_time).split(":")
+        try:
+            start_hh = int(parts[0])
+            start_mm = int(parts[1]) if len(parts) > 1 else 0
+        except (ValueError, IndexError):
+            start_hh, start_mm = 6, 0
+    elif bucket:
+        first_rec = bucket[0].recorded_at
+        if first_rec.hour >= 17 or first_rec.hour < 5:
+            start_hh, start_mm = 18, 0
+        else:
+            start_hh, start_mm = 6, 0
+    return datetime(sdate.year, sdate.month, sdate.day, start_hh, start_mm, 0)
+
+
+def _build_shift_gps_timeline(
+    *,
+    shift_obj: Optional[Shift],
+    sdate: date,
+    bucket: List[GuardLocationLog],
+    current_eat: datetime,
+    expected_slots: int = 24,
+) -> Tuple[List[ShiftGpsSlotResponse], int]:
+    """
+    Build a 24-checkpoint (30-min interval) shift timeline starting at shift start
+    (e.g. 06:00, 06:30, ..., 17:30 for Day Shift; 18:00, 18:30, ..., 05:30 for Night Shift),
+    mapping each real recorded DB GuardLocationLog to its 30-min checkpoint without
+    ever inventing fake coordinates.
+    """
+    anchor = _resolve_shift_slot_anchor(shift_obj, sdate, bucket)
+    slot_dts = [anchor + timedelta(minutes=30 * idx) for idx in range(expected_slots)]
+    slot_buckets: List[List[GuardLocationLog]] = [[] for _ in range(expected_slots)]
+
+    for ping in bucket:
+        rec_naive = to_eat_naive(ping.recorded_at)
+        best_idx = None
+        best_diff = None
+        for idx, s_dt in enumerate(slot_dts):
+            diff_sec = (rec_naive - s_dt).total_seconds()
+            left_bound = -2700 if idx == 0 else -900
+            right_bound = 1800 if idx == expected_slots - 1 else 900
+            if left_bound <= diff_sec < right_bound:
+                abs_sec = abs(diff_sec)
+                if best_diff is None or abs_sec < best_diff:
+                    best_diff = abs_sec
+                    best_idx = idx
+        if best_idx is not None:
+            slot_buckets[best_idx].append(ping)
+
+    timeline: List[ShiftGpsSlotResponse] = []
+    captured_count = 0
+    for idx, s_dt in enumerate(slot_dts):
+        candidates = slot_buckets[idx]
+        if candidates:
+            # Prefer OUT_OF_SITE ping if any deviation occurred during this 30-min checkpoint, else closest to slot boundary
+            out_cands = [c for c in candidates if c.geofence_status == "OUT_OF_SITE"]
+            chosen_pool = out_cands if out_cands else candidates
+            chosen = min(chosen_pool, key=lambda c: abs((to_eat_naive(c.recorded_at) - s_dt).total_seconds()))
+            captured_count += 1
+            timeline.append(ShiftGpsSlotResponse(
+                slot_number=idx + 1,
+                slot_time=s_dt.strftime("%H:%M"),
+                slot_timestamp=s_dt,
+                status="RECORDED",
+                recorded_at=chosen.recorded_at,
+                latitude=chosen.latitude,
+                longitude=chosen.longitude,
+                accuracy=chosen.accuracy,
+                distance_meters=chosen.distance_meters,
+                geofence_status=chosen.geofence_status or "WITHIN_SITE",
+                offline_queued=bool(chosen.offline_queued),
+                source=chosen.source or "AUTO_30MIN",
+                log_id=chosen.id,
+            ))
+        else:
+            is_future = s_dt > current_eat
+            timeline.append(ShiftGpsSlotResponse(
+                slot_number=idx + 1,
+                slot_time=s_dt.strftime("%H:%M"),
+                slot_timestamp=s_dt,
+                status="PENDING" if is_future else "MISSED",
+                geofence_status="PENDING" if is_future else "NOT_RECORDED",
+            ))
+    return timeline, captured_count
+
+
 @router.get("/geofence-audit", response_model=List[GeofenceAuditEntryResponse])
 def get_geofence_audit_queue(
     guard_id: Optional[int] = Query(None),
@@ -1060,14 +1262,15 @@ def get_geofence_audit_queue(
     current_user: User = Depends(require_admin_or_supervisor)
 ):
     """
-    Shift Location & Geofence Audit queue evaluating 2-minute GPS pings against
+    Shift Location & Geofence Audit queue evaluating 30-minute GPS pings against
     assigned site coordinates using the configurable Haversine perimeter rule for any historical month or date.
     """
     threshold_m = get_geofence_audit_threshold_meters(db)
     query = db.query(GuardLocationLog).options(
         joinedload(GuardLocationLog.guard).joinedload(Guard.site),
+        joinedload(GuardLocationLog.guard).joinedload(Guard.shift),
         joinedload(GuardLocationLog.site),
-        joinedload(GuardLocationLog.attendance),
+        joinedload(GuardLocationLog.attendance).joinedload(Attendance.shift),
     )
     role_upper = (current_user.role or "").upper()
     if role_upper == UserRole.SUPERVISOR.value:
@@ -1098,6 +1301,7 @@ def get_geofence_audit_queue(
         key = (entry.guard_id, sdate, entry.attendance_id)
         grouped.setdefault(key, []).append(entry)
 
+    server_now_eat = now_eat()
     results: List[GeofenceAuditEntryResponse] = []
     for (gid, sdate, att_id), bucket in grouped.items():
         first_log = bucket[0]
@@ -1165,6 +1369,15 @@ def get_geofence_audit_queue(
             if sf == "WITHIN_SITE" and geo_status != "WITHIN_SITE":
                 continue
 
+        shift_obj = att.shift if (att and att.shift) else None
+        timeline_slots, captured_slots = _build_shift_gps_timeline(
+            shift_obj=shift_obj,
+            sdate=sdate,
+            bucket=bucket,
+            current_eat=server_now_eat,
+            expected_slots=24,
+        )
+
         results.append(GeofenceAuditEntryResponse(
             alert_id=f"{prefix}-{rep_id}",
             representative_log_id=rep_id,
@@ -1188,6 +1401,10 @@ def get_geofence_audit_queue(
             audit_status=audit_status,
             audit_notes=notes_vals[-1] if notes_vals else None,
             threshold_meters=threshold_m,
+            expected_interval_minutes=30,
+            expected_pings_per_shift=24,
+            captured_slots_count=captured_slots,
+            shift_timeline=timeline_slots,
             logs=[_to_location_log_response(p) for p in bucket],
         ))
 
