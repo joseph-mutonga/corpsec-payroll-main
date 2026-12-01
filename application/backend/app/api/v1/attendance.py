@@ -40,6 +40,53 @@ from application.backend.app.services.attendance_service import (
 )
 
 from application.backend.app.models.roster import RosterAssignment
+from application.backend.app.models.leave import LeaveRequest
+from application.backend.app.models.off_day import OffDayRequest, GuardOffDaySchedule
+
+
+def get_guard_active_leave_or_off_block(db: Session, guard_id: int, shift_date: date) -> Optional[str]:
+    """
+    Returns an explicit clock-in block reason if the guard currently has an active APPROVED LeaveRequest,
+    APPROVED OffDayRequest, or scheduled GuardOffDaySchedule covering shift_date.
+    Once cancelled by Admin/HR/OpMgr/Supervisor, returns None so the guard can clock in immediately.
+    """
+    active_leave = db.query(LeaveRequest).filter(
+        LeaveRequest.guard_id == guard_id,
+        LeaveRequest.status == "APPROVED",
+        LeaveRequest.start_date <= shift_date,
+        LeaveRequest.end_date >= shift_date,
+    ).first()
+    if active_leave:
+        return (
+            f"Clock-in blocked: You are currently on approved {active_leave.leave_type} "
+            f"from {active_leave.start_date} to {active_leave.end_date}. "
+            "Admin/HR or your Supervisor must cancel the approved leave before you can clock in."
+        )
+
+    active_off_req = db.query(OffDayRequest).filter(
+        OffDayRequest.guard_id == guard_id,
+        OffDayRequest.status == "APPROVED",
+        OffDayRequest.start_date <= shift_date,
+        OffDayRequest.end_date >= shift_date,
+    ).first()
+    if active_off_req:
+        return (
+            f"Clock-in blocked: You have an approved off-day covering {shift_date} "
+            f"({active_off_req.start_date} to {active_off_req.end_date}). "
+            "Management must cancel the approved off-day before you can clock in."
+        )
+
+    sched_off = db.query(GuardOffDaySchedule).filter(
+        GuardOffDaySchedule.guard_id == guard_id,
+        GuardOffDaySchedule.off_date == shift_date,
+    ).first()
+    if sched_off:
+        return (
+            f"Clock-in blocked: {shift_date} is scheduled as your mandatory rest/off-day. "
+            "Management or your Supervisor must cancel this scheduled off-day before you can clock in."
+        )
+
+    return None
 
 def is_guard_under_supervisor(db: Session, guard_id: int, supervisor_user_id: int, site_id: Optional[int] = None) -> bool:
     """
@@ -307,6 +354,12 @@ def clock_in(
     morning_block = get_night_shift_morning_block_reason(db, guard.id, now, candidate_shift)
     if morning_block:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=morning_block)
+
+    # Reject clock-in if guard has active APPROVED leave or approved/scheduled off-day unless cancelled
+    if not is_offline_sync:
+        leave_off_block = get_guard_active_leave_or_off_block(db, guard.id, effective_shift_date)
+        if leave_off_block:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=leave_off_block)
 
     eff_asgn = today_asgn if effective_shift_date == today else db.query(RosterAssignment).filter(
         RosterAssignment.guard_id == guard.id,
@@ -1746,6 +1799,10 @@ def super_guard_mandate_clock_in(
     morning_block = get_night_shift_morning_block_reason(db, target_guard.id, now, shift_obj)
     if morning_block:
         raise HTTPException(status_code=400, detail=morning_block)
+
+    leave_off_block = get_guard_active_leave_or_off_block(db, target_guard.id, eff_shift_date)
+    if leave_off_block:
+        raise HTTPException(status_code=400, detail=leave_off_block)
 
     resolved_site_id = target_guard.primary_site_id or (site.id if site else 1)
 

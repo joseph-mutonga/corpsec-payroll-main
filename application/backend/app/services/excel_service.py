@@ -878,3 +878,107 @@ def generate_im_mobile_money_excel(
     buffer.seek(0)
     return buffer.getvalue()
 
+
+
+def generate_daily_attendance_excel(report_data: Dict[str, Any]) -> bytes:
+    """
+    Generate Daily All-Guards Attendance Report Excel workbook (.xlsx) for any chosen calendar date.
+    """
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Daily Attendance Report"
+
+    header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+    sub_fill = PatternFill(start_color="EFF6FF", end_color="EFF6FF", fill_type="solid")
+    col_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    title_font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+    meta_font = Font(name="Calibri", size=10, bold=True, color="1E3A8A")
+    col_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    cell_font = Font(name="Calibri", size=10, color="0F172A")
+    thin_border = Border(
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
+    )
+
+    formatted_date = str(report_data.get("formatted_date") or report_data.get("report_date") or "")
+    summary = report_data.get("summary") or {}
+    items = report_data.get("items") or []
+
+    ws.merge_cells("A1:J1")
+    ws["A1"] = f"CORPSEC PAYROLL — DAILY ALL-GUARDS ATTENDANCE REPORT ({formatted_date})"
+    ws["A1"].fill = header_fill
+    ws["A1"].font = title_font
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 28
+
+    ws.merge_cells("A2:J2")
+    ws["A2"] = (
+        f"Total Active Guards: {summary.get('total_guards', 0)}   |   "
+        f"Clocked In / Present: {summary.get('present_count', 0)}   |   "
+        f"Late: {summary.get('late_count', 0)}   |   "
+        f"On Approved Leave: {summary.get('on_leave_count', 0)}   |   "
+        f"Off Duty: {summary.get('off_day_count', 0)}   |   "
+        f"Absent / Not Clocked In: {summary.get('absent_or_pending_count', 0)}   |   "
+        f"Attendance Rate: {summary.get('attendance_rate_pct', 0)}%"
+    )
+    ws["A2"].fill = sub_fill
+    ws["A2"].font = meta_font
+    ws["A2"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[2].height = 22
+
+    headers = [
+        "Emp No",
+        "Guard Name",
+        "Client Site",
+        "Assigned Shift",
+        "Clock-In (EAT)",
+        "Clock-Out (EAT)",
+        "Regular Hrs",
+        "Overtime Hrs",
+        "Status",
+        "Remarks / Details",
+    ]
+    for col_i, h in enumerate(headers, start=1):
+        c = ws.cell(row=4, column=col_i, value=h)
+        c.fill = col_fill
+        c.font = col_font
+        c.border = thin_border
+        c.alignment = Alignment(horizontal="right" if col_i in (7, 8) else "left", vertical="center")
+
+    ws.row_dimensions[4].height = 22
+    ws.freeze_panes = "A5"
+
+    for row_item in items:
+        row_vals = [
+            row_item.get("employee_number", ""),
+            row_item.get("full_name", ""),
+            row_item.get("site_name", ""),
+            row_item.get("shift_name", ""),
+            row_item.get("clock_in_eat") or "—",
+            row_item.get("clock_out_eat") or "—",
+            round(float(row_item.get("regular_hours") or 0.0), 2),
+            round(float(row_item.get("overtime_hours") or 0.0), 2),
+            row_item.get("status_label") or row_item.get("attendance_status") or "",
+            row_item.get("remarks") or "",
+        ]
+        ws.append(row_vals)
+        r_idx = ws.max_row
+        for col_i in range(1, len(headers) + 1):
+            c = ws.cell(row=r_idx, column=col_i)
+            c.font = cell_font
+            c.border = thin_border
+            if col_i in (7, 8):
+                c.number_format = "0.00"
+                c.alignment = Alignment(horizontal="right", vertical="center")
+
+    for col in ws.columns:
+        max_len = max(len(str(cell.value or "")) for cell in col)
+        col_letter = get_column_letter(col[0].column)
+        ws.column_dimensions[col_letter].width = min(max(max_len + 4, 14), 45)
+
+    daily_buf = io.BytesIO()
+    wb.save(daily_buf)
+    daily_buf.seek(0)
+    return daily_buf.getvalue()

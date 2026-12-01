@@ -23,7 +23,7 @@ from application.backend.app.models.leave import LeaveRequest
 from application.backend.app.models.incident import Incident
 from application.backend.app.models.user import User
 from application.backend.app.models.audit import AuditLog
-from application.backend.app.models.off_day import GuardOffDaySchedule
+from application.backend.app.models.off_day import GuardOffDaySchedule, OffDayRequest
 from application.backend.app.schemas.off_day import GuardOffDayScheduleResponse
 from application.backend.app.schemas.guard_portal import (
     GuardDashboardResponse, GuardHomeResponse, GuardTodayShift, ShiftInfoResponse, ClockInStatusResponse,
@@ -236,7 +236,23 @@ def get_guard_portal_dashboard(
     ).order_by(GuardOffDaySchedule.off_date.asc()).all()
 
     scheduled_dates = [s.off_date for s in month_schedules]
-    is_today_off = (today in scheduled_dates)
+    active_leave_today = db.query(LeaveRequest).filter(
+        LeaveRequest.guard_id == guard.id,
+        LeaveRequest.status == "APPROVED",
+        LeaveRequest.start_date <= today,
+        LeaveRequest.end_date >= today,
+    ).first()
+    active_off_req_today = db.query(OffDayRequest).filter(
+        OffDayRequest.guard_id == guard.id,
+        OffDayRequest.status == "APPROVED",
+        OffDayRequest.start_date <= today,
+        OffDayRequest.end_date >= today,
+    ).first()
+
+    is_scheduled_off = (today in scheduled_dates)
+    is_today_off = bool(is_scheduled_off or active_off_req_today)
+    off_day_source = "SCHEDULED" if is_scheduled_off else ("APPROVED_REQUEST" if active_off_req_today else None)
+    is_on_leave_today = bool(active_leave_today)
 
     off_days_sup_name = None
     off_days_notes = None
@@ -297,10 +313,26 @@ def get_guard_portal_dashboard(
     clocked_in = bool(active_att or (today_att and today_att.actual_clock_in and not today_att.actual_clock_out))
     morning_block = None if clocked_in else get_night_shift_morning_block_reason(db, guard.id, now_local, candidate_shift)
 
-    if is_today_off and not clocked_in:
-        # Today is a designated mandatory scheduled off-day set by supervisor
+    if is_on_leave_today and not clocked_in:
         today_shift = GuardTodayShift(
-            site_name="Supervisor Scheduled Off Day",
+            site_name=f"Approved Leave ({active_leave_today.leave_type})",
+            shift_name=f"On Leave ({active_leave_today.start_date} to {active_leave_today.end_date})",
+            shift_id=None,
+            start_time="--:--",
+            end_time="--:--",
+            supervisor_name=off_days_sup_name or "Management",
+            is_clocked_in=False,
+            is_scheduled=False,
+            attendance_id=today_att.id if today_att else None,
+            site_id=None,
+            site_latitude=None,
+            site_longitude=None,
+            geofence_radius=200.0
+        )
+    elif is_today_off and not clocked_in:
+        # Today is a designated scheduled or approved off-day
+        today_shift = GuardTodayShift(
+            site_name="Approved / Scheduled Off Day" if active_off_req_today else "Supervisor Scheduled Off Day",
             shift_name="Mandatory Day Off (Rest Day)",
             shift_id=None,
             start_time="--:--",
@@ -451,7 +483,11 @@ def get_guard_portal_dashboard(
         off_days_month_name=today.strftime("%B %Y"),
         off_days_supervisor_name=off_days_sup_name,
         off_days_notes=off_days_notes,
-        is_today_off=is_today_off
+        is_today_off=is_today_off,
+        off_day_source=off_day_source,
+        is_on_leave_today=is_on_leave_today,
+        active_leave_type=active_leave_today.leave_type if active_leave_today else None,
+        active_leave_end_date=active_leave_today.end_date if active_leave_today else None,
     )
 
 

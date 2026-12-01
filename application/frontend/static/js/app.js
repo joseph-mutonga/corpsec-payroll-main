@@ -2437,16 +2437,33 @@ function renderGuardPayrollHistoryRows(records) {
   }).join('');
 }
 
-function renderGuardLeaveHistoryRows(records) {
+function renderGuardLeaveHistoryRows(records, guardName = '') {
   if (!records || records.length === 0) {
-    return '<tr><td colspan="6" style="text-align:center; padding:24px; color:#64748B;">No leave or off-day requests recorded in the database.</td></tr>';
+    return '<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748B;">No leave or off-day requests recorded in the database.</td></tr>';
   }
+  const safeName = String(guardName || 'Guard').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   return records.map(l => {
     const start = l.start_date ? String(l.start_date).substring(0, 10) : '—';
     const end = l.end_date ? String(l.end_date).substring(0, 10) : start;
     let badgeBg = '#FEF3C7'; let badgeColor = '#92400E';
     if (l.status === 'APPROVED') { badgeBg = '#DCFCE7'; badgeColor = '#166534'; }
     else if (l.status === 'REJECTED') { badgeBg = '#FEE2E2'; badgeColor = '#991B1B'; }
+    else if (l.status === 'CANCELLED') { badgeBg = '#F1F5F9'; badgeColor = '#475569'; }
+
+    let actionCell = '<span style="color:#94A3B8; font-size:11px;">—</span>';
+    if (l.status === 'APPROVED') {
+      actionCell = `<button type="button" class="btn btn-secondary" style="padding:3px 9px; font-size:11px; background:#FEF2F2; color:#B91C1C; border-color:#FCA5A5; font-weight:700;" onclick="cancelApprovedLeave(${l.id}, '${safeName}', '${start}', '${end}')">🚫 Cancel Leave &amp; Allow Clock-In</button>`;
+    } else if (l.status === 'PENDING') {
+      actionCell = `
+        <div style="display:flex; gap:4px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" style="padding:3px 8px; font-size:11px;" onclick="updateLeaveStatus(${l.id}, 'APPROVED')">✅ Approve</button>
+          <button type="button" class="btn btn-secondary" style="padding:3px 8px; font-size:11px; background:#EF4444; color:#FFF; border-color:#EF4444;" onclick="updateLeaveStatus(${l.id}, 'REJECTED')">❌ Reject</button>
+        </div>
+      `;
+    } else if (l.status === 'CANCELLED') {
+      actionCell = '<span style="font-size:11px; color:#475569; font-weight:700;">🚫 Cancelled</span>';
+    }
+
     return `
       <tr>
         <td style="font-weight:700; color:#0F172A;">${escapeHtml(l.leave_type || 'Annual Leave')}</td>
@@ -2459,6 +2476,7 @@ function renderGuardLeaveHistoryRows(records) {
           </span>
         </td>
         <td style="color:#64748B;">${escapeHtml(l.comments || l.reason || '—')}</td>
+        <td>${actionCell}</td>
       </tr>
     `;
   }).join('');
@@ -2869,10 +2887,11 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
               <th>DURATION</th>
               <th>STATUS</th>
               <th>REMARKS / APPROVAL</th>
+              <th>ACTION</th>
             </tr>
           </thead>
           <tbody>
-            ${renderGuardLeaveHistoryRows(leaveRecords)}
+            ${renderGuardLeaveHistoryRows(leaveRecords, g.full_name)}
           </tbody>
         </table>
       </div>
@@ -5065,6 +5084,7 @@ function closeAnomaliesModal() {
 }
 
 let currentPayrollRecordsCache = [];
+let cachedPayrollPeriodsList = [];
 
 async function loadPayrollReview(targetPeriodId = null) {
   if (isFinancialRestrictedUser()) {
@@ -5074,6 +5094,7 @@ async function loadPayrollReview(targetPeriodId = null) {
   try {
     const res = await apiFetch('/payroll/periods');
     const periods = await res.json();
+    cachedPayrollPeriodsList = Array.isArray(periods) ? periods : [];
     const tbody = document.getElementById('payroll-review-body');
     if (!periods.length) {
       if (tbody) tbody.innerHTML = `<tr><td colspan="17" style="text-align:center; padding:20px; color:#64748B;">No payroll calculation records found. Click 'Run Payroll' to calculate.</td></tr>`;
@@ -5312,7 +5333,9 @@ async function triggerPayrollCalculation() {
 
     const calcRes = await apiFetch(`/payroll/${periodId}/calculate`, { method: 'POST' });
     if (calcRes.ok) {
-      showToast(`Payroll calculation completed for period #${periodId}!`, 'success');
+      const calcData = await calcRes.json().catch(() => ({}));
+      const pLabel = calcData.period_name || `period #${periodId}`;
+      showToast(`Payroll calculation completed for ${pLabel}!`, 'success');
       loadPayrollReview(periodId);
     } else {
       const err = await calcRes.json();
@@ -6072,11 +6095,141 @@ async function loadAnalyticsData(selectedPeriodId = null) {
     // 5. Statutory Downloads Dropdowns
     populateAnalyticsDownloadSelectors(data.periods, data.guards);
 
+    // 6. Daily All-Guards Attendance Report
+    if (typeof loadDailyAttendanceReport === 'function') {
+      loadDailyAttendanceReport();
+    }
+
   } catch (err) {
     console.error('loadAnalyticsData error:', err);
     showToast('Analytics error: ' + err.message, 'danger');
   }
 }
+
+function _getTodayEatDateStr() {
+  const now = new Date();
+  const eatMs = now.getTime() + (now.getTimezoneOffset() + 180) * 60000;
+  const eat = new Date(eatMs);
+  const y = eat.getFullYear();
+  const m = String(eat.getMonth() + 1).padStart(2, '0');
+  const d = String(eat.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function setDailyAttReportToday() {
+  const el = document.getElementById('daily-att-report-date');
+  if (el) el.value = _getTodayEatDateStr();
+  loadDailyAttendanceReport();
+}
+
+function shiftDailyAttReportDate(deltaDays) {
+  const el = document.getElementById('daily-att-report-date');
+  const baseStr = (el && el.value) ? el.value : _getTodayEatDateStr();
+  const parts = baseStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1));
+  dt.setUTCDate(dt.getUTCDate() + Number(deltaDays || 0));
+  if (el) el.value = dt.toISOString().slice(0, 10);
+  loadDailyAttendanceReport();
+}
+
+function _getDailyAttQueryParams() {
+  const dateEl = document.getElementById('daily-att-report-date');
+  if (dateEl && !dateEl.value) dateEl.value = _getTodayEatDateStr();
+  const reportDate = (dateEl && dateEl.value) ? dateEl.value : _getTodayEatDateStr();
+  const siteId = document.getElementById('daily-att-report-site')?.value || '';
+  const statusFilter = document.getElementById('daily-att-report-status')?.value || 'ALL';
+  const params = new URLSearchParams({ report_date: reportDate });
+  if (siteId) params.set('site_id', siteId);
+  if (statusFilter && statusFilter !== 'ALL') params.set('status_filter', statusFilter);
+  return { reportDate, params };
+}
+
+async function loadDailyAttendanceReport() {
+  const tbody = document.getElementById('daily-att-report-table-body');
+  if (!tbody) return;
+  const { reportDate, params } = _getDailyAttQueryParams();
+
+  try {
+    const res = await apiFetch(`/reports/daily-attendance?${params.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+
+    const sub = document.getElementById('daily-att-report-subtitle');
+    if (sub) {
+      sub.innerText = `Showing ${data.items?.length || 0} guard(s) for ${data.formatted_date || reportDate} • Generated ${data.generated_at_eat || ''}`;
+    }
+
+    const s = data.summary || {};
+    const setKpi = (id, val) => { const e = document.getElementById(id); if (e) e.innerText = val; };
+    setKpi('daily-att-kpi-total', s.total_guards ?? 0);
+    setKpi('daily-att-kpi-present', s.present_count ?? 0);
+    setKpi('daily-att-kpi-late', s.late_count ?? 0);
+    setKpi('daily-att-kpi-leave', s.on_leave_count ?? 0);
+    setKpi('daily-att-kpi-off', s.off_day_count ?? 0);
+    setKpi('daily-att-kpi-absent', s.absent_or_pending_count ?? 0);
+    setKpi('daily-att-kpi-rate', `${s.attendance_rate_pct ?? 0}%`);
+
+    const siteSel = document.getElementById('daily-att-report-site');
+    if (siteSel && Array.isArray(data.sites)) {
+      const prev = siteSel.value;
+      siteSel.innerHTML = '<option value="">All Client Sites</option>' +
+        data.sites.map(st => `<option value="${st.id}">${escapeHtml(st.site_name)}</option>`).join('');
+      if (prev) siteSel.value = prev;
+    }
+
+    const items = data.items || [];
+    if (!items.length) {
+      tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:24px; color:#64748B;">No guards match the selected date and filters.</td></tr>';
+      return;
+    }
+
+    const badgeMap = {
+      PRESENT: 'background:#DCFCE7; color:#166534;',
+      ON_DUTY: 'background:#DBEAFE; color:#1D4ED8;',
+      LATE: 'background:#FEF3C7; color:#92400E;',
+      ON_LEAVE: 'background:#E0E7FF; color:#3730A3;',
+      OFF_DAY: 'background:#F1F5F9; color:#334155;',
+      ABSENT: 'background:#FEE2E2; color:#991B1B;',
+      NOT_CLOCKED_IN: 'background:#FFF7ED; color:#9A3412;',
+    };
+
+    tbody.innerHTML = items.map(it => {
+      const badgeStyle = badgeMap[it.attendance_status] || 'background:#F1F5F9; color:#334155;';
+      return `
+        <tr>
+          <td><strong>${escapeHtml(it.employee_number)}</strong></td>
+          <td>${escapeHtml(it.full_name)}</td>
+          <td>${escapeHtml(it.site_name || 'Unassigned')}</td>
+          <td style="font-size:12px;">${escapeHtml(it.shift_name || '—')}</td>
+          <td>${escapeHtml(it.clock_in_eat || '—')}</td>
+          <td>${escapeHtml(it.clock_out_eat || '—')}</td>
+          <td>${Number(it.regular_hours || 0).toFixed(1)} / ${Number(it.overtime_hours || 0).toFixed(1)} hrs</td>
+          <td><span class="badge" style="${badgeStyle} font-weight:700;">${escapeHtml(it.status_label || it.attendance_status)}</span></td>
+          <td style="font-size:12px; color:#475569; max-width:240px;">${escapeHtml(it.remarks || '')}</td>
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    console.error('loadDailyAttendanceReport error:', err);
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:24px; color:#DC2626;">Error loading daily attendance report: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+async function downloadDailyAttendanceExcel() {
+  const { reportDate, params } = _getDailyAttQueryParams();
+  await downloadAuthenticatedFile(`/reports/daily-attendance/export-excel?${params.toString()}`, `Daily_Guard_Attendance_Report_${reportDate}.xlsx`);
+}
+
+async function downloadDailyAttendanceCsv() {
+  const { reportDate, params } = _getDailyAttQueryParams();
+  await downloadAuthenticatedFile(`/reports/daily-attendance/export-csv?${params.toString()}`, `Daily_Guard_Attendance_Report_${reportDate}.csv`);
+}
+
+window.loadDailyAttendanceReport = loadDailyAttendanceReport;
+window.shiftDailyAttReportDate = shiftDailyAttReportDate;
+window.setDailyAttReportToday = setDailyAttReportToday;
+window.downloadDailyAttendanceExcel = downloadDailyAttendanceExcel;
+window.downloadDailyAttendanceCsv = downloadDailyAttendanceCsv;
 
 function renderAnalyticsMonthlyTrend(trendData) {
   const container = document.getElementById('reports-bar-chart-container');
@@ -6376,29 +6529,94 @@ function handleGlobalSearch(query) {
   }
 }
 
-async function getLatestPeriodId() {
-  try {
-    const res = await apiFetch('/payroll/periods');
-    const periods = await res.json();
-    if (periods && periods.length > 0) {
-      const targetP = periods.find(p => p.month === 8 && p.year === 2026);
-      return targetP ? targetP.id : periods[0].id;
+/* Run Payroll Confirmation Modal & Calculation */
+const PAYROLL_MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+];
+
+function onConfirmPayrollMonthChange() {
+  const monthSel = document.getElementById('confirm-payroll-month');
+  const yearSel = document.getElementById('confirm-payroll-year');
+  const labelEl = document.getElementById('confirm-payroll-period-label');
+  const statusEl = document.getElementById('confirm-payroll-period-status');
+  const confirmBtn = document.getElementById('btn-confirm-payroll-run');
+
+  const month = parseInt(monthSel?.value, 10) || (new Date().getMonth() + 1);
+  const year = parseInt(yearSel?.value, 10) || new Date().getFullYear();
+  const monthName = PAYROLL_MONTH_NAMES[month - 1] || `Month ${month}`;
+  const fullLabel = `${monthName} ${year}`;
+
+  if (labelEl) labelEl.innerText = fullLabel;
+
+  const existing = (cachedPayrollPeriodsList || []).find(
+    p => Number(p.year) === year && Number(p.month) === month
+  );
+  const isLocked = Boolean(existing && (existing.status === 'CONFIRMED' || existing.status === 'CLOSED'));
+
+  if (statusEl) {
+    if (isLocked) {
+      statusEl.style.color = '#DC2626';
+      statusEl.innerText = `⚠️ ${existing.period_name} is ${existing.status} and locked from recalculation.`;
+    } else if (existing) {
+      statusEl.style.color = '#1D4ED8';
+      statusEl.innerText = `Existing period: ${existing.period_name} (${existing.status}) — ready to calculate/recalculate.`;
+    } else {
+      statusEl.style.color = '#059669';
+      statusEl.innerText = `New month selected (${fullLabel}) — period will be initialized automatically on run.`;
     }
-  } catch (err) {
-    console.error('getLatestPeriodId error:', err);
   }
-  return 1;
+  if (confirmBtn && !confirmBtn.innerText.includes('Calculating')) {
+    confirmBtn.disabled = isLocked;
+  }
 }
 
-/* Run Payroll Confirmation Modal & Calculation */
-function openRunPayrollModal() {
-  const user = getLoggedInUser();
-  if (user && (user.role || '').toUpperCase() === 'SUPERVISOR') {
+async function openRunPayrollModal() {
+  if (isFinancialRestrictedUser()) {
     if (typeof showToast === 'function') showToast('Access Denied: Payroll is restricted to Admin & HR.', 'danger');
     return;
   }
   const modal = document.getElementById('modal-confirm-payroll');
   if (modal) modal.style.display = 'flex';
+
+  try {
+    const res = await apiFetch('/payroll/periods');
+    if (res.ok) {
+      const periods = await res.json();
+      if (Array.isArray(periods)) cachedPayrollPeriodsList = periods;
+    }
+  } catch (_) { }
+
+  const engineSelect = document.getElementById('payroll-period-select');
+  const selectedPeriodId = engineSelect && engineSelect.value ? engineSelect.value : null;
+  let targetPeriod = selectedPeriodId
+    ? (cachedPayrollPeriodsList || []).find(p => String(p.id) === String(selectedPeriodId))
+    : null;
+  if (!targetPeriod) {
+    targetPeriod = (cachedPayrollPeriodsList || []).find(p => p.status === 'DRAFT' || p.status === 'CALCULATED')
+      || (cachedPayrollPeriodsList || [])[0]
+      || null;
+  }
+
+  const now = new Date();
+  const targetYear = targetPeriod ? Number(targetPeriod.year) : now.getFullYear();
+  const targetMonth = targetPeriod ? Number(targetPeriod.month) : (now.getMonth() + 1);
+
+  const yearSel = document.getElementById('confirm-payroll-year');
+  const monthSel = document.getElementById('confirm-payroll-month');
+  if (yearSel) {
+    if (!Array.from(yearSel.options).some(opt => Number(opt.value) === targetYear)) {
+      const opt = document.createElement('option');
+      opt.value = String(targetYear);
+      opt.text = String(targetYear);
+      yearSel.appendChild(opt);
+    }
+    yearSel.value = String(targetYear);
+  }
+  if (monthSel) {
+    monthSel.value = String(targetMonth);
+  }
+  onConfirmPayrollMonthChange();
 }
 
 function closeRunPayrollModal() {
@@ -6415,7 +6633,27 @@ async function executePayrollRunConfirmed() {
   }
 
   try {
-    const periodId = await getLatestPeriodId();
+    const monthVal = parseInt(document.getElementById('confirm-payroll-month')?.value, 10);
+    const yearVal = parseInt(document.getElementById('confirm-payroll-year')?.value, 10);
+
+    let periodId = null;
+    let periodLabel = '';
+    if (monthVal >= 1 && monthVal <= 12 && yearVal >= 2020) {
+      const ensureRes = await apiFetch('/payroll/periods/ensure', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year: yearVal, month: monthVal })
+      });
+      const ensureData = await ensureRes.json().catch(() => ({}));
+      if (!ensureRes.ok) {
+        throw new Error(ensureData.detail || 'Could not initialize selected payroll month');
+      }
+      periodId = ensureData.id;
+      periodLabel = ensureData.period_name || `${PAYROLL_MONTH_NAMES[monthVal - 1]} ${yearVal}`;
+    } else {
+      periodId = await getLatestPeriodId();
+    }
+
     const res = await apiFetch(`/payroll/${periodId}/calculate`, { method: 'POST' });
 
     if (res.ok) {
@@ -6423,11 +6661,16 @@ async function executePayrollRunConfirmed() {
       const gross = data.total_gross_payroll || 0;
       const count = data.total_employees || cachedGuards.filter(g => g.status === 'ACTIVE').length || 0;
       const formatted = 'KES ' + gross.toLocaleString();
+      const resolvedLabel = data.period_name || periodLabel || `Period #${periodId}`;
 
-      showToast(`Payroll calculated successfully for ${count} active guards! Total: ${formatted}`, 'success');
-      loadPayrollReview();
+      showToast(`Payroll calculated successfully for ${resolvedLabel} (${count} active guards)! Total: ${formatted}`, 'success');
+      await loadPayrollReview(periodId);
+      const paymentsPanel = document.getElementById('panel-payments');
+      if (typeof loadPayments === 'function' && paymentsPanel && paymentsPanel.style.display !== 'none') {
+        await loadPayments(periodId);
+      }
     } else {
-      const errData = await res.json();
+      const errData = await res.json().catch(() => ({}));
       showToast('Payroll calculation error: ' + (errData.detail || 'Error'), 'danger');
     }
   } catch (err) {
@@ -6535,6 +6778,7 @@ window.closeSearchModal = closeSearchModal;
 window.handleGlobalSearch = handleGlobalSearch;
 window.openRunPayrollModal = openRunPayrollModal;
 window.closeRunPayrollModal = closeRunPayrollModal;
+window.onConfirmPayrollMonthChange = onConfirmPayrollMonthChange;
 window.executePayrollRunConfirmed = executePayrollRunConfirmed;
 window.openImportCsvModal = openImportCsvModal;
 window.closeImportCsvModal = closeImportCsvModal;
@@ -7121,8 +7365,8 @@ async function loadAdminLeave() {
     // Update notifications
     updateAdminNotifications();
 
-    // Render Table
-    renderAdminLeaveTable();
+    // Sync filter pill styling and render Leave Requests table
+    filterAdminLeave(currentLeaveFilter || 'ALL');
 
     // Update Dashboard leave metric card & widget
     const dashLeaveMetric = document.getElementById('metric-leave-pending-count');
@@ -7160,8 +7404,11 @@ async function loadAdminLeave() {
       }
     }
 
-    // Load Unpaid Leave Deductions Queue
+    // Load Unpaid Leave Deductions Queue & Approved Off-Day Cancellation Controls
     loadUnpaidLeaveDeductions();
+    if (typeof loadAdminOffDaysManagement === 'function') {
+      loadAdminOffDaysManagement();
+    }
   } catch (err) {
     console.error('Error loading leave requests:', err);
   }
@@ -7279,11 +7526,13 @@ function filterAdminLeave(filterType) {
   const btnPending = document.getElementById('leave-filter-pending');
   const btnApproved = document.getElementById('leave-filter-approved');
   const btnRejected = document.getElementById('leave-filter-rejected');
+  const btnCancelled = document.getElementById('leave-filter-cancelled');
 
   if (btnAll) btnAll.className = filterType === 'ALL' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnPending) btnPending.className = filterType === 'PENDING' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnApproved) btnApproved.className = filterType === 'APPROVED' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnRejected) btnRejected.className = filterType === 'REJECTED' ? 'btn btn-primary' : 'btn btn-secondary';
+  if (btnCancelled) btnCancelled.className = filterType === 'CANCELLED' ? 'btn btn-primary' : 'btn btn-secondary';
 
   renderAdminLeaveTable();
 }
@@ -7306,11 +7555,13 @@ function renderAdminLeaveTable() {
 
   filtered.forEach(req => {
     const tr = document.createElement('tr');
+    const safeGuardName = String(req.guard_name || 'Guard').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
     let badgeClass = 'badge-warning';
     if (req.status === 'PENDING') badgeClass = 'badge-pending';
     if (req.status === 'APPROVED') badgeClass = 'badge-active';
     if (req.status === 'REJECTED') badgeClass = 'badge-danger';
+    if (req.status === 'CANCELLED') badgeClass = 'badge-secondary';
 
     let actionButtons = '';
     if (req.status === 'PENDING') {
@@ -7319,26 +7570,164 @@ function renderAdminLeaveTable() {
         <button class="btn btn-secondary" style="padding:4px 10px; font-size:11px; background:#EF4444; color:white; border-color:#EF4444;" onclick="updateLeaveStatus(${req.id}, 'REJECTED')">❌ Reject</button>
       `;
     } else if (req.status === 'APPROVED') {
-      actionButtons = `<span style="font-size:12px; color:#059669; font-weight:700;">✅ Approved</span>`;
+      actionButtons = `
+        <button class="btn btn-secondary" style="padding:4px 10px; font-size:11px; background:#FEF2F2; color:#B91C1C; border-color:#FCA5A5; font-weight:700;" onclick="cancelApprovedLeave(${req.id}, '${safeGuardName}', '${req.start_date}', '${req.end_date}')">🚫 Cancel Leave &amp; Allow Clock-In</button>
+      `;
+    } else if (req.status === 'CANCELLED') {
+      actionButtons = `<span style="font-size:12px; color:#475569; font-weight:700;">🚫 Cancelled (Clock-In Active)</span>`;
     } else {
       actionButtons = `<span style="font-size:12px; color:#DC2626; font-weight:700;">❌ Rejected</span>`;
     }
 
     tr.innerHTML = `
       <td><strong style="font-family:monospace; color:#2563EB;">#LV-${req.id}</strong></td>
-      <td><strong>${req.guard_name}</strong> <br><span style="font-size:11px; color:#64748B;">(${req.guard_employee_number})</span></td>
-      <td>${req.site_name}</td>
-      <td><span class="badge badge-secondary">${req.leave_type}</span></td>
+      <td><strong>${escapeHtml(req.guard_name)}</strong> <br><span style="font-size:11px; color:#64748B;">(${escapeHtml(req.guard_employee_number)})</span></td>
+      <td>${escapeHtml(req.site_name)}</td>
+      <td><span class="badge badge-secondary">${escapeHtml(req.leave_type)}</span></td>
       <td>
         <div style="font-weight:700; color:#0F172A; margin-bottom:2px;">${req.duration_days} Day${req.duration_days > 1 ? 's' : ''}</div>
         <div style="font-size:11px; color:#64748B; font-weight:500;">📅 ${req.start_date} to ${req.end_date}</div>
       </td>
-      <td style="max-width:240px; font-size:13px; color:#334155;">${req.reason || 'No reason specified'}</td>
+      <td style="max-width:240px; font-size:13px; color:#334155;">${escapeHtml(req.reason || 'No reason specified')}</td>
       <td><span class="badge ${badgeClass}">${req.status}</span></td>
-      <td><div style="display:flex; gap:6px;">${actionButtons}</div></td>
+      <td><div style="display:flex; gap:6px; flex-wrap:wrap;">${actionButtons}</div></td>
     `;
     tbody.appendChild(tr);
   });
+}
+
+async function cancelApprovedLeave(leaveId, guardName, startDate, endDate) {
+  const reason = prompt(
+    `Cancel approved leave #LV-${leaveId} for ${guardName} (${startDate} to ${endDate})?\n\nOnce cancelled, the guard can immediately clock in for shift duty. Optional cancellation note:`,
+    'Guard recalled to duty — leave cancelled'
+  );
+  if (reason === null) return;
+  try {
+    const res = await apiFetch(`/leave/${leaveId}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: reason.trim() || 'Cancelled by management' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Failed to cancel approved leave');
+    showToast(`🚫 Approved leave #LV-${leaveId} cancelled. ${guardName} can now clock in!`, 'success');
+    await loadAdminLeave();
+    const guardDetailView = document.getElementById('guard-file-detail-view');
+    if (guardDetailView && guardDetailView.style.display !== 'none' && currentViewedGuard && currentViewedGuard.id) {
+      await viewGuardFile(currentViewedGuard.id);
+    }
+  } catch (err) {
+    showToast(err.message || 'Error cancelling approved leave', 'danger');
+  }
+}
+
+async function loadAdminOffDaysManagement() {
+  const reqTbody = document.getElementById('admin-offday-requests-tbody');
+  const schedTbody = document.getElementById('admin-offday-schedules-tbody');
+  if (!reqTbody && !schedTbody) return;
+
+  try {
+    const [reqRes, schedRes] = await Promise.all([
+      apiFetch('/off-days/requests'),
+      apiFetch('/off-days/schedules')
+    ]);
+
+    if (reqTbody && reqRes.ok) {
+      const reqs = await reqRes.json();
+      if (!reqs.length) {
+        reqTbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:16px; color:#64748B;">No off-day requests found.</td></tr>';
+      } else {
+        reqTbody.innerHTML = reqs.map(r => {
+          const safeName = String(r.guard_name || 'Guard').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          const relievers = (r.reliever_assignments || []).map(a => `${a.reliever_guard_name} (${a.shift_date})`).join(', ') || '—';
+          let actHtml = '<span style="font-size:11px; color:#64748B;">—</span>';
+          if (r.status === 'PENDING_REVIEW') {
+            actHtml = `
+              <button class="btn btn-primary" style="padding:3px 8px; font-size:11px;" onclick="openApproveOffDayModal(${r.id})">✅ Approve</button>
+              <button class="btn btn-secondary" style="padding:3px 8px; font-size:11px; background:#EF4444; color:#FFF; border-color:#EF4444;" onclick="rejectOffDayRequest(${r.id})">❌ Reject</button>
+            `;
+          } else if (r.status === 'APPROVED') {
+            actHtml = `<button class="btn btn-secondary" style="padding:4px 10px; font-size:11px; background:#FEF2F2; color:#B91C1C; border-color:#FCA5A5; font-weight:700;" onclick="cancelOffDayRequestRecord(${r.id}, '${safeName}')">🚫 Cancel Off &amp; Allow Clock-In</button>`;
+          } else if (r.status === 'CANCELLED') {
+            actHtml = '<span style="font-size:11px; color:#475569; font-weight:700;">🚫 Cancelled</span>';
+          }
+          const stBg = r.status === 'APPROVED' ? 'badge-active' : (r.status === 'CANCELLED' ? 'badge-secondary' : (r.status === 'REJECTED' ? 'badge-danger' : 'badge-pending'));
+          return `
+            <tr>
+              <td><strong>#OD-${r.id}</strong></td>
+              <td><strong>${escapeHtml(r.guard_name || 'Guard')}</strong></td>
+              <td>📅 ${r.start_date} to ${r.end_date}</td>
+              <td>${r.days_count} day(s)</td>
+              <td style="font-size:12px;">${escapeHtml(relievers)}</td>
+              <td><span class="badge ${stBg}">${escapeHtml(r.status)}</span></td>
+              <td><div style="display:flex; gap:6px; flex-wrap:wrap;">${actHtml}</div></td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    if (schedTbody && schedRes.ok) {
+      const scheds = await schedRes.json();
+      if (!scheds.length) {
+        schedTbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:16px; color:#64748B;">No scheduled off-days found.</td></tr>';
+      } else {
+        schedTbody.innerHTML = scheds.map(s => {
+          const safeName = String(s.guard_name || 'Guard').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          return `
+            <tr>
+              <td><strong>${escapeHtml(s.guard_name)}</strong> <span style="font-size:11px; color:#64748B;">(${escapeHtml(s.guard_employee_number)})</span></td>
+              <td>${escapeHtml(s.site_name)}</td>
+              <td><strong>📅 ${escapeHtml(s.off_date)}</strong></td>
+              <td>${escapeHtml(s.supervisor_name)}</td>
+              <td style="font-size:12px; color:#475569;">${escapeHtml(s.notes)}</td>
+              <td>
+                <button class="btn btn-secondary" style="padding:4px 10px; font-size:11px; background:#FEF2F2; color:#B91C1C; border-color:#FCA5A5; font-weight:700;" onclick="cancelScheduledOffDayRecord(${s.id}, '${safeName}', '${s.off_date}')">🚫 Cancel Off &amp; Allow Clock-In</button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+  } catch (err) {
+    console.error('loadAdminOffDaysManagement error:', err);
+  }
+}
+
+async function cancelOffDayRequestRecord(requestId, guardName) {
+  const reason = prompt(`Cancel approved off-day request #OD-${requestId} for ${guardName} so they can clock in?\nOptional note:`, 'Off-day cancelled — guard recalled to duty');
+  if (reason === null) return;
+  try {
+    const res = await apiFetch(`/off-days/requests/${requestId}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: reason.trim() || 'Cancelled by management' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Failed to cancel off-day request');
+    showToast(`🚫 Approved off-day #OD-${requestId} cancelled. ${guardName} can now clock in!`, 'success');
+    await loadAdminOffDaysManagement();
+  } catch (err) {
+    showToast(err.message || 'Error cancelling off-day request', 'danger');
+  }
+}
+
+async function cancelScheduledOffDayRecord(scheduleId, guardName, offDate) {
+  const reason = prompt(`Cancel scheduled off-day on ${offDate} for ${guardName} so they can clock in?\nOptional note:`, 'Scheduled rest day cancelled — guard recalled to duty');
+  if (reason === null) return;
+  try {
+    const res = await apiFetch(`/off-days/schedules/${scheduleId}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: reason.trim() || 'Scheduled off-day cancelled by management' })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Failed to cancel scheduled off-day');
+    showToast(data.message || `🚫 Scheduled off-day (${offDate}) cancelled!`, 'success');
+    await loadAdminOffDaysManagement();
+  } catch (err) {
+    showToast(err.message || 'Error cancelling scheduled off-day', 'danger');
+  }
 }
 
 async function updateLeaveStatus(leaveId, newStatus) {
@@ -7351,7 +7740,11 @@ async function updateLeaveStatus(leaveId, newStatus) {
 
     if (res.ok) {
       showToast(`Leave request #${leaveId} set to ${newStatus}!`, 'success');
-      loadAdminLeave();
+      await loadAdminLeave();
+      const guardDetailView = document.getElementById('guard-file-detail-view');
+      if (guardDetailView && guardDetailView.style.display !== 'none' && currentViewedGuard && currentViewedGuard.id) {
+        await viewGuardFile(currentViewedGuard.id);
+      }
     } else {
       showToast('Failed to update leave request status.', 'danger');
     }
@@ -7458,6 +7851,10 @@ window.deleteIncidentRecord = deleteIncidentRecord;
 window.loadAdminLeave = loadAdminLeave;
 window.filterAdminLeave = filterAdminLeave;
 window.updateLeaveStatus = updateLeaveStatus;
+window.cancelApprovedLeave = cancelApprovedLeave;
+window.loadAdminOffDaysManagement = loadAdminOffDaysManagement;
+window.cancelOffDayRequestRecord = cancelOffDayRequestRecord;
+window.cancelScheduledOffDayRecord = cancelScheduledOffDayRecord;
 
 // -------------------------------------------------------------
 // STATUTORY TAX & PARAMETERS MANAGEMENT

@@ -33,7 +33,7 @@
     html.is-admin-host #login-brand-subtitle { display: none !important; }
     html.is-admin-host #login-brand-subtitle-mgmt { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261201_v27" defer></script>
+  <script src="/static/js/app.js?v=20261201_v31" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -3177,6 +3177,109 @@
 
         </div>
 
+        <!-- 2.5 Daily All-Guards Attendance Report Section -->
+        <div class="report-card" id="daily-attendance-report-card" style="margin-top:24px;">
+          <div class="report-card-header"
+            style="flex-wrap:wrap; gap:12px; border-bottom:1px solid #E2E8F0; padding-bottom:14px;">
+            <div>
+              <h3 class="report-card-title" style="font-size:18px;">📅 Daily All-Guards Attendance Report</h3>
+              <p class="report-card-subtitle" id="daily-att-report-subtitle">
+                Generate, inspect, and export daily shift attendance across all active guards for any date.
+              </p>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary" style="padding:6px 10px; font-size:12px;"
+                onclick="shiftDailyAttReportDate(-1)" title="Previous Day">◀ Prev</button>
+              <input type="date" id="daily-att-report-date" class="form-control"
+                style="padding:6px 10px; font-size:12px; font-weight:700; width:auto;"
+                onchange="loadDailyAttendanceReport()">
+              <button type="button" class="btn btn-secondary" style="padding:6px 10px; font-size:12px;"
+                onclick="setDailyAttReportToday()" title="Jump to Today">Today</button>
+              <button type="button" class="btn btn-secondary" style="padding:6px 10px; font-size:12px;"
+                onclick="shiftDailyAttReportDate(1)" title="Next Day">Next ▶</button>
+              <select id="daily-att-report-site" class="form-control"
+                style="padding:6px 10px; font-size:12px; min-width:150px; width:auto;"
+                onchange="loadDailyAttendanceReport()">
+                <option value="">All Client Sites</option>
+              </select>
+              <select id="daily-att-report-status" class="form-control"
+                style="padding:6px 10px; font-size:12px; min-width:140px; width:auto;"
+                onchange="loadDailyAttendanceReport()">
+                <option value="ALL">All Statuses</option>
+                <option value="ON_DUTY">On Duty (Clocked In)</option>
+                <option value="PRESENT">Present (Completed)</option>
+                <option value="LATE">Late</option>
+                <option value="ON_LEAVE">On Approved Leave</option>
+                <option value="OFF_DAY">Off Duty</option>
+                <option value="ABSENT">Absent</option>
+                <option value="NOT_CLOCKED_IN">Not Clocked In</option>
+              </select>
+              <button type="button" class="btn btn-primary" style="padding:6px 12px; font-size:12px; font-weight:700;"
+                onclick="loadDailyAttendanceReport()">🔄 Generate</button>
+              <button type="button" class="btn btn-secondary"
+                style="padding:6px 12px; font-size:12px; font-weight:700; background:#ECFDF5; border-color:#A7F3D0; color:#065F46;"
+                onclick="downloadDailyAttendanceExcel()">📊 Download Excel</button>
+              <button type="button" class="btn btn-secondary" style="padding:6px 12px; font-size:12px; font-weight:700;"
+                onclick="downloadDailyAttendanceCsv()">📄 CSV</button>
+            </div>
+          </div>
+
+          <div
+            style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:12px; padding:14px 0; border-bottom:1px solid #F1F5F9;">
+            <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:10px 14px;">
+              <div style="font-size:11px; font-weight:700; color:#64748B;">ACTIVE GUARDS</div>
+              <div id="daily-att-kpi-total" style="font-size:20px; font-weight:800; color:#0F172A;">0</div>
+            </div>
+            <div style="background:#ECFDF5; border:1px solid #A7F3D0; border-radius:10px; padding:10px 14px;">
+              <div style="font-size:11px; font-weight:700; color:#047857;">PRESENT / CLOCKED IN</div>
+              <div id="daily-att-kpi-present" style="font-size:20px; font-weight:800; color:#065F46;">0</div>
+            </div>
+            <div style="background:#FFFBEB; border:1px solid #FDE68A; border-radius:10px; padding:10px 14px;">
+              <div style="font-size:11px; font-weight:700; color:#B45309;">LATE ARRIVALS</div>
+              <div id="daily-att-kpi-late" style="font-size:20px; font-weight:800; color:#92400E;">0</div>
+            </div>
+            <div style="background:#EFF6FF; border:1px solid #BFDBFE; border-radius:10px; padding:10px 14px;">
+              <div style="font-size:11px; font-weight:700; color:#1D4ED8;">ON APPROVED LEAVE</div>
+              <div id="daily-att-kpi-leave" style="font-size:20px; font-weight:800; color:#1E40AF;">0</div>
+            </div>
+            <div style="background:#F1F5F9; border:1px solid #CBD5E1; border-radius:10px; padding:10px 14px;">
+              <div style="font-size:11px; font-weight:700; color:#475569;">OFF DUTY</div>
+              <div id="daily-att-kpi-off" style="font-size:20px; font-weight:800; color:#334155;">0</div>
+            </div>
+            <div style="background:#FEF2F2; border:1px solid #FECACA; border-radius:10px; padding:10px 14px;">
+              <div style="font-size:11px; font-weight:700; color:#B91C1C;">ABSENT / PENDING</div>
+              <div id="daily-att-kpi-absent" style="font-size:20px; font-weight:800; color:#991B1B;">0</div>
+            </div>
+            <div style="background:#EEF2FF; border:1px solid #C7D2FE; border-radius:10px; padding:10px 14px;">
+              <div style="font-size:11px; font-weight:700; color:#4338CA;">ATTENDANCE RATE</div>
+              <div id="daily-att-kpi-rate" style="font-size:20px; font-weight:800; color:#312E81;">0%</div>
+            </div>
+          </div>
+
+          <div class="table-container" style="box-shadow:none; margin-top:12px; max-height:420px; overflow-y:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Emp No</th>
+                  <th>Guard Name</th>
+                  <th>Client Site</th>
+                  <th>Shift</th>
+                  <th>Clock-In (EAT)</th>
+                  <th>Clock-Out (EAT)</th>
+                  <th>Hrs (Reg / OT)</th>
+                  <th>Status</th>
+                  <th>Remarks</th>
+                </tr>
+              </thead>
+              <tbody id="daily-att-report-table-body">
+                <tr>
+                  <td colspan="9" style="text-align:center; padding:24px; color:#64748B;">Loading daily attendance report...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- 3. Statutory Downloads & P9 Returns Section -->
         <div style="margin-top:28px;">
           <div
@@ -5373,15 +5476,17 @@
         </div>
 
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-          <div style="display:flex; gap:10px;">
-            <button class="btn btn-secondary" id="leave-filter-all" onclick="filterAdminLeave('ALL')">All
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-primary" id="leave-filter-all" onclick="filterAdminLeave('ALL')">All
               Requests</button>
-            <button class="btn btn-primary" id="leave-filter-pending" onclick="filterAdminLeave('PENDING')">⚠️ Pending
+            <button class="btn btn-secondary" id="leave-filter-pending" onclick="filterAdminLeave('PENDING')">⚠️ Pending
               Only</button>
             <button class="btn btn-secondary" id="leave-filter-approved" onclick="filterAdminLeave('APPROVED')">✅
               Approved</button>
             <button class="btn btn-secondary" id="leave-filter-rejected" onclick="filterAdminLeave('REJECTED')">❌
               Rejected</button>
+            <button class="btn btn-secondary" id="leave-filter-cancelled" onclick="filterAdminLeave('CANCELLED')">🚫
+              Cancelled</button>
           </div>
           <button class="btn btn-secondary" onclick="loadAdminLeave()">🔄 Refresh Leave Requests</button>
         </div>
@@ -5407,6 +5512,59 @@
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <!-- Off-Day Cancellation & Duty Restoration Card -->
+        <div id="offdays-cancel-management-card"
+          style="background:#FFF; border:1px solid #CBD5E1; border-radius:12px; padding:16px 20px; margin-top:24px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+            <div>
+              <h3 style="font-size:15px; font-weight:800; color:#0F172A; margin:0;">📅 Approved &amp; Scheduled Off-Days (Cancel to Allow Clock-In)</h3>
+              <p style="font-size:12px; color:#64748B; margin:2px 0 0 0;">
+                Cancel any approved off-day request or scheduled rest day below so the guard can immediately clock in for shift duty.
+              </p>
+            </div>
+            <button type="button" class="btn btn-secondary" onclick="loadAdminOffDaysManagement()">🔄 Refresh Off-Days</button>
+          </div>
+
+          <div style="font-size:12px; font-weight:700; color:#334155; margin:8px 0 6px 0;">Off-Day Requests</div>
+          <div class="table-container" style="box-shadow:none; border:1px solid #E2E8F0; margin-bottom:16px;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Req ID</th>
+                  <th>Guard</th>
+                  <th>Off Dates</th>
+                  <th>Days</th>
+                  <th>Relievers</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="admin-offday-requests-tbody">
+                <tr><td colspan="7" style="text-align:center; padding:16px; color:#64748B;">Loading off-day requests...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="font-size:12px; font-weight:700; color:#334155; margin:8px 0 6px 0;">Scheduled Monthly Rest / Off-Days</div>
+          <div class="table-container" style="box-shadow:none; border:1px solid #E2E8F0; max-height:320px; overflow-y:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Guard</th>
+                  <th>Site</th>
+                  <th>Scheduled Off Date</th>
+                  <th>Assigned By</th>
+                  <th>Notes</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="admin-offday-schedules-tbody">
+                <tr><td colspan="6" style="text-align:center; padding:16px; color:#64748B;">Loading scheduled off-days...</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <!-- Unpaid Leave Payroll Deductions Review Queue Card -->
@@ -7776,9 +7934,43 @@
       </div>
       <div style="margin-bottom:20px;">
         <p style="font-size:14px; color:#334155; line-height:1.5;">
-          You are about to execute full statutory payroll calculation for <strong>September 2026</strong> across active
-          guards.
+          You are about to execute full statutory payroll calculation for
+          <strong id="confirm-payroll-period-label">Selected Month</strong> across active guards.
         </p>
+        <div
+          style="background:#EFF6FF; border:1px solid #BFDBFE; border-radius:12px; padding:12px 14px; margin-top:12px;">
+          <label
+            style="font-size:11px; font-weight:800; color:#1E40AF; display:block; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.4px;">
+            📅 Select Payroll Month &amp; Year to Calculate
+          </label>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <select id="confirm-payroll-month" class="form-control" style="flex:2; min-width:150px; font-weight:700;"
+              onchange="onConfirmPayrollMonthChange()">
+              <option value="1">January</option>
+              <option value="2">February</option>
+              <option value="3">March</option>
+              <option value="4">April</option>
+              <option value="5">May</option>
+              <option value="6">June</option>
+              <option value="7">July</option>
+              <option value="8">August</option>
+              <option value="9">September</option>
+              <option value="10">October</option>
+              <option value="11">November</option>
+              <option value="12">December</option>
+            </select>
+            <select id="confirm-payroll-year" class="form-control" style="flex:1; min-width:95px; font-weight:700;"
+              onchange="onConfirmPayrollMonthChange()">
+              <option value="2025">2025</option>
+              <option value="2026" selected>2026</option>
+              <option value="2027">2027</option>
+              <option value="2028">2028</option>
+            </select>
+          </div>
+          <div id="confirm-payroll-period-status" style="font-size:11px; font-weight:700; color:#1D4ED8; margin-top:6px;">
+            Checking selected payroll period...
+          </div>
+        </div>
         <div
           style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:14px; padding:14px; margin-top:12px; font-size:12px; color:#475569;">
           <div>● Applies NSSF 6% + SHIF 2.75% + Housing Levy 1.5%</div>

@@ -178,3 +178,52 @@ def test_mpesa_payment_schedule_excel(client, calculated_period):
 
     wb = openpyxl.load_workbook(io.BytesIO(excel_resp.content))
     assert "M-Pesa Payment Schedule" in wb.sheetnames
+
+
+def test_ensure_payroll_period_for_selected_month(client):
+    headers = get_admin_headers(client)
+
+    # Ensure November 2026 period (creates if absent, returns existing if already created)
+    res_nov = client.post(
+        "/api/v1/payroll/periods/ensure",
+        json={"year": 2026, "month": 11},
+        headers=headers,
+    )
+    assert res_nov.status_code == 200, res_nov.text
+    nov_data = res_nov.json()
+    assert nov_data["year"] == 2026
+    assert nov_data["month"] == 11
+    assert nov_data["period_name"] == "November 2026"
+
+    # Idempotent on repeat call
+    res_nov_2 = client.post(
+        "/api/v1/payroll/periods/ensure",
+        json={"year": 2026, "month": 11},
+        headers=headers,
+    )
+    assert res_nov_2.status_code == 200
+    assert res_nov_2.json()["id"] == nov_data["id"]
+
+    # Calculate payroll for November 2026 directly
+    calc_res = client.post(f"/api/v1/payroll/{nov_data['id']}/calculate", headers=headers)
+    assert calc_res.status_code == 200, calc_res.text
+    assert calc_res.json()["period_name"] == "November 2026"
+
+
+def test_payroll_modal_dynamic_month_selection_ui(client):
+    html_res = client.get("/")
+    assert html_res.status_code == 200
+    html = html_res.text
+    assert 'id="confirm-payroll-period-label"' in html
+    assert 'id="confirm-payroll-month"' in html
+    assert 'id="confirm-payroll-year"' in html
+    assert 'id="confirm-payroll-period-status"' in html
+    assert "September 2026</strong> across active" not in html
+
+    js_res = client.get("/static/js/app.js")
+    assert js_res.status_code == 200
+    js = js_res.text
+    assert "onConfirmPayrollMonthChange" in js
+    assert "/payroll/periods/ensure" in js
+    assert "p.month === 8 && p.year === 2026" not in js
+    assert "&& currentTab === 'payments'" not in js

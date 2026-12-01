@@ -1,19 +1,28 @@
 import io
 import csv
+from datetime import datetime, date
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Response, status, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func
 
 from application.backend.app.api.deps import get_db, require_admin, require_admin_or_hr, get_current_user
+from application.backend.app.core.timezone import today_eat, now_eat
 from application.backend.app.models.payroll import PayrollPeriod, PayrollRecord
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
+from application.backend.app.models.shift import Shift
 from application.backend.app.models.attendance import Attendance
+from application.backend.app.models.leave import LeaveRequest
+from application.backend.app.models.off_day import OffDayRequest, GuardOffDaySchedule
+from application.backend.app.models.roster import RosterAssignment
 from application.backend.app.models.user import User
 from application.backend.app.models.audit import AuditLog
 from application.backend.app.services.p9_service import build_p9_data, generate_p9_pdf
-from application.backend.app.services.excel_service import generate_statutory_payroll_template_excel
+from application.backend.app.services.excel_service import (
+    generate_statutory_payroll_template_excel,
+    generate_daily_attendance_excel,
+)
 
 router = APIRouter(prefix="/reports", tags=["Statutory Reports"])
 
@@ -577,5 +586,256 @@ def export_statutory_payroll_excel(
     return Response(
         content=excel_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+
+def _build_daily_attendance_report(
+    db: Session,
+    target_date: date,
+    site_id: Optional[int] = None,
+    status_filter: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Assemble full daily attendance roster & summary across all active guards for a given date."""
+    today = today_eat()
+
+    guard_q = (
+        db.query(Guard)
+        .options(joinedload(Guard.site), joinedload(Guard.shift), joinedload(Guard.supervisor))
+        .filter(Guard.status == "ACTIVE")
+    )
+    if site_id is not None:
+        guard_q = guard_q.filter(Guard.primary_site_id == site_id)
+    guards = guard_q.order_by(Guard.employee_number.asc()).all()
+
+    att_rows = db.query(Attendance).options(joinedload(Attendance.site), joinedload(Attendance.shift)).filter(
+        Attendance.shift_date == target_date
+    ).all()
+    att_by_guard = {a.guard_id: a for a in att_rows}
+
+    leaves = db.query(LeaveRequest).filter(
+        LeaveRequest.status == "APPROVED",
+        LeaveRequest.start_date <= target_date,
+        LeaveRequest.end_date >= target_date,
+    ).all()
+    leave_by_guard = {lv.guard_id: lv for lv in leaves}
+
+    off_reqs = db.query(OffDayRequest).filter(
+        OffDayRequest.status == "APPROVED",
+        OffDayRequest.start_date <= target_date,
+        OffDayRequest.end_date >= target_date,
+    ).all()
+    off_req_by_guard = {o.guard_id: o for o in off_reqs}
+
+    sched_offs = db.query(GuardOffDaySchedule).filter(GuardOffDaySchedule.off_date == target_date).all()
+    sched_off_by_guard = {s.guard_id: s for s in sched_offs}
+
+    roster_rows = (
+        db.query(RosterAssignment)
+        .options(joinedload(RosterAssignment.site), joinedload(RosterAssignment.shift))
+        .filter(RosterAssignment.shift_date == target_date)
+        .all()
+    )
+    roster_by_guard = {r.guard_id: r for r in roster_rows}
+
+    present_count = 0
+    on_duty_count = 0
+    completed_count = 0
+    late_count = 0
+    on_leave_count = 0
+    off_day_count = 0
+    absent_or_pending_count = 0
+
+    all_items: List[Dict[str, Any]] = []
+    for g in guards:
+        att = att_by_guard.get(g.id)
+        lv = leave_by_guard.get(g.id)
+        off_r = off_req_by_guard.get(g.id)
+        sched_off = sched_off_by_guard.get(g.id)
+        roster = roster_by_guard.get(g.id)
+
+        site_obj = (att.site if att and att.site else None) or (roster.site if roster and roster.site else None) or g.site
+        shift_obj = (att.shift if att and att.shift else None) or (roster.shift if roster and roster.shift else None) or g.shift
+
+        site_name = site_obj.site_name if site_obj else "Unassigned"
+        shift_name = (
+            f"{shift_obj.name} ({shift_obj.start_time}-{shift_obj.end_time})"
+            if shift_obj
+            else "Unassigned"
+        )
+
+        clock_in_eat = att.actual_clock_in.strftime("%H:%M") if (att and att.actual_clock_in) else None
+        clock_out_eat = att.actual_clock_out.strftime("%H:%M") if (att and att.actual_clock_out) else None
+        reg_hrs = round(float(att.regular_hours or 0.0), 2) if att else 0.0
+        ot_hrs = round(float(att.overtime_hours or 0.0), 2) if att else 0.0
+        is_late = bool(att and (att.status == "LATE" or getattr(att, "lateness_status", None) == "LATE"))
+
+        if att and (att.actual_clock_in is not None or att.status in ("PRESENT", "LATE", "OVERTIME")):
+            present_count += 1
+            if is_late:
+                late_count += 1
+            if att.actual_clock_in and not att.actual_clock_out:
+                on_duty_count += 1
+                att_status = "LATE" if is_late else "ON_DUTY"
+                status_label = "LATE (On Duty)" if is_late else "ON DUTY (Clocked In)"
+            else:
+                completed_count += 1
+                att_status = "LATE" if is_late else "PRESENT"
+                status_label = "LATE (Completed)" if is_late else "PRESENT (Completed)"
+            remarks = att.notes or ("Verified shift attendance" if not is_late else "Clocked in past grace window")
+        elif lv:
+            on_leave_count += 1
+            att_status = "ON_LEAVE"
+            status_label = f"ON LEAVE ({lv.leave_type})"
+            remarks = f"Approved {lv.leave_type}: {lv.start_date} to {lv.end_date}"
+        elif sched_off or off_r or (att and att.status == "OFF") or (roster and getattr(roster, "is_override", False) and roster.site_id is None):
+            off_day_count += 1
+            att_status = "OFF_DAY"
+            status_label = "OFF DUTY"
+            if sched_off:
+                remarks = f"Scheduled off-day ({sched_off.notes or 'Monthly rest day'})"
+            elif off_r:
+                remarks = f"Approved off-day ({off_r.start_date} to {off_r.end_date})"
+            else:
+                remarks = (att.notes if att and att.notes else "Off duty / rest day")
+        elif target_date < today or (att and att.status == "ABSENT"):
+            absent_or_pending_count += 1
+            att_status = "ABSENT"
+            status_label = "ABSENT"
+            remarks = (att.notes if att and att.notes else "No clock-in logged for shift date")
+        else:
+            absent_or_pending_count += 1
+            att_status = "NOT_CLOCKED_IN"
+            status_label = "NOT CLOCKED IN"
+            remarks = "Awaiting clock-in for today"
+
+        all_items.append({
+            "guard_id": g.id,
+            "employee_number": g.employee_number,
+            "full_name": g.full_name,
+            "phone": g.phone or "",
+            "site_id": site_obj.id if site_obj else g.primary_site_id,
+            "site_name": site_name,
+            "shift_name": shift_name,
+            "clock_in_eat": clock_in_eat,
+            "clock_out_eat": clock_out_eat,
+            "regular_hours": reg_hrs,
+            "overtime_hours": ot_hrs,
+            "is_late": is_late,
+            "attendance_status": att_status,
+            "status_label": status_label,
+            "remarks": remarks,
+        })
+
+    expected_on_duty = max(len(guards) - on_leave_count - off_day_count, 0)
+    attendance_rate = round((present_count / expected_on_duty) * 100.0, 1) if expected_on_duty > 0 else 0.0
+
+    filtered_items = all_items
+    if status_filter and status_filter.strip().upper() not in ("", "ALL"):
+        sf = status_filter.strip().upper()
+        filtered_items = [it for it in all_items if it["attendance_status"] == sf]
+
+    sites_list = [{"id": s.id, "site_name": s.site_name} for s in db.query(Site).order_by(Site.site_name.asc()).all()]
+
+    return {
+        "report_date": target_date.isoformat(),
+        "formatted_date": target_date.strftime("%a, %d %b %Y"),
+        "generated_at_eat": now_eat().strftime("%Y-%m-%d %H:%M EAT"),
+        "summary": {
+            "total_guards": len(guards),
+            "present_count": present_count,
+            "on_duty_count": on_duty_count,
+            "completed_count": completed_count,
+            "late_count": late_count,
+            "on_leave_count": on_leave_count,
+            "off_day_count": off_day_count,
+            "absent_or_pending_count": absent_or_pending_count,
+            "expected_on_duty": expected_on_duty,
+            "attendance_rate_pct": attendance_rate,
+        },
+        "sites": sites_list,
+        "items": filtered_items,
+    }
+
+
+@router.get("/daily-attendance")
+def get_daily_attendance_report(
+    report_date: Optional[date] = Query(None, description="Calendar date YYYY-MM-DD (defaults to today EAT)"),
+    site_id: Optional[int] = Query(None, description="Optional Client Site ID filter"),
+    status_filter: Optional[str] = Query(None, description="ALL, PRESENT, ON_DUTY, LATE, ON_LEAVE, OFF_DAY, ABSENT, NOT_CLOCKED_IN"),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin_or_hr),
+):
+    """Generate the Daily All-Guards Attendance Report for Charts & Reports (Admin / HR)."""
+    target_date = report_date or today_eat()
+    return _build_daily_attendance_report(db, target_date=target_date, site_id=site_id, status_filter=status_filter)
+
+
+@router.get("/daily-attendance/export-excel")
+def export_daily_attendance_report_excel(
+    report_date: Optional[date] = Query(None, description="Calendar date YYYY-MM-DD (defaults to today EAT)"),
+    site_id: Optional[int] = Query(None),
+    status_filter: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin_or_hr),
+):
+    """Export the Daily All-Guards Attendance Report as formatted Excel (.xlsx)."""
+    target_date = report_date or today_eat()
+    report_data = _build_daily_attendance_report(db, target_date=target_date, site_id=site_id, status_filter=status_filter)
+    excel_bytes = generate_daily_attendance_excel(report_data)
+
+    db.add(AuditLog(
+        user_id=admin.id,
+        user_name=admin.email,
+        role=admin.role,
+        action="EXPORT_DAILY_ATTENDANCE_REPORT",
+        target_entity="DailyAttendanceReport",
+        target_id=target_date.isoformat(),
+        new_values=f"Exported daily attendance Excel for {target_date.isoformat()} ({len(report_data['items'])} guards)",
+        reason="Daily guard attendance Excel export",
+    ))
+    db.commit()
+
+    filename = f"Daily_Guard_Attendance_Report_{target_date.isoformat()}.xlsx"
+    return Response(
+        content=excel_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+
+@router.get("/daily-attendance/export-csv")
+def export_daily_attendance_report_csv(
+    report_date: Optional[date] = Query(None),
+    site_id: Optional[int] = Query(None),
+    status_filter: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin_or_hr),
+):
+    """Export the Daily All-Guards Attendance Report as CSV."""
+    target_date = report_date or today_eat()
+    report_data = _build_daily_attendance_report(db, target_date=target_date, site_id=site_id, status_filter=status_filter)
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Emp No", "Guard Name", "Client Site", "Assigned Shift", "Clock-In (EAT)", "Clock-Out (EAT)", "Regular Hrs", "Overtime Hrs", "Status", "Remarks"])
+    for it in report_data["items"]:
+        writer.writerow([
+            it["employee_number"],
+            it["full_name"],
+            it["site_name"],
+            it["shift_name"],
+            it["clock_in_eat"] or "—",
+            it["clock_out_eat"] or "—",
+            it["regular_hours"],
+            it["overtime_hours"],
+            it["status_label"],
+            it["remarks"],
+        ])
+
+    filename = f"Daily_Guard_Attendance_Report_{target_date.isoformat()}.csv"
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )

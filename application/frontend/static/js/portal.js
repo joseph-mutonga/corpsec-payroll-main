@@ -1946,38 +1946,61 @@ async function loadDashboard() {
     const clockBtn = document.getElementById('btn-clock-action');
     const clockStatus = document.getElementById('dash-clock-status');
 
-    if (clockBtn) clockBtn.disabled = false;
+    if (clockBtn) {
+      clockBtn.disabled = false;
+      clockBtn.style.background = '';
+      clockBtn.style.color = '';
+    }
+    if (clockStatus) {
+      clockStatus.style.background = '';
+      clockStatus.style.color = '';
+      clockStatus.style.border = '';
+    }
 
     if (shift.is_scheduled === false) {
       document.getElementById('dash-site-name').innerText = shift.site_name || 'No shift scheduled today';
-      document.getElementById('dash-shift-name').innerText = 'Day Off';
-      
+      document.getElementById('dash-shift-name').innerText = data.is_on_leave_today
+        ? (shift.shift_name || 'Approved Leave')
+        : 'Day Off';
+
       if (shift.is_clocked_in) {
         clockStatus.className = 'status-badge active';
         clockStatus.innerText = '🟢 Clocked In (Unrostered)';
         clockBtn.className = 'btn-clock clock-out';
         clockBtn.innerHTML = '🛑 Clock Out Now';
         clockBtn.onclick = handleClockOut;
+      } else if (data.is_on_leave_today) {
+        clockStatus.className = 'status-badge inactive';
+        clockStatus.style.background = '#EFF6FF';
+        clockStatus.style.color = '#1E40AF';
+        clockStatus.style.border = '1px solid #BFDBFE';
+        clockStatus.innerText = `🏖️ ON APPROVED LEAVE (${data.active_leave_type || 'Leave'} until ${data.active_leave_end_date || '—'})`;
+        clockBtn.className = 'btn-clock';
+        clockBtn.style.background = '#64748B';
+        clockBtn.style.color = '#FFFFFF';
+        clockBtn.disabled = true;
+        clockBtn.innerHTML = '🔒 Approved Leave Active (Cancel Leave to Clock In)';
+        clockBtn.onclick = () => {
+          alert(`🏖️ You are on approved ${data.active_leave_type || 'leave'} until ${data.active_leave_end_date || ''}.\n\nAdmin/HR or your Supervisor must cancel the approved leave before you can clock in.`);
+        };
       } else {
         clockStatus.className = 'status-badge inactive';
         if (data.is_today_off) {
           clockStatus.style.background = '#ECFDF5';
           clockStatus.style.color = '#065F46';
           clockStatus.style.border = '1px solid #A7F3D0';
-          clockStatus.innerText = '🏖️ TODAY IS YOUR SCHEDULED OFF DAY';
+          clockStatus.innerText = '🏖️ TODAY IS YOUR SCHEDULED / APPROVED OFF DAY';
           clockBtn.className = 'btn-clock';
           clockBtn.style.background = '#059669';
           clockBtn.style.color = '#FFFFFF';
-          clockBtn.innerHTML = '🏖️ Scheduled Off Duty (Mandatory Rest Day)';
+          clockBtn.disabled = true;
+          clockBtn.innerHTML = '🔒 Off Day Active (Cancel Off-Day to Clock In)';
           clockBtn.onclick = () => {
-            alert('🏖️ You are scheduled for a mandatory rest day today by your Field Supervisor.\n\nIf you were called in for an emergency unrostered shift, you may clock in.');
-            handleClockIn(null);
+            alert('🏖️ You have an approved/scheduled off-day today.\n\nManagement or your Supervisor must cancel the off-day before you can clock in.');
           };
         } else {
           clockStatus.innerText = '⚪ Day Off (No Shift Scheduled)';
           clockBtn.className = 'btn-clock clock-in';
-          clockBtn.style.background = '';
-          clockBtn.style.color = '';
           clockBtn.innerHTML = '▶ Clock In (Unrostered)';
           clockBtn.onclick = () => handleClockIn(null);
         }

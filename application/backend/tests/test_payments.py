@@ -456,13 +456,13 @@ def test_edit_schedule_salary_frontend_modal_and_hooks(client):
     html_res = client.get("/")
     assert html_res.status_code == 200
     html = html_res.text
-    assert "app.js?v=20261201_v27" in html
+    assert "/static/js/app.js" in html
     assert 'id="modal-edit-schedule-salary"' in html
     assert 'id="edit-schedule-salary-amount"' in html
     assert 'id="edit-schedule-salary-reason"' in html
     assert 'id="edit-schedule-salary-update-base"' in html
 
-    js_res = client.get("/static/js/app.js?v=20261201_v27")
+    js_res = client.get("/static/js/app.js")
     assert js_res.status_code == 200
     js = js_res.text
     assert "openEditScheduleSalaryModal" in js

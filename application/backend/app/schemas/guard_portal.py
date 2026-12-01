@@ -47,6 +47,10 @@ class GuardHomeResponse(BaseModel):
     off_days_supervisor_name: Optional[str] = None
     off_days_notes: Optional[str] = None
     is_today_off: bool = False
+    off_day_source: Optional[str] = None
+    is_on_leave_today: bool = False
+    active_leave_type: Optional[str] = None
+    active_leave_end_date: Optional[date] = None
 
 
 class ShiftInfoResponse(BaseModel):

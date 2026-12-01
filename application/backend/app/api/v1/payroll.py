@@ -18,7 +18,7 @@ from application.backend.app.models.salary_advance import SalaryAdvance
 from application.backend.app.models.asset import AssetDamageDeduction
 from sqlalchemy import or_, and_
 from application.backend.app.schemas.payroll import (
-    PayrollPeriodCreate, PayrollPeriodResponse, PayrollRecordResponse,
+    PayrollPeriodCreate, PayrollPeriodEnsureRequest, PayrollPeriodResponse, PayrollRecordResponse,
     PayrollCalculationSummary, PayrollErrorResponse, ResolveErrorRequest
 )
 from application.backend.app.services.payroll_engine import (
@@ -69,6 +69,50 @@ def create_payroll_period(
         reason="Created payroll calculation period"
     )
     db.add(audit_entry)
+    db.commit()
+    db.refresh(period)
+    return period
+
+
+@router.post("/periods/ensure", response_model=PayrollPeriodResponse)
+def ensure_payroll_period_for_month(
+    payload: PayrollPeriodEnsureRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin_or_hr)
+):
+    """Retrieve or create the PayrollPeriod row for any requested year/month (Admin/HR)."""
+    import calendar
+
+    existing = db.query(PayrollPeriod).filter(
+        PayrollPeriod.year == payload.year,
+        PayrollPeriod.month == payload.month
+    ).first()
+    if existing:
+        return existing
+
+    _, last_day = calendar.monthrange(payload.year, payload.month)
+    start_d = date(payload.year, payload.month, 1)
+    end_d = date(payload.year, payload.month, last_day)
+    period_name = start_d.strftime("%B %Y")
+
+    period = PayrollPeriod(
+        year=payload.year,
+        month=payload.month,
+        period_name=period_name,
+        start_date=start_d,
+        end_date=end_d,
+        status="DRAFT",
+    )
+    db.add(period)
+    db.add(AuditLog(
+        user_id=admin.id,
+        user_name=admin.email,
+        role=admin.role,
+        action="CREATE_PAYROLL_PERIOD",
+        target_entity="PayrollPeriod",
+        target_id=period_name,
+        reason=f"Auto-initialized payroll period for {period_name} on run request",
+    ))
     db.commit()
     db.refresh(period)
     return period

@@ -9,6 +9,7 @@ from application.backend.app.models.user import User, UserRole
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
 from application.backend.app.models.leave import LeaveRequest
+from application.backend.app.models.attendance import Attendance
 from application.backend.app.models.audit import AuditLog
 from application.backend.app.api.deps import require_admin, require_admin_or_supervisor, require_admin_or_hr
 
@@ -36,8 +37,12 @@ class LeaveAdminResponse(BaseModel):
 
 
 class UpdateLeaveStatusRequest(BaseModel):
-    status: str  # APPROVED, REJECTED, PENDING
+    status: str  # APPROVED, REJECTED, PENDING, CANCELLED
     comments: Optional[str] = None
+
+
+class CancelLeaveRequest(BaseModel):
+    reason: Optional[str] = None
 
 
 @router.get("/leave", response_model=List[LeaveAdminResponse])
@@ -142,8 +147,11 @@ def update_leave_request_status(
         )
 
     new_status = payload.status.upper().strip()
-    if new_status not in ["APPROVED", "REJECTED", "PENDING"]:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid status. Must be APPROVED or REJECTED.")
+    if new_status not in ["APPROVED", "REJECTED", "PENDING", "CANCELLED"]:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid status. Must be APPROVED, REJECTED, PENDING, or CANCELLED.")
+
+    if new_status == "CANCELLED":
+        return _execute_leave_cancellation(db, req, admin_user, reason=payload.comments)
 
     req.status = new_status
     req.reviewed_by = admin_user.email
@@ -225,6 +233,112 @@ def update_leave_request_status(
         comments=req.comments,
         created_at=req.created_at
     )
+
+
+def _build_leave_admin_response(db: Session, req: LeaveRequest) -> LeaveAdminResponse:
+    guard = db.query(Guard).filter(Guard.id == req.guard_id).first()
+    site_name = "Unassigned Site"
+    if guard and guard.primary_site_id:
+        site = db.query(Site).filter(Site.id == guard.primary_site_id).first()
+        if site:
+            site_name = site.site_name
+    return LeaveAdminResponse(
+        id=req.id,
+        guard_id=req.guard_id,
+        guard_name=guard.full_name if guard else "Unknown Guard",
+        guard_employee_number=guard.employee_number if guard else "CS-00000",
+        site_name=site_name,
+        leave_type=req.leave_type,
+        start_date=req.start_date,
+        end_date=req.end_date,
+        duration_days=req.duration_days,
+        reason=req.reason,
+        status=req.status,
+        reviewed_by=req.reviewed_by,
+        reviewed_at=req.reviewed_at,
+        comments=req.comments,
+        created_at=req.created_at,
+    )
+
+
+def _execute_leave_cancellation(
+    db: Session,
+    req: LeaveRequest,
+    admin_user: User,
+    reason: Optional[str] = None,
+) -> LeaveAdminResponse:
+    if req.status == "CANCELLED":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Leave request is already cancelled.")
+    if req.status not in ("APPROVED", "PENDING"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only approved or pending leave requests can be cancelled (current status: {req.status}).",
+        )
+
+    cancel_note = (reason or "").strip() or "Leave cancelled by management — guard restored to active duty for clock-in."
+    prev_status = req.status
+    req.status = "CANCELLED"
+    req.reviewed_by = admin_user.email
+    req.reviewed_at = datetime.now()
+    req.comments = f"{req.comments} | Cancelled: {cancel_note}".strip(" |") if req.comments else f"Cancelled: {cancel_note}"
+
+    # Dismiss any linked UnpaidLeaveDeduction if it was automatically created on approval
+    linked_deds = db.query(UnpaidLeaveDeduction).filter(
+        UnpaidLeaveDeduction.leave_request_id == req.id,
+        UnpaidLeaveDeduction.status.in_(["PENDING_REVIEW", "APPLIED"]),
+    ).all()
+    for ded in linked_deds:
+        ded.status = "DISMISSED"
+        ded.dismissal_reason = f"Approved leave cancelled: {cancel_note}"
+        ded.applied_by = admin_user.email
+        ded.applied_at = datetime.now()
+
+    # Clear any synthetic unpunched ON_LEAVE attendance placeholder inside the leave date range
+    db.query(Attendance).filter(
+        Attendance.guard_id == req.guard_id,
+        Attendance.shift_date >= req.start_date,
+        Attendance.shift_date <= req.end_date,
+        Attendance.status == "ON_LEAVE",
+        Attendance.actual_clock_in.is_(None),
+    ).delete(synchronize_session=False)
+
+    db.add(AuditLog(
+        user_id=admin_user.id,
+        user_name=admin_user.email,
+        role=admin_user.role,
+        action="CANCEL_APPROVED_LEAVE",
+        target_entity="LeaveRequest",
+        target_id=str(req.id),
+        old_values=f"Status: {prev_status} ({req.start_date} to {req.end_date})",
+        new_values="Status: CANCELLED (Guard clock-in restored)",
+        reason=cancel_note,
+    ))
+    db.commit()
+    db.refresh(req)
+    return _build_leave_admin_response(db, req)
+
+
+@router.post("/leave/{leave_id}/cancel", response_model=LeaveAdminResponse)
+@router.post("/leave-requests/{leave_id}/cancel", response_model=LeaveAdminResponse)
+def cancel_approved_leave_request(
+    leave_id: int,
+    payload: Optional[CancelLeaveRequest] = None,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin_or_supervisor),
+):
+    """Cancel an approved (or pending) guard leave request so the guard can immediately clock in."""
+    req = db.query(LeaveRequest).filter(LeaveRequest.id == leave_id).first()
+    if not req:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Leave request not found.")
+
+    guard = db.query(Guard).filter(Guard.id == req.guard_id).first()
+    if (admin_user.role or "").strip().upper() == UserRole.SUPERVISOR.value and guard and guard.supervisor_id != admin_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: This leave request belongs to a guard not assigned to you.",
+        )
+
+    return _execute_leave_cancellation(db, req, admin_user, reason=payload.reason if payload else None)
 
 
 @router.get("/unpaid-leave-deductions", response_model=List[UnpaidLeaveDeductionResponse])

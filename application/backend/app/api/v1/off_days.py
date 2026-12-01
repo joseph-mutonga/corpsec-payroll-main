@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from application.backend.app.api.deps import get_db, require_admin, require_admin_or_supervisor, require_operations_access, get_current_user
-from application.backend.app.models.off_day import OffDayAllowance, OffDayRequest, RelieverAssignment
+from pydantic import BaseModel
+from application.backend.app.models.off_day import OffDayAllowance, OffDayRequest, RelieverAssignment, GuardOffDaySchedule
+from application.backend.app.models.attendance import Attendance
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
 from application.backend.app.models.shift import Shift
@@ -448,4 +450,157 @@ def set_guard_off_days_schedule_alias(
 ):
     from application.backend.app.api.v1.supervisor import set_guard_off_days_schedule
     return set_guard_off_days_schedule(guard_id=guard_id, payload=payload, db=db, current_user=current_user)
+
+
+class OffDayCancelPayload(BaseModel):
+    reason: Optional[str] = None
+
+
+@router.post("/requests/{request_id}/cancel", response_model=OffDayRequestResponse)
+def cancel_off_day_request(
+    request_id: int,
+    payload: Optional[OffDayCancelPayload] = None,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin_or_supervisor),
+):
+    """Cancel an approved or pending off-day request and remove reliever/synthetic blocks so the guard can clock in."""
+    req = db.query(OffDayRequest).filter(OffDayRequest.id == request_id).first()
+    if not req:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Off-day request not found")
+
+    guard = db.query(Guard).filter(Guard.id == req.guard_id).first()
+    if (admin.role or "").strip().upper() == "SUPERVISOR" and guard and guard.supervisor_id != admin.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: This guard is not assigned to you.")
+
+    if req.status == "CANCELLED":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Off-day request is already cancelled")
+    if req.status not in ("APPROVED", "PENDING_REVIEW"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot cancel off-day request with status {req.status}")
+
+    cancel_reason = (payload.reason if payload and payload.reason else "").strip() or "Off-day cancelled by management — guard recalled to duty."
+    prev_status = req.status
+    req.status = "CANCELLED"
+    req.rejection_reason = cancel_reason
+    req.reviewed_by_user_id = admin.id
+    req.reviewed_at = datetime.now()
+
+    db.query(RelieverAssignment).filter(RelieverAssignment.off_day_request_id == req.id).delete(synchronize_session=False)
+    db.query(Attendance).filter(
+        Attendance.guard_id == req.guard_id,
+        Attendance.shift_date >= req.start_date,
+        Attendance.shift_date <= req.end_date,
+        Attendance.status == "OFF",
+        Attendance.actual_clock_in.is_(None),
+    ).delete(synchronize_session=False)
+
+    db.add(AuditLog(
+        user_id=admin.id,
+        user_name=admin.email,
+        role=admin.role,
+        action="CANCEL_OFF_DAY_REQUEST",
+        target_entity="OffDayRequest",
+        target_id=str(req.id),
+        old_values=f"Status: {prev_status} ({req.start_date} to {req.end_date})",
+        new_values="Status: CANCELLED (Guard clock-in restored)",
+        reason=cancel_reason,
+    ))
+    db.commit()
+    db.refresh(req)
+    return _build_off_day_request_response(db, req)
+
+
+@router.get("/schedules")
+def list_scheduled_off_days(
+    guard_id: Optional[int] = Query(None),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    from_date: Optional[date] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """List supervisor-scheduled rest days so Admin/HR/OpMgr/Supervisor can inspect or cancel any off date."""
+    query = db.query(GuardOffDaySchedule)
+    if (current_user.role or "").strip().upper() == "SUPERVISOR":
+        sup_guard_ids = [g[0] for g in db.query(Guard.id).filter(Guard.supervisor_id == current_user.id).all()]
+        if not sup_guard_ids:
+            return []
+        query = query.filter(GuardOffDaySchedule.guard_id.in_(sup_guard_ids))
+    if guard_id is not None:
+        query = query.filter(GuardOffDaySchedule.guard_id == guard_id)
+    if year is not None:
+        query = query.filter(GuardOffDaySchedule.year == year)
+    if month is not None:
+        query = query.filter(GuardOffDaySchedule.month == month)
+    if from_date is not None:
+        query = query.filter(GuardOffDaySchedule.off_date >= from_date)
+
+    rows = query.order_by(GuardOffDaySchedule.off_date.desc(), GuardOffDaySchedule.id.desc()).all()
+    results = []
+    for s in rows:
+        g = db.query(Guard).filter(Guard.id == s.guard_id).first()
+        site = db.query(Site).filter(Site.id == g.primary_site_id).first() if (g and g.primary_site_id) else None
+        sup = db.query(User).filter(User.id == s.supervisor_id).first() if s.supervisor_id else None
+        results.append({
+            "id": s.id,
+            "guard_id": s.guard_id,
+            "guard_name": g.full_name if g else f"Guard #{s.guard_id}",
+            "guard_employee_number": g.employee_number if g else "CS-00000",
+            "site_name": site.site_name if site else "Unassigned Site",
+            "off_date": s.off_date.isoformat(),
+            "year": s.year,
+            "month": s.month,
+            "supervisor_name": (sup.full_name or sup.email) if sup else "Supervisor",
+            "notes": s.notes or "Scheduled monthly rest day",
+        })
+    return results
+
+
+@router.delete("/schedules/{schedule_id}")
+@router.post("/schedules/{schedule_id}/cancel")
+def cancel_scheduled_off_day(
+    schedule_id: int,
+    payload: Optional[OffDayCancelPayload] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """Cancel a specific scheduled off-day date so the guard can clock in for duty."""
+    sched = db.query(GuardOffDaySchedule).filter(GuardOffDaySchedule.id == schedule_id).first()
+    if not sched:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled off-day not found")
+
+    guard = db.query(Guard).filter(Guard.id == sched.guard_id).first()
+    if (current_user.role or "").strip().upper() == "SUPERVISOR" and guard and guard.supervisor_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: This guard is not assigned to you.")
+
+    off_d = sched.off_date
+    g_id = sched.guard_id
+    cancel_reason = (payload.reason if payload and payload.reason else "").strip() or "Scheduled off-day cancelled by management — guard recalled to duty."
+
+    db.delete(sched)
+    db.query(Attendance).filter(
+        Attendance.guard_id == g_id,
+        Attendance.shift_date == off_d,
+        Attendance.status == "OFF",
+        Attendance.actual_clock_in.is_(None),
+    ).delete(synchronize_session=False)
+
+    db.add(AuditLog(
+        user_id=current_user.id,
+        user_name=current_user.email,
+        role=current_user.role,
+        action="CANCEL_SCHEDULED_OFF_DAY",
+        target_entity="GuardOffDaySchedule",
+        target_id=str(schedule_id),
+        old_values=f"Guard #{g_id} off-date {off_d}",
+        new_values="Cancelled (Guard clock-in restored)",
+        reason=cancel_reason,
+    ))
+    db.commit()
+    return {
+        "success": True,
+        "id": schedule_id,
+        "guard_id": g_id,
+        "cancelled_date": off_d.isoformat(),
+        "message": f"Cancelled scheduled off-day ({off_d.isoformat()}) for {guard.full_name if guard else f'Guard #{g_id}'}. Guard can now clock in.",
+    }
 

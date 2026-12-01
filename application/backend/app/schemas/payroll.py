@@ -11,6 +11,11 @@ class PayrollPeriodCreate(BaseModel):
     end_date: date
 
 
+class PayrollPeriodEnsureRequest(BaseModel):
+    year: int = Field(..., ge=2020, le=2100)
+    month: int = Field(..., ge=1, le=12)
+
+
 class PayrollPeriodResponse(BaseModel):
     id: int
     year: int
