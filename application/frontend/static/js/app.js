@@ -186,18 +186,24 @@ function switchRootLoginMode(mode = 'guard', event = null) {
   if (forgotContainer) forgotContainer.style.display = 'none';
   if (setPassContainer) setPassContainer.style.display = 'none';
   if (alertEl) alertEl.style.display = 'none';
+  document.documentElement.classList.remove('auth-subview');
 
   if (targetMode === 'admin') {
     if (guardWrap) guardWrap.style.display = 'none';
     if (adminForm) adminForm.style.display = 'block';
+    const mgmtLabelEl = document.getElementById('login-brand-portal-label-mgmt');
+    const mgmtSubtitleEl = document.getElementById('login-brand-subtitle-mgmt');
     if (labelEl) {
       labelEl.innerText = 'Management Portal';
       labelEl.style.background = '#F1F5F9';
       labelEl.style.color = '#475569';
     }
+    if (mgmtLabelEl) mgmtLabelEl.innerText = 'Management Portal';
     if (titleEl) titleEl.innerText = 'Log in to your account';
-    if (subtitleEl) subtitleEl.innerText = 'System Admin, HR, Staff & Supervisors';
-    document.documentElement.classList.remove('is-admin-host');
+    const mgmtSubtitleText = 'System Admin, Operational Manager, HR, Staff & Supervisors';
+    if (subtitleEl) subtitleEl.innerText = mgmtSubtitleText;
+    if (mgmtSubtitleEl) mgmtSubtitleEl.innerText = mgmtSubtitleText;
+    document.documentElement.classList.add('is-admin-host');
     const idInput = document.getElementById('unified-login-id');
     if (idInput) setTimeout(() => idInput.focus(), 40);
   } else {
@@ -455,7 +461,7 @@ async function handleUnifiedLogin(e) {
   const timeoutId = setTimeout(() => abortCtrl.abort(), 35000);
 
   try {
-    const res = await fetch(`${API_BASE}/auth/login`, {
+    const res = await fetch(`${API_BASE}/auth/login/management`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: loginId, password: password, portal: 'management' }),
@@ -566,6 +572,7 @@ function transitionToOTPScreen(email, message) {
   const otpInput = document.getElementById('unified-otp-input');
   const alertEl = document.getElementById('unified-login-alert');
 
+  document.documentElement.classList.add('auth-subview');
   if (loginForm) loginForm.style.display = 'none';
   if (otpContainer) otpContainer.style.display = 'block';
 
@@ -834,11 +841,12 @@ function completeAuthenticatedSession(data, alertEl, btnOpts = {}) {
     alertEl.style.display = 'block';
   }
 
-  setTimeout(() => {
+  setTimeout(async () => {
     const loginOverlay = document.getElementById('unified-login-overlay');
     const sidebar = document.getElementById('sidebar');
     const mainContent = document.getElementById('main-content');
     const setPassContainer = document.getElementById('unified-set-password-container');
+    document.documentElement.classList.remove('auth-subview');
     if (setPassContainer) setPassContainer.style.display = 'none';
     if (loginOverlay) loginOverlay.style.display = 'none';
     if (sidebar) sidebar.style.display = '';
@@ -846,12 +854,14 @@ function completeAuthenticatedSession(data, alertEl, btnOpts = {}) {
     if (btn) btn.disabled = false;
     if (btnText) btnText.innerText = defaultBtnLabel;
     if (btnSpinner) btnSpinner.style.display = 'none';
-    initApp();
+    await initApp(data);
+    restoreTabFromHash();
   }, 400);
 }
 
 function openSetNewPasswordView(data) {
   pendingPasswordSetup = data;
+  document.documentElement.classList.add('auth-subview');
   const loginForm = document.getElementById('unified-login-form');
   const otpContainer = document.getElementById('unified-otp-container');
   const forgotContainer = document.getElementById('unified-forgot-password-container');
@@ -969,6 +979,7 @@ async function handleSetNewPasswordSubmit(e) {
 }
 
 function openForgotPasswordView() {
+  document.documentElement.classList.add('auth-subview');
   const loginForm = document.getElementById('unified-login-form');
   const otpContainer = document.getElementById('unified-otp-container');
   const forgotContainer = document.getElementById('unified-forgot-password-container');
@@ -2192,7 +2203,14 @@ window.renderDashboardInventoryWatchlist = renderDashboardInventoryWatchlist;
 async function loadGuards() {
   try {
     const res = await apiFetch('/guards');
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.detail || `Failed to retrieve guards from database (HTTP ${res.status})`);
+    }
     const guards = await res.json();
+    if (!Array.isArray(guards)) {
+      throw new Error('Invalid guard directory payload received from server');
+    }
     cachedGuards = guards;
 
     const activeGuards = guards.filter(g => g.status === 'ACTIVE');
@@ -2292,6 +2310,10 @@ async function loadGuards() {
     renderAnalyticsSiteDistribution();
   } catch (err) {
     console.error('loadGuards error:', err);
+    const activeTbody = document.getElementById('guards-table-body');
+    if (activeTbody && (!cachedGuards || cachedGuards.length === 0)) {
+      activeTbody.innerHTML = `<tr><td colspan="10" style="text-align:center; padding:24px; color:#B91C1C;">Could not load guards from database (${escapeHtml(err.message || 'Connection error')}). <button type="button" class="btn btn-secondary" style="margin-left:8px; padding:4px 10px; font-size:12px;" onclick="loadGuards()">↻ Retry</button></td></tr>`;
+    }
   }
 }
 
@@ -3363,7 +3385,14 @@ async function loadSites() {
   try {
     loadRegions().catch(() => { });
     const res = await apiFetch('/sites');
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.detail || `Failed to load sites (HTTP ${res.status})`);
+    }
     const sites = await res.json();
+    if (!Array.isArray(sites)) {
+      throw new Error('Invalid sites response from database');
+    }
     cachedSites = sites;
     const tbody = document.getElementById('sites-table-body');
     if (tbody) {
@@ -7932,40 +7961,66 @@ async function handleEditSiteSubmit(e) {
 // --- Guard Management Updates & Incremental Employee Numbers ---
 let cachedNextEmployeeInfo = null;
 
+function computeFallbackNextEmployeeNumberFromCache() {
+  let highest = 0;
+  if (Array.isArray(cachedGuards)) {
+    cachedGuards.forEach(g => {
+      const raw = String((g && g.employee_number) || '').trim();
+      if (/^\d+$/.test(raw)) {
+        const val = parseInt(raw, 10);
+        if (!Number.isNaN(val) && val > highest && val < 1000000) {
+          highest = val;
+        }
+      }
+    });
+  }
+  return String(highest + 1).padStart(3, '0');
+}
+
 async function autoFillNextEmployeeNumber() {
   const empInput = document.getElementById('new-guard-emp-no');
   const hintText = document.getElementById('new-guard-emp-hint-text');
   const switchContainer = document.getElementById('new-guard-emp-switch-container');
   if (!empInput) return;
 
-  empInput.placeholder = 'Generating next incremental number...';
+  empInput.placeholder = 'Loading next number...';
   try {
     const res = await apiFetch('/guards/next-employee-number');
     if (res.ok) {
       const data = await res.json();
       cachedNextEmployeeInfo = data;
-      empInput.value = data.next_employee_number || '';
+      const nextNum = (data && data.next_employee_number) ? String(data.next_employee_number).trim() : '';
+      empInput.value = nextNum || computeFallbackNextEmployeeNumberFromCache();
+      empInput.placeholder = 'Auto-generated from 1 (e.g. 001)';
 
       if (hintText) {
         if (data.previous_employee_number) {
-          hintText.innerHTML = `Auto-incremented from previous: <strong>${escapeHtml(data.previous_employee_number)}</strong> → <strong>${escapeHtml(data.next_employee_number)}</strong>`;
+          hintText.innerHTML = `Auto-incremented from previous: <strong>${escapeHtml(data.previous_employee_number)}</strong> → <strong>${escapeHtml(empInput.value)}</strong>`;
         } else {
-          hintText.innerHTML = `Auto-assigned initial number: <strong>${escapeHtml(data.next_employee_number)}</strong>`;
+          hintText.innerHTML = `Auto-assigned initial number: <strong>${escapeHtml(empInput.value)}</strong>`;
         }
       }
 
       // If the auto-assigned number has an alphabetic prefix (e.g. CS-00462), offer quick switch to clean 001 sequence
       if (switchContainer) {
-        const isPureDigits = /^\d+$/.test(data.next_employee_number);
-        if (!isPureDigits) {
-          switchContainer.style.display = 'inline-block';
-        } else {
-          switchContainer.style.display = 'none';
-        }
+        const isPureDigits = /^\d+$/.test(empInput.value);
+        switchContainer.style.display = isPureDigits ? 'none' : 'inline-block';
       }
+      return;
     }
+    throw new Error(`HTTP ${res.status}`);
   } catch (err) {
-    console.warn('Could not auto-generate next employee number:', err);
+    console.warn('Could not auto-generate next employee number from API, using DB cache fallback:', err);
+    if (!cachedGuards || cachedGuards.length === 0) {
+      await loadGuards().catch(() => null);
+    }
+    const fallbackNum = computeFallbackNextEmployeeNumberFromCache();
+    empInput.value = fallbackNum;
+    empInput.placeholder = 'Auto-generated from 1 (e.g. 001)';
+    if (hintText) {
+      hintText.innerHTML = `Auto-generated number from 1: <strong>${escapeHtml(fallbackNum)}</strong>`;
+    }
+    if (switchContainer) switchContainer.style.display = 'none';
   }
 }
 
@@ -7990,31 +8045,40 @@ function usePureNumericEmpNo() {
 }
 
 async function openAddGuardModal() {
-  const [, shiftsList, supsRes] = await Promise.all([
+  const results = await Promise.allSettled([
     loadSites(),
     loadShiftDefinitions(false),
-    apiFetch('/supervisors').catch(() => null)
+    apiFetch('/supervisors').catch(() => null),
+    (!cachedGuards || cachedGuards.length === 0) ? loadGuards().catch(() => null) : Promise.resolve(),
+    autoFillNextEmployeeNumber()
   ]);
-  if (supsRes && supsRes.ok) supervisorsCache = await supsRes.json();
+
+  const shiftsList = results[1].status === 'fulfilled' ? results[1].value : null;
+  const supsRes = results[2].status === 'fulfilled' ? results[2].value : null;
+  if (supsRes && supsRes.ok) {
+    supervisorsCache = await supsRes.json().catch(() => supervisorsCache);
+  }
 
   const hideNewSal = isFinancialRestrictedUser();
   const newSalGroup = document.getElementById('new-guard-salary-group');
   if (newSalGroup) newSalGroup.style.display = hideNewSal ? 'none' : '';
   const sel = document.getElementById('new-guard-site-select');
-  if (sel && cachedSites) {
-    sel.innerHTML = '<option value="">No Assigned Site (Unassigned/Reliever)</option>' + cachedSites.map(s => hideNewSal
+  if (sel) {
+    const sitesData = Array.isArray(cachedSites) ? cachedSites : [];
+    sel.innerHTML = '<option value="">No Assigned Site (Unassigned/Reliever)</option>' + sitesData.map(s => hideNewSal
       ? `<option value="${s.id}">${escapeHtml(s.site_name)}</option>`
       : `<option value="${s.id}">${escapeHtml(s.site_name)} (Default: KES ${(s.basic_salary || 15000).toLocaleString()})</option>`
     ).join('');
   }
   const shiftSel = document.getElementById('new-guard-shift-select');
   if (shiftSel) {
+    const shiftData = (Array.isArray(shiftsList) && shiftsList.length) ? shiftsList : (Array.isArray(cachedShifts) ? cachedShifts : []);
     shiftSel.innerHTML = '<option value="">-- No Shift Assigned --</option>' +
-      (shiftsList || cachedShifts || []).map(sh => `<option value="${sh.id}">${escapeHtml(sh.name)} (${escapeHtml(sh.start_time)} - ${escapeHtml(sh.end_time)})</option>`).join('');
+      shiftData.map(sh => `<option value="${sh.id}">${escapeHtml(sh.name)} (${escapeHtml(sh.start_time)} - ${escapeHtml(sh.end_time)})</option>`).join('');
   }
   const supSel = document.getElementById('new-guard-supervisor-select');
   if (supSel) {
-    supSel.innerHTML = '<option value="">-- No Supervisor / HR Assigned --</option>' + (supervisorsCache || []).map(s => {
+    supSel.innerHTML = '<option value="">-- No Supervisor / HR Assigned --</option>' + (Array.isArray(supervisorsCache) ? supervisorsCache : []).map(s => {
       const tag = (s.role || '').toUpperCase() === 'HR' ? 'HR Manager' : 'Supervisor';
       return `<option value="${s.id}">${escapeHtml(s.full_name || s.email)} [${tag}] (${escapeHtml(s.email)})</option>`;
     }).join('');
@@ -8027,8 +8091,12 @@ async function openAddGuardModal() {
     hireDateInput.value = new Date().toISOString().split('T')[0];
   }
 
-  // Automatically fetch and fill next incremental employee number
-  await autoFillNextEmployeeNumber();
+  // Ensure Employee Number field is populated before showing modal
+  const empInput = document.getElementById('new-guard-emp-no');
+  if (empInput && !empInput.value.trim()) {
+    empInput.value = computeFallbackNextEmployeeNumberFromCache();
+    empInput.placeholder = 'Auto-generated from 1 (e.g. 001)';
+  }
 
   document.getElementById('modal-add-guard').style.display = 'flex';
 }
@@ -11458,6 +11526,31 @@ async function downloadInvoicePdf(invoiceId) {
     showToast('✅ Invoice PDF downloaded successfully!', 'success');
   } catch (err) {
     showToast(err.message || 'Failed to download invoice PDF', 'danger');
+  }
+}
+
+async function quickMarkInvoicePaid(invoiceId) {
+  try {
+    const res = await apiFetch(`/invoices/${invoiceId}/status?new_status=PAID`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Failed to mark invoice as paid');
+    showToast(data.message || 'Invoice marked as PAID', 'success');
+    await loadInvoices();
+  } catch (err) {
+    showToast(err.message || 'Failed to update invoice status', 'danger');
+  }
+}
+
+async function deleteInvoice(invoiceId) {
+  if (!confirm('Are you sure you want to permanently delete this invoice?')) return;
+  try {
+    const res = await apiFetch(`/invoices/${invoiceId}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Failed to delete invoice');
+    showToast(data.message || 'Invoice deleted successfully', 'success');
+    await loadInvoices();
+  } catch (err) {
+    showToast(err.message || 'Failed to delete invoice', 'danger');
   }
 }
 

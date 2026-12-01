@@ -23,54 +23,68 @@ function showAccessAlert(msg, kind = 'danger') {
   box.textContent = msg;
 }
 
-window.toggleActivationPw = function (inputId, btnEl) {
-  const inp = document.getElementById(inputId);
-  if (!inp) return;
-  const toShow = inp.type === 'password';
-  inp.type = toShow ? 'text' : 'password';
-  if (btnEl) btnEl.textContent = toShow ? 'Hide' : 'Show';
-};
+async function hasActiveGuardPortalSession() {
+  const existingToken = sessionStorage.getItem('guard_auth_token') || localStorage.getItem('guard_auth_token');
+  if (!existingToken) return false;
+  try {
+    const res = await fetch(`${GUARD_ACCESS_API}/auth/me`, {
+      headers: { 'Authorization': `Bearer ${existingToken}` },
+    });
+    if (!res.ok) return false;
+    const me = await res.json().catch(() => null);
+    return Boolean(me && (me.role || '').toUpperCase() === 'GUARD');
+  } catch (e) {
+    return false;
+  }
+}
 
-async function initGuardAccessVerification() {
+async function initDirectGuardPortalAccess() {
   const rawToken = extractAccessTokenFromUrl();
   const subEl = document.getElementById('ga-subtitle');
-  const infoCard = document.getElementById('ga-guard-info-card');
-  const form = document.getElementById('ga-activation-form');
   const fallback = document.getElementById('ga-fallback-actions');
 
   if (!rawToken) {
-    if (subEl) subEl.textContent = 'Activation link token missing.';
-    showAccessAlert('Invalid activation URL. Please open the full personal link sent by your supervisor.');
+    if (await hasActiveGuardPortalSession()) {
+      window.location.replace('/portal');
+      return;
+    }
+    if (subEl) subEl.textContent = 'Access link token missing.';
+    showAccessAlert('Invalid guard link. Please open the full personal link sent by your supervisor.');
     if (fallback) fallback.style.display = 'block';
     return;
   }
 
   try {
-    const res = await fetch(`${GUARD_ACCESS_API}/guard-access/verify-token`, {
+    const res = await fetch(`${GUARD_ACCESS_API}/guard-access/direct-login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: rawToken }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.valid) {
-      if (subEl) subEl.textContent = 'Unable to validate this activation link.';
-      showAccessAlert(data.detail || 'This guard activation link is invalid, expired, revoked, or already used.');
-      if (fallback) fallback.style.display = 'block';
+
+    if (res.ok && data.access_token) {
+      sessionStorage.setItem('guard_auth_token', data.access_token);
+      localStorage.setItem('guard_auth_token', data.access_token);
+      sessionStorage.setItem('guard_user', JSON.stringify(data));
+      localStorage.setItem('guard_user', JSON.stringify(data));
+
+      if (subEl) {
+        subEl.textContent = `Welcome ${data.full_name || 'Guard'}! Redirecting straight to Guard Portal...`;
+      }
+      showAccessAlert('Account ready! Opening your Guard Dashboard...', 'success');
+      window.location.replace('/portal');
       return;
     }
 
-    if (subEl) {
-      subEl.textContent = 'Verify your registered phone number and create your personal password to activate your Guard Dashboard.';
+    // If link was already consumed in this same browser and Guard Portal session is active, proceed to /portal
+    if (res.status === 410 && (await hasActiveGuardPortalSession())) {
+      window.location.replace('/portal');
+      return;
     }
-    const gName = document.getElementById('ga-guard-name');
-    const gNum = document.getElementById('ga-guard-number');
-    const gSite = document.getElementById('ga-guard-site');
-    if (gName) gName.textContent = data.guard_name || '—';
-    if (gNum) gNum.textContent = data.employee_number || '—';
-    if (gSite) gSite.textContent = `${data.site_name || 'Assigned Site'} • ${data.shift_name || 'Shift'}`;
 
-    if (infoCard) infoCard.style.display = 'block';
-    if (form) form.style.display = 'block';
+    if (subEl) subEl.textContent = 'Unable to open Guard Portal with this link.';
+    showAccessAlert(data.detail || 'This guard link is invalid, expired, revoked, or already used.');
+    if (fallback) fallback.style.display = 'block';
   } catch (err) {
     if (subEl) subEl.textContent = 'Connection error.';
     showAccessAlert('Could not connect to CorpSec server. Check your internet connection and retry.');
@@ -78,64 +92,4 @@ async function initGuardAccessVerification() {
   }
 }
 
-window.handleGuardLinkActivation = async function (event) {
-  if (event) event.preventDefault();
-  showAccessAlert(null);
-
-  const rawToken = extractAccessTokenFromUrl();
-  const phone = (document.getElementById('ga-verify-phone')?.value || '').trim();
-  const newPassword = document.getElementById('ga-new-password')?.value || '';
-  const confirmPassword = document.getElementById('ga-confirm-password')?.value || '';
-  const btn = document.getElementById('ga-submit-btn');
-
-  if (newPassword.length < 6) {
-    showAccessAlert('Password must be at least 6 characters long.');
-    return;
-  }
-  if (newPassword !== confirmPassword) {
-    showAccessAlert('New password and confirmation do not match.');
-    return;
-  }
-
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = 'Activating Account...';
-  }
-
-  try {
-    const res = await fetch(`${GUARD_ACCESS_API}/guard-access/activate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        token: rawToken,
-        phone,
-        new_password: newPassword,
-        confirm_password: confirmPassword,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.access_token) {
-      showAccessAlert(data.detail || 'Activation failed. Check your registered phone number and try again.');
-      return;
-    }
-
-    sessionStorage.setItem('guard_auth_token', data.access_token);
-    localStorage.setItem('guard_auth_token', data.access_token);
-    sessionStorage.setItem('guard_user', JSON.stringify(data));
-    localStorage.setItem('guard_user', JSON.stringify(data));
-
-    showAccessAlert('Account activated! Redirecting to your Guard Dashboard...', 'success');
-    setTimeout(() => {
-      window.location.replace('/portal');
-    }, 650);
-  } catch (err) {
-    showAccessAlert('Network error during activation. Please retry.');
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = 'Activate Account & Open Guard Portal';
-    }
-  }
-};
-
-document.addEventListener('DOMContentLoaded', initGuardAccessVerification);
+document.addEventListener('DOMContentLoaded', initDirectGuardPortalAccess);

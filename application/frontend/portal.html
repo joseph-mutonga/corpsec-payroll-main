@@ -177,6 +177,7 @@
 
       <div class="login-helper-links">
         <div style="font-size:12px; color:#64748B;">Forgot password? Contact HR or System Admin for assistance.</div>
+        <div style="margin-top:6px; font-size:12px; color:#64748B;">Management or Supervisor? <a href="/" style="color:#2563EB; font-weight:700; text-decoration:underline;">Management Sign In</a></div>
       </div>
 
       <div id="portal-login-install-wrap" class="portal-login-install" style="display:none;">
@@ -227,7 +228,7 @@
         <button type="submit" id="btn-force-pwd-submit" class="btn-submit">
           Save New Password &amp; Continue
         </button>
-        <button type="button" class="btn-secondary-outline" onclick="logoutGuard()">
+        <button type="button" class="btn-secondary-outline" onclick="logoutGuard()" hidden aria-hidden="true" style="display:none !important;">
           Sign Out
         </button>
       </form>
@@ -254,7 +255,7 @@
 
     <div class="portal-user-badge">
 
-      <button class="btn-logout" onclick="logoutGuard()">Logout</button>
+      <button class="btn-logout" onclick="logoutGuard()" hidden aria-hidden="true" style="display:none !important;">Logout</button>
 
     </div>
 
@@ -875,7 +876,7 @@
 
 
 
-      <div class="portal-card">
+      <div class="portal-card" hidden aria-hidden="true" style="display:none !important;">
 
         <button class="btn-clock clock-out" style="width:100%;" onclick="logoutGuard()">
 

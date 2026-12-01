@@ -306,3 +306,52 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
     assert 'upcoming_shifts' in ov.json()
     assert 'documents' in ov.json()
     assert 'announcements' in ov.json()
+
+
+def test_direct_guard_access_link_goes_straight_to_portal_without_verification(client, db: Session):
+    """Opening a guard access link directly exchanges the token for a Guard Portal JWT with zero verification forms."""
+    admin = _mk_user(db, "ga_direct_admin@corpsec.co.ke", UserRole.ADMIN.value, "+254788000099")
+    res_g = client.post(
+        "/api/v1/guards",
+        json={
+            "employee_number": "GA-DIRECT-1",
+            "full_name": "Direct Link Guard",
+            "national_id": "88009911",
+            "phone": "0788109911",
+            "initial_password": "AdminCreated123!",
+            "hire_date": today_eat().isoformat(),
+        },
+        headers=admin["headers"],
+    )
+    assert res_g.status_code == 201, res_g.text
+    g_data = res_g.json()
+    tok = _extract_token(g_data["access_link"]["activation_url"])
+
+    # Frontend HTML serves clean direct-redirect page without phone/password verification inputs
+    page = client.get(f"/guard-access/{tok}")
+    assert page.status_code == 200
+    assert 'id="ga-activation-form"' not in page.text
+    assert "guard-access.js" in page.text
+
+    # Single-use direct-login endpoint issues JWT immediately without phone or password input
+    direct_res = client.post("/api/v1/guard-access/direct-login", json={"token": tok})
+    assert direct_res.status_code == 200, direct_res.text
+    d_body = direct_res.json()
+    assert d_body["access_token"]
+    assert d_body["role"] == UserRole.GUARD.value
+    assert d_body["guard_id"] == g_data["id"]
+    assert d_body["must_change_password"] is False
+
+    # Token gives immediate access to Guard Portal endpoints
+    dash = client.get("/api/v1/guard-portal/dashboard", headers={"Authorization": f"Bearer {d_body['access_token']}"})
+    assert dash.status_code == 200
+
+    # Admin-created password still works on standard Guard Portal login
+    pw_login = client.post(
+        "/api/v1/auth/login/guard",
+        json={"phone": "0788109911", "password": "AdminCreated123!"},
+    )
+    assert pw_login.status_code == 200
+
+    # Single-use link cannot be replayed
+    assert client.post("/api/v1/guard-access/direct-login", json={"token": tok}).status_code == 410

@@ -17,17 +17,23 @@
   <script>
     (function () {
       var host = (window.location.hostname || '').toLowerCase();
-      var path = (window.location.pathname || '').toLowerCase();
-      if (host.indexOf('admin.') === 0 || path === '/admin' || path === '/management') {
+      var path = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') || '/';
+      var search = (window.location.search || '').toLowerCase();
+      if (host.indexOf('admin.') === 0 || path === '/admin' || path === '/management' || search.indexOf('admin=1') !== -1 || search.indexOf('mode=admin') !== -1) {
         document.documentElement.classList.add('is-admin-host');
       }
     })();
   </script>
   <style>
     html.is-admin-host #guard-root-login-container { display: none !important; }
-    html.is-admin-host #unified-login-form { display: block !important; }
+    html.is-admin-host:not(.auth-subview) #unified-login-form { display: block !important; }
+    html.is-admin-host.auth-subview #unified-login-form { display: none !important; }
+    html.is-admin-host #login-brand-portal-label { display: none !important; }
+    html.is-admin-host #login-brand-portal-label-mgmt { display: inline-block !important; }
+    html.is-admin-host #login-brand-subtitle { display: none !important; }
+    html.is-admin-host #login-brand-subtitle-mgmt { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261201_v18" defer></script>
+  <script src="/static/js/app.js?v=20261201_v20" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -46,8 +52,12 @@
           <div id="login-brand-portal-label" style="display:inline-block; font-size:11px; font-weight:700; color:#1D4ED8; background:#EFF6FF; padding:4px 10px; border-radius:999px; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:8px;">
             Guards Only
           </div>
+          <div id="login-brand-portal-label-mgmt" style="display:none; font-size:11px; font-weight:700; color:#475569; background:#F1F5F9; padding:4px 10px; border-radius:999px; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:8px;">
+            Management Portal
+          </div>
           <h1 class="login-title" id="login-brand-title">Log in to your account</h1>
           <p class="login-tagline" id="login-brand-subtitle">Sign in with your registered phone number.</p>
+          <p class="login-tagline" id="login-brand-subtitle-mgmt" style="display:none;">System Admin, Operational Manager, HR, Staff &amp; Supervisors</p>
         </div>
 
         <!-- Dynamic Alert Banner -->
@@ -7899,7 +7909,7 @@
             </div>
             <div style="position:relative; display:flex; align-items:center;">
               <input type="text" id="new-guard-emp-no" class="form-control" required
-                placeholder="Generating next number..."
+                placeholder="Auto-generated from 1 (e.g. 001)"
                 style="font-weight:700; letter-spacing:0.5px; padding-right:36px;">
               <button type="button" onclick="refreshNextEmployeeNumber()"
                 title="Recalculate next incremental employee number"

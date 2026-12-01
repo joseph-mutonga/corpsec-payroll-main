@@ -26,6 +26,7 @@ from application.backend.app.services.guard_access_service import (
     build_whatsapp_share_payload,
     compute_effective_link_status,
     compute_guard_activation_state,
+    direct_login_guard_with_token,
     issue_guard_access_link,
     revoke_guard_links,
     serialize_access_link_metadata,
@@ -162,6 +163,24 @@ def verify_guard_access_link_token(
         "is_already_activated": act_state["is_activated"],
         "requires_phone_verification": True,
     }
+
+
+@router.post("/guard-access/direct-login")
+@limiter.limit("15/1minute")
+def direct_guard_portal_login_via_link(
+    request: Request,
+    payload: VerifyTokenPayload,
+    db: Session = Depends(get_db),
+):
+    """Consume single-use guard link directly and return Guard Portal JWT without verification prompts."""
+    ip_addr = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent", "") if request.headers else None
+    return direct_login_guard_with_token(
+        db,
+        raw_token=payload.token,
+        ip_address=ip_addr,
+        user_agent=user_agent,
+    )
 
 
 @router.post("/guard-access/activate")

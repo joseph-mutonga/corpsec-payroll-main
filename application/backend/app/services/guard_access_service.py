@@ -120,10 +120,9 @@ def build_whatsapp_share_payload(guard: Guard, activation_url: Optional[str] = N
     message = (
         f"Hello {guard.full_name},\n\n"
         f"Welcome to CorpSec Security Services.\n\n"
-        f"Your personal guard account access link is ready.\n\n"
-        f"Click the link below to activate your account and access your guard dashboard:\n\n"
+        f"Your Guard Portal account has been set up for you.\n\n"
+        f"Tap the link below to open your Guard Dashboard directly:\n\n"
         f"{link_line}\n\n"
-        f"Please activate your account and create your password.\n\n"
         f"For assistance, contact your supervisor.\n\n"
         f"CorpSec Security Services."
     )
@@ -348,74 +347,33 @@ def verify_guard_access_token(db: Session, raw_token: str) -> Tuple[GuardAccessL
     return link, guard, user_acc
 
 
-def activate_guard_account_with_token(
+def _complete_guard_link_session(
     db: Session,
     *,
-    raw_token: str,
-    phone: str,
-    new_password: str,
-    confirm_password: str,
+    link: GuardAccessLink,
+    guard: Guard,
+    user_acc: Optional[User],
+    pw_hash: Optional[str] = None,
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
+    audit_reason: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """
-    Complete single-use first-time activation for a guard:
-    - Verifies token validity, active status & expiry
-    - Confirms supplied Kenyan phone matches the guard assigned to the token
-    - Saves the guard's chosen password, clears must_change_password, and records activation timestamp
-    - Marks the link USED and revokes any other pending tokens for this guard
-    - Issues a standard JWT Guard session for immediate redirect into /portal
-    """
-    if (new_password or "") != (confirm_password or ""):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Passwords do not match.")
-    if len((new_password or "").strip()) < 6:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 6 characters long.",
-        )
-
-    link, guard, user_acc = verify_guard_access_token(db, raw_token)
-
-    norm_input_phone = normalize_kenyan_phone(phone)
-    norm_guard_phone = normalize_kenyan_phone(guard.phone)
-    if norm_guard_phone:
-        if not norm_input_phone or norm_input_phone != norm_guard_phone:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Registered phone number verification failed for this activation link.",
-            )
-    else:
-        if (phone or "").strip() != (guard.phone or "").strip():
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Registered phone number verification failed for this activation link.",
-            )
-
-    # Disallow trivial password equal to guard phone number
-    norm_pw_phone = normalize_kenyan_phone(new_password)
-    if (norm_guard_phone and norm_pw_phone and norm_pw_phone == norm_guard_phone) or (
-        guard.phone and new_password.strip() == guard.phone.strip()
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="For security, please choose a password different from your phone number.",
-        )
-
+    """Activate guard account, burn single-use link, create session & return Guard Portal JWT."""
     now_dt = now_eat()
-    pw_hash = get_password_hash(new_password)
+    norm_guard_phone = normalize_kenyan_phone(guard.phone)
 
     if not user_acc:
-        # Ensure we don't duplicate an existing user with same phone/email
         variants = kenyan_phone_variants(guard.phone)
         if variants:
             user_acc = db.query(User).filter(User.phone.in_(variants), User.role == UserRole.GUARD.value).first()
         if not user_acc:
+            effective_pw_hash = pw_hash or get_password_hash(norm_guard_phone or guard.phone or secrets.token_urlsafe(16))
             candidate_email = (guard.email or f"{guard.employee_number.lower()}@corpsec.co.ke").strip().lower()
             user_acc = User(
                 full_name=guard.full_name,
                 email=candidate_email,
                 phone=norm_guard_phone or guard.phone,
-                password_hash=pw_hash,
+                password_hash=effective_pw_hash,
                 role=UserRole.GUARD.value,
                 status=UserStatus.ACTIVE.value,
                 must_change_password=False,
@@ -427,20 +385,22 @@ def activate_guard_account_with_token(
             )
             db.add(user_acc)
             db.flush()
-    else:
-        if (user_acc.role or "").upper() != UserRole.GUARD.value:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Invalid account role linked to activation link.",
-            )
-        user_acc.guard_id = guard.id
+
+    if (user_acc.role or "").upper() != UserRole.GUARD.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid account role linked to activation link.",
+        )
+
+    user_acc.guard_id = guard.id
+    if pw_hash is not None:
         user_acc.password_hash = pw_hash
-        user_acc.must_change_password = False
-        user_acc.status = UserStatus.ACTIVE.value
-        if not getattr(user_acc, "activated_at", None):
-            user_acc.activated_at = now_dt
-        user_acc.last_login = now_dt
-        user_acc.updated_at = now_dt
+    user_acc.must_change_password = False
+    user_acc.status = UserStatus.ACTIVE.value
+    if not getattr(user_acc, "activated_at", None):
+        user_acc.activated_at = now_dt
+    user_acc.last_login = now_dt
+    user_acc.updated_at = now_dt
 
     # Mark link USED (single-use) and revoke any other pending links for this guard
     link.status = LINK_STATUS_USED
@@ -480,7 +440,7 @@ def activate_guard_account_with_token(
         action="GUARD_ACCOUNT_ACTIVATED",
         target_entity="Guard",
         target_id=str(guard.id),
-        reason=f"Guard {guard.employee_number} completed self-activation via LNK-{link.id:05d}",
+        reason=audit_reason or f"Guard {guard.employee_number} accessed Guard Portal via LNK-{link.id:05d}",
         ip_address=ip_address,
     ))
 
@@ -499,10 +459,92 @@ def activate_guard_account_with_token(
         "role": user_acc.role,
         "user_id": user_acc.id,
         "guard_id": guard.id,
+        "employee_number": guard.employee_number,
         "email": user_acc.email,
         "full_name": guard.full_name,
         "session_id": session.id,
         "otp_required": False,
         "must_change_password": False,
-        "message": "Your guard account is now activated. Welcome to CorpSec Guard Portal.",
+        "message": "Your guard account is ready. Opening CorpSec Guard Portal.",
     }
+
+
+def direct_login_guard_with_token(
+    db: Session,
+    *,
+    raw_token: str,
+    ip_address: Optional[str] = None,
+    user_agent: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Activate and sign a guard straight into /portal using their personal single-use link."""
+    link, guard, user_acc = verify_guard_access_token(db, raw_token)
+    return _complete_guard_link_session(
+        db,
+        link=link,
+        guard=guard,
+        user_acc=user_acc,
+        pw_hash=None,
+        ip_address=ip_address,
+        user_agent=user_agent,
+        audit_reason=f"Guard {guard.employee_number} opened Guard Portal directly via LNK-{link.id:05d}",
+    )
+
+
+def activate_guard_account_with_token(
+    db: Session,
+    *,
+    raw_token: str,
+    phone: str,
+    new_password: str,
+    confirm_password: str,
+    ip_address: Optional[str] = None,
+    user_agent: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Complete single-use first-time activation with explicit phone confirmation & new password.
+    """
+    if (new_password or "") != (confirm_password or ""):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Passwords do not match.")
+    if len((new_password or "").strip()) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 6 characters long.",
+        )
+
+    link, guard, user_acc = verify_guard_access_token(db, raw_token)
+
+    norm_input_phone = normalize_kenyan_phone(phone)
+    norm_guard_phone = normalize_kenyan_phone(guard.phone)
+    if norm_guard_phone:
+        if not norm_input_phone or norm_input_phone != norm_guard_phone:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Registered phone number verification failed for this activation link.",
+            )
+    else:
+        if (phone or "").strip() != (guard.phone or "").strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Registered phone number verification failed for this activation link.",
+            )
+
+    # Disallow trivial password equal to guard phone number
+    norm_pw_phone = normalize_kenyan_phone(new_password)
+    if (norm_guard_phone and norm_pw_phone and norm_pw_phone == norm_guard_phone) or (
+        guard.phone and new_password.strip() == guard.phone.strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="For security, please choose a password different from your phone number.",
+        )
+
+    return _complete_guard_link_session(
+        db,
+        link=link,
+        guard=guard,
+        user_acc=user_acc,
+        pw_hash=get_password_hash(new_password),
+        ip_address=ip_address,
+        user_agent=user_agent,
+        audit_reason=f"Guard {guard.employee_number} completed self-activation via LNK-{link.id:05d}",
+    )
