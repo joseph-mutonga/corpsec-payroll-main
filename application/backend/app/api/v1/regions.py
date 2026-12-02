@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from application.backend.app.api.deps import get_db, require_admin, get_current_user
 from application.backend.app.models.region import Region
+from application.backend.app.models.site import Site
 from application.backend.app.models.user import User
 from application.backend.app.models.audit import AuditLog
 from application.backend.app.schemas.region import RegionCreate, RegionResponse
@@ -54,3 +55,47 @@ def list_regions(
 ):
     """List all configured regions."""
     return db.query(Region).order_by(Region.name.asc()).all()
+
+
+@router.delete("/{region_id}")
+def delete_region(
+    region_id: int,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    """Delete an added geographic region and detach it cleanly from any assigned sites."""
+    region = db.query(Region).filter(Region.id == region_id).first()
+    if not region:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Region not found."
+        )
+
+    region_name = region.name
+    detached_sites = (
+        db.query(Site)
+        .filter(Site.region_id == region.id)
+        .update({Site.region_id: None}, synchronize_session=False)
+    )
+
+    db.delete(region)
+    db.add(
+        AuditLog(
+            user_id=admin.id,
+            user_name=admin.email,
+            role=admin.role,
+            action="DELETE_REGION",
+            target_entity="Region",
+            target_id=str(region_id),
+            old_values=f"Deleted region '{region_name}' (detached from {detached_sites} site(s))",
+            reason="Administrative cleanup",
+        )
+    )
+    db.commit()
+
+    return {
+        "deleted": True,
+        "id": region_id,
+        "name": region_name,
+        "detached_sites": detached_sites,
+    }

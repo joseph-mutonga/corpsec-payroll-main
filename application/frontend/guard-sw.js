@@ -12,7 +12,7 @@ try {
   importScripts('/static/js/dexie.min.js', '/static/js/error-reporter.js', '/static/js/guard-db.js', '/static/js/msgpack-trajectory.js', '/static/js/sync-engine.js');
 } catch (e) {}
 
-const GUARD_SW_VERSION = '20261202_v9';
+const GUARD_SW_VERSION = '20261202_v11';
 const GUARD_SHELL_CACHE = `corpsec-guard-shell-${GUARD_SW_VERSION}`;
 const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
 const GUARD_SYNC_TAG = 'corpsec-guard-sync';
@@ -22,11 +22,13 @@ const GUARD_APP_SHELL = [
   '/portal',
   '/portal-manifest.json',
   '/static/css/portal.css?v=20261129_v1',
+  `/static/js/native-config.js?v=${GUARD_SW_VERSION}`,
   `/static/js/dexie.min.js?v=${GUARD_SW_VERSION}`,
   `/static/js/error-reporter.js?v=${GUARD_SW_VERSION}`,
   `/static/js/guard-db.js?v=${GUARD_SW_VERSION}`,
   `/static/js/msgpack-trajectory.js?v=${GUARD_SW_VERSION}`,
   `/static/js/sync-engine.js?v=${GUARD_SW_VERSION}`,
+  `/static/js/location-service.js?v=${GUARD_SW_VERSION}`,
   `/static/js/portal.js?v=${GUARD_SW_VERSION}`,
   '/static/images/guard_pwa_192.png?v=20261129_v6',
   `/static/images/guard_apple_touch_icon.png?v=${GUARD_SW_VERSION}`,
@@ -34,11 +36,13 @@ const GUARD_APP_SHELL = [
 
 const GUARD_STATIC_ASSETS = [
   '/static/css/portal.css',
+  '/static/js/native-config.js',
   '/static/js/dexie.min.js',
   '/static/js/error-reporter.js',
   '/static/js/guard-db.js',
   '/static/js/msgpack-trajectory.js',
   '/static/js/sync-engine.js',
+  '/static/js/location-service.js',
   '/static/js/portal.js',
   '/portal-manifest.json',
   '/static/images/guard_pwa_192.png',

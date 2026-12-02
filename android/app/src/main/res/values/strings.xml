@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Guard Portal</string>
+    <string name="title_activity_main">Guard Portal</string>
+    <string name="package_name">com.corpsec.guardportal</string>
+    <string name="custom_url_scheme">com.corpsec.guardportal</string>
+    <string name="capacitor_background_geolocation_notification_icon">mipmap/ic_launcher</string>
+    <string name="capacitor_background_geolocation_notification_color">#F67426</string>
+</resources>

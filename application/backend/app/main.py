@@ -86,11 +86,23 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # Enable GZip compression for HTML, CSS, JS, SVG, and JSON payloads (critical for mobile data)
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
-# Set up CORS
+# Set up CORS (ensure Capacitor native WebView origins are always permitted when explicit origins are configured)
+_NATIVE_CAPACITOR_ORIGINS = [
+    "https://localhost",
+    "capacitor://localhost",
+    "http://localhost",
+    "https://guard.corpsec.store",
+    "https://admin.corpsec.store",
+]
 if settings.BACKEND_CORS_ORIGINS:
+    _cors_origins = list(settings.BACKEND_CORS_ORIGINS)
+    if "*" not in _cors_origins:
+        for _orig in _NATIVE_CAPACITOR_ORIGINS:
+            if _orig not in _cors_origins:
+                _cors_origins.append(_orig)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.BACKEND_CORS_ORIGINS,
+        allow_origins=_cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

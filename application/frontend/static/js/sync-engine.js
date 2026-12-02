@@ -12,6 +12,13 @@
 
   var SYNC_BATCH_ENDPOINT = '/api/locations/batch';
   var FAILED_SYNC_ENDPOINT = '/api/locations/failed-sync';
+
+  function resolveEndpointUrl(path) {
+    if (rootScope.nativeConfig && typeof rootScope.nativeConfig.resolveApiUrl === 'function') {
+      return rootScope.nativeConfig.resolveApiUrl(path);
+    }
+    return path;
+  }
   var SYNC_TAG = 'sync-locations';
   var MAX_BATCH_SIZE = 100;
   var MAX_RETRY_ATTEMPTS = 5;
@@ -149,7 +156,7 @@
       var unreported = failedRows.filter(function (r) { return r && !r.failedReported; });
       if (!unreported.length) return 0;
 
-      var res = await fetch(FAILED_SYNC_ENDPOINT, {
+      var res = await fetch(resolveEndpointUrl(FAILED_SYNC_ENDPOINT), {
         method: 'POST',
         headers: {
           'Authorization': 'Bearer ' + token,
@@ -179,6 +186,9 @@
   }
 
   async function registerBackgroundLocationSync() {
+    if (rootScope.nativeConfig && typeof rootScope.nativeConfig.isNative === 'function' && rootScope.nativeConfig.isNative()) {
+      return { registered: false, fallback: 'native_shell' };
+    }
     try {
       if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
         return { registered: false, fallback: 'online_event' };
@@ -257,7 +267,7 @@
         try {
           encoded = await compressLocationBatchPayload(batch);
           var reqHeaders = Object.assign({ 'Authorization': 'Bearer ' + token }, encoded.headers);
-          var res = await fetch(SYNC_BATCH_ENDPOINT, {
+          var res = await fetch(resolveEndpointUrl(SYNC_BATCH_ENDPOINT), {
             method: 'POST',
             headers: reqHeaders,
             body: encoded.body,

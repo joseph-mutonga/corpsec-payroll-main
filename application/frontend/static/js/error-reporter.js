@@ -36,12 +36,27 @@
       }
     } catch (e) {}
 
+    var nativeMeta = {};
+    try {
+      if (rootScope.__corpsecNativeDeviceInfo && typeof rootScope.__corpsecNativeDeviceInfo === 'object') {
+        nativeMeta = rootScope.__corpsecNativeDeviceInfo;
+      } else if (typeof localStorage !== 'undefined') {
+        var rawNat = localStorage.getItem('guard_native_device_info_v1');
+        if (rawNat) nativeMeta = JSON.parse(rawNat) || {};
+      }
+    } catch (e) {}
+
     return {
       userAgent: nav.userAgent || null,
       platform: nav.platform || null,
       language: nav.language || null,
       onLine: typeof nav.onLine === 'boolean' ? nav.onLine : null,
       standalone: standalone,
+      nativePlatform: Boolean(rootScope.Capacitor && typeof rootScope.Capacitor.isNativePlatform === 'function' && rootScope.Capacitor.isNativePlatform()),
+      deviceModel: nativeMeta.model || null,
+      manufacturer: nativeMeta.manufacturer || null,
+      androidSdk: nativeMeta.androidSdk || nativeMeta.sdkInt || null,
+      androidRelease: nativeMeta.androidRelease || null,
       hardwareConcurrency: nav.hardwareConcurrency || null,
       deviceMemory: nav.deviceMemory || null,
       screen: scr.width && scr.height ? (scr.width + 'x' + scr.height) : null,
@@ -103,13 +118,20 @@
     return null;
   }
 
+  function resolveTelemetryEndpoint() {
+    if (rootScope.nativeConfig && typeof rootScope.nativeConfig.resolveApiUrl === 'function') {
+      return rootScope.nativeConfig.resolveApiUrl(CLIENT_ERRORS_ENDPOINT);
+    }
+    return CLIENT_ERRORS_ENDPOINT;
+  }
+
   async function postTelemetryBatch(events, token) {
     if (typeof fetch !== 'function' || !events || events.length === 0) return false;
     var headers = { 'Content-Type': 'application/json' };
     var tok = resolveAuthToken(token);
     if (tok) headers['Authorization'] = 'Bearer ' + tok;
     try {
-      var res = await fetch(CLIENT_ERRORS_ENDPOINT, {
+      var res = await fetch(resolveTelemetryEndpoint(), {
         method: 'POST',
         headers: headers,
         body: JSON.stringify({ events: events }),

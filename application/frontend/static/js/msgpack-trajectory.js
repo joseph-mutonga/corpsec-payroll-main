@@ -17,8 +17,10 @@
     AUTO_2MIN: 5,
     EVENT_GEOFENCE: 6,
     EVENT_MOTION: 7,
+    native: 8,
+    pwa: 9,
   };
-  var CODE_TO_SOURCE = ['AUTO_30MIN', 'CLOCK_IN', 'CLOCK_OUT', 'GAP_BACKFILL', 'STATIONARY', 'AUTO_2MIN', 'EVENT_GEOFENCE', 'EVENT_MOTION'];
+  var CODE_TO_SOURCE = ['AUTO_30MIN', 'CLOCK_IN', 'CLOCK_OUT', 'GAP_BACKFILL', 'STATIONARY', 'AUTO_2MIN', 'EVENT_GEOFENCE', 'EVENT_MOTION', 'native', 'pwa'];
 
   function roundCoord6(val) {
     var num = Number(val);

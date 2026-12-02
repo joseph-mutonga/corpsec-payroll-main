@@ -7,6 +7,8 @@ __pycache__/
 .env
 .env.*
 !.env.example
+*.keystore
+*.jks
 
 # Python
 *.pyc
@@ -42,3 +44,13 @@ Thumbs.db
 
 # Generated documents / personal data
 *.pdf
+
+# Capacitor staging & Android build outputs
+capacitor-web/
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/local.properties

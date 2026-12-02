@@ -945,22 +945,28 @@ def test_e2e_two_hours_offline_four_pings_reconnect_in_order(client, db):
 
 def test_offline_auto_sync_and_merge_frontend_hooks(client):
     portal_html = client.get("/portal").text
-    assert "dexie.min.js?v=20261202_v9" in portal_html
-    assert "error-reporter.js?v=20261202_v9" in portal_html
-    assert "guard-db.js?v=20261202_v9" in portal_html
-    assert "msgpack-trajectory.js?v=20261202_v9" in portal_html
-    assert "sync-engine.js?v=20261202_v9" in portal_html
-    assert "portal.js?v=20261202_v9" in portal_html
+    assert "native-config.js?v=20261202_v11" in portal_html
+    assert "dexie.min.js?v=20261202_v11" in portal_html
+    assert "error-reporter.js?v=20261202_v11" in portal_html
+    assert "guard-db.js?v=20261202_v11" in portal_html
+    assert "msgpack-trajectory.js?v=20261202_v11" in portal_html
+    assert "sync-engine.js?v=20261202_v11" in portal_html
+    assert "location-service.js?v=20261202_v11" in portal_html
+    assert "portal.js?v=20261202_v11" in portal_html
+    assert 'id="modal-bg-permission-explain"' in portal_html
+    assert 'id="modal-oem-battery-onboarding"' in portal_html
 
     ver_resp = client.get("/version.json")
     assert ver_resp.status_code == 200
-    assert ver_resp.json()["version"] == "20261202_v9"
+    assert ver_resp.json()["version"] == "2.6.0"
+    assert int(ver_resp.json()["android_version_code"]) >= 2
     assert 'id="portal-idb-warning-banner"' in portal_html
     assert 'id="portal-ios-warning-banner"' in portal_html
     assert 'id="modal-pwa-diagnostics"' in portal_html
     assert 'id="portal-brand-tap"' in portal_html
     assert 'id="tracking-active-banner"' in portal_html
-    assert 'id="btn-sync-now"' in portal_html
+    assert 'id="btn-sync-now"' not in portal_html
+    assert 'id="sync-status-summary"' not in portal_html
     assert 'id="portal-toast"' in portal_html
     assert "Tracking Active" in portal_html
 
@@ -1051,7 +1057,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "saveLocation(" in portal_js[cap_start:cap_end]
 
     guard_sw = client.get("/guard-sw.js").text
-    assert "20261202_v9" in guard_sw
+    assert "20261202_v11" in guard_sw
     assert "ignoreSearch: true" in guard_sw
     assert "importScripts('/static/js/dexie.min.js', '/static/js/error-reporter.js', '/static/js/guard-db.js', '/static/js/msgpack-trajectory.js', '/static/js/sync-engine.js')" in guard_sw
     assert "syncEngine.syncPending" in guard_sw
@@ -1066,11 +1072,15 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "app.js?v=20261202_v4" in admin_html
     assert "failed-sync-panel" in admin_html
     assert "coverage-completeness-panel" in admin_html
+    assert "coverage-comparison-summary" in admin_html
+    assert "pilot-summary-panel" in admin_html
     assert "modal-admin-pwa-diagnostics" in admin_html
     assert "openAdminPwaDiagnostics" in admin_js
     assert "NO_GPS_PING_90M" in admin_js
     assert "loadFailedLocationSyncs" in admin_js
     assert "loadTrackingCompleteness" in admin_js
+    assert "loadPilotSummary" in admin_js
+    assert "&lt;95%" in admin_js
     assert "INTERPOLATED_5MIN" in admin_js
     assert "corpsec-auto-update-v62" in mgmt_sw
     assert "_syncMgmtAfterReconnect" in admin_js
@@ -1561,46 +1571,286 @@ def test_buffered_locations_survive_401_expiry_then_relogin(client, db):
     assert r_fresh.json()["saved"] == 2
 
 
-def test_buffered_locations_survive_401_expiry_then_relogin(client, db):
-    """Verify HTTP 401 pauses syncPending without burning retries or marking FAILED, then resumes after re-login."""
+def test_capacitor_native_config_and_cors_origins(client):
+    """Verify native-config.js leaves browser behavior intact and rewrites API URLs + skips SW in Capacitor native shell."""
+    import subprocess
+
+    script = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const assert = require('assert');
+    const code = fs.readFileSync('application/frontend/static/js/native-config.js', 'utf8');
+
+    // 1. Browser mode (no Capacitor runtime)
+    const webSb = { window: null, location: { protocol: 'https:' } };
+    webSb.window = webSb;
+    vm.runInNewContext(code, webSb);
+    assert.strictEqual(webSb.nativeConfig.isNative(), false);
+    assert.strictEqual(webSb.nativeConfig.getApiV1Base(), '/api/v1');
+    assert.strictEqual(webSb.nativeConfig.resolveApiUrl('/api/locations/batch'), '/api/locations/batch');
+    assert.strictEqual(webSb.nativeConfig.shouldRegisterServiceWorker(), true);
+
+    // 2. Native Capacitor WebView mode
+    const capSb = {
+      window: null,
+      location: { protocol: 'https:', host: 'localhost' },
+      Capacitor: { isNativePlatform: () => true },
+    };
+    capSb.window = capSb;
+    vm.runInNewContext(code, capSb);
+    assert.strictEqual(capSb.nativeConfig.isNative(), true);
+    assert.strictEqual(capSb.nativeConfig.getApiV1Base(), 'https://guard.corpsec.store/api/v1');
+    assert.strictEqual(capSb.nativeConfig.resolveApiUrl('/api/locations/batch'), 'https://guard.corpsec.store/api/locations/batch');
+    assert.strictEqual(capSb.nativeConfig.resolveApiUrl('/api/locations/client-errors'), 'https://guard.corpsec.store/api/locations/client-errors');
+    assert.strictEqual(capSb.nativeConfig.shouldRegisterServiceWorker(), false);
+    """
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"native-config test failed:\n{proc.stderr}"
+
+    # Verify FastAPI CORS preflight permits Capacitor origins (https://localhost and capacitor://localhost)
+    for origin in ("https://localhost", "capacitor://localhost"):
+        cors_res = client.options(
+            "/api/locations/batch",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type,content-encoding",
+            },
+        )
+        assert cors_res.status_code == 200
+        assert cors_res.headers.get("access-control-allow-origin") == origin
+        assert cors_res.headers.get("access-control-allow-credentials") == "true"
+
+
+def test_location_service_native_and_pwa_paths_in_node():
+    """Unit-test location-service.js in both Capacitor native (mocked plugins) and browser PWA paths."""
+    import subprocess
+
+    script = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const assert = require('assert');
+
+    const dbCode = fs.readFileSync('application/frontend/static/js/guard-db.js', 'utf8');
+    const mpCode = fs.readFileSync('application/frontend/static/js/msgpack-trajectory.js', 'utf8');
+    const errCode = fs.readFileSync('application/frontend/static/js/error-reporter.js', 'utf8');
+    const syncCode = fs.readFileSync('application/frontend/static/js/sync-engine.js', 'utf8');
+    const natCfgCode = fs.readFileSync('application/frontend/static/js/native-config.js', 'utf8');
+    const locSvcCode = fs.readFileSync('application/frontend/static/js/location-service.js', 'utf8');
+
+    // --- PART A: Native Capacitor path with mocked BackgroundGeolocation + DeviceCompliance ---
+    let watcherCb = null;
+    let removeWatcherIds = [];
+    let bgPermReturn = false; // Simulate user declining "Allow all the time" -> PERMISSION_LIMITED
+    let fgPermReturn = true;
+    const telemetryPosts = [];
+    const batchPosts = [];
+
+    const nativeSb = {
+      console: { warn: () => {}, log: () => {}, error: console.error },
+      navigator: { onLine: true, userAgent: 'Android', getBattery: async () => ({ level: 0.88 }) },
+      document: { readyState: 'complete', getElementById: () => null, querySelectorAll: () => [] },
+      location: { protocol: 'https:', href: 'https://localhost/' },
+      localStorage: {
+        _s: { guard_auth_token: 'nat-tok' },
+        setItem(k, v) { this._s[k] = String(v); },
+        getItem(k) { return Object.prototype.hasOwnProperty.call(this._s, k) ? this._s[k] : null; },
+        removeItem(k) { delete this._s[k]; },
+      },
+      fetch: async (url, init) => {
+        if (String(url).includes('/api/locations/client-errors')) {
+          telemetryPosts.push({ url, body: JSON.parse(init.body) });
+          return { ok: true, status: 200, json: async () => ({ status: 'recorded', recorded: 1 }) };
+        }
+        batchPosts.push({ url, init });
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', saved: 1 }) };
+      },
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          BackgroundGeolocation: {
+            addWatcher: async (opts, cb) => { watcherCb = cb; return 'watcher-1'; },
+            removeWatcher: async ({ id }) => { removeWatcherIds.push(id); },
+          },
+          DeviceCompliance: {
+            getPermissionStatus: async () => ({
+              locationFine: fgPermReturn,
+              locationCoarse: fgPermReturn,
+              locationBackground: bgPermReturn,
+              postNotifications: true,
+              androidSdk: 34,
+              manufacturer: 'Xiaomi',
+              model: 'Redmi Note 13',
+              ignoringBatteryOptimizations: false,
+            }),
+            requestForegroundLocation: async () => ({
+              granted: true,
+              locationFine: true,
+              locationCoarse: true,
+              locationBackground: false,
+              postNotifications: true,
+              androidSdk: 34,
+            }),
+            requestBackgroundLocation: async () => ({
+              granted: bgPermReturn,
+              locationBackground: bgPermReturn,
+              androidSdk: 34,
+            }),
+            checkBatteryOptimization: async () => ({
+              ignoring: false,
+              manufacturer: 'Xiaomi',
+              model: 'Redmi Note 13',
+              sdkInt: 34,
+              packageName: 'com.corpsec.guardportal',
+            }),
+            requestIgnoreBatteryOptimizations: async () => ({ ignoring: true, launchedIntent: true }),
+          },
+        },
+      },
+      Uint8Array, ArrayBuffer, DataView, TextEncoder,
+      Date, Math, Number, String, Array, Set, Object, Promise, Intl, Error,
+      setTimeout, clearTimeout, parseInt, isFinite,
+    };
+    nativeSb.window = nativeSb;
+    nativeSb.window.addEventListener = () => {};
+    [natCfgCode, errCode, dbCode, mpCode, syncCode, locSvcCode].forEach((c) => vm.runInNewContext(c, nativeSb));
+
+    (async () => {
+      assert.strictEqual(nativeSb.locationService.getTrackingMode(), 'native');
+      assert.strictEqual(nativeSb.locationService.getLocationSourceTag(), 'native');
+
+      let revokedFired = 0;
+      let limitedFired = 0;
+      nativeSb.locationService.configure({
+        getGuardId: () => 42,
+        onPermissionRevoked: () => { revokedFired += 1; },
+        onPermissionLimited: () => { limitedFired += 1; },
+        explainBackgroundPermission: async () => true,
+      });
+
+      // 1. Two-step permission flow declines BG -> falls back foreground-only + logs PERMISSION_LIMITED
+      const pFlow = await nativeSb.locationService.runShiftClockInPermissionFlow(42);
+      assert.strictEqual(pFlow.ok, true);
+      assert.strictEqual(pFlow.limited, true);
+      assert.strictEqual(limitedFired, 1);
+      assert.ok(telemetryPosts.some((p) => p.body.events.some((e) => e.errorType === 'PERMISSION_LIMITED')));
+
+      // 2. OEM Battery Onboarding check detects Xiaomi + logs BATTERY_OPTIMIZATION_STATE
+      const bat = await nativeSb.locationService.inspectBatteryOptimizationState(42, { forceReport: true });
+      assert.strictEqual(bat.ignoring, false);
+      assert.strictEqual(bat.manufacturer, 'Xiaomi');
+      const guide = nativeSb.locationService.getOemBatteryInstructions(bat.manufacturer);
+      assert.strictEqual(guide.oemKey, 'xiaomi');
+      assert.ok(guide.steps.some((s) => s.includes('Autostart')));
+      assert.ok(telemetryPosts.some((p) => p.body.events.some((e) => e.errorType === 'BATTERY_OPTIMIZATION_STATE')));
+
+      // 3. Start native shift tracking -> emits GPS fix -> persists source='native' into GuardTrackingDB & syncs to production URL
+      await nativeSb.locationService.startShiftTracking({ guardId: 42, eventType: 'SHIFT_CLOCK_IN' });
+      assert.strictEqual(typeof watcherCb, 'function');
+      watcherCb({ latitude: -1.4912, longitude: 36.9554, accuracy: 8, speed: 0.4, bearing: 90, time: Date.now() }, null);
+      await new Promise((r) => setTimeout(r, 40));
+
+      assert.ok(batchPosts.some((b) => b.url === 'https://guard.corpsec.store/api/locations/batch'));
+      const savedMem = nativeSb.__guardTrackingDbInternals.getMemoryRecords();
+      assert.strictEqual(savedMem.length, 1);
+      assert.strictEqual(savedMem[0].source, 'native');
+      assert.strictEqual(savedMem[0].eventType, 'SHIFT_CLOCK_IN');
+
+      // 4. Mid-shift permission revocation -> alerts guard immediately + logs PERMISSION_REVOKED
+      fgPermReturn = false;
+      await nativeSb.locationService.checkMidShiftPermissions(42);
+      assert.strictEqual(revokedFired, 1);
+      assert.ok(telemetryPosts.some((p) => p.body.events.some((e) => e.errorType === 'PERMISSION_REVOKED')));
+
+      // 5. Stop tracking on clock-out removes native watcher
+      await nativeSb.locationService.stopShiftTracking();
+      assert.deepStrictEqual(removeWatcherIds, ['watcher-1']);
+
+      // --- PART B: Browser PWA fallback path ---
+      let browserStarted = 0;
+      let browserStopped = 0;
+      const pwaSb = {
+        console: { warn: () => {}, log: () => {}, error: console.error },
+        navigator: { onLine: true, getBattery: async () => ({ level: 0.9 }) },
+        document: { readyState: 'complete', getElementById: () => null },
+        location: { protocol: 'https:' },
+        Date, Math, Number, String, Array, Set, Object, Promise, Intl, Error,
+        setTimeout, clearTimeout,
+      };
+      pwaSb.window = pwaSb;
+      [natCfgCode, dbCode, locSvcCode].forEach((c) => vm.runInNewContext(c, pwaSb));
+      assert.strictEqual(pwaSb.locationService.getTrackingMode(), 'pwa');
+      assert.strictEqual(pwaSb.locationService.getLocationSourceTag(), 'pwa');
+      pwaSb.locationService.configure({
+        startBrowserTracking: () => { browserStarted += 1; },
+        stopBrowserTracking: () => { browserStopped += 1; },
+      });
+      await pwaSb.locationService.startShiftTracking({ guardId: 42 });
+      await pwaSb.locationService.stopShiftTracking();
+      assert.strictEqual(browserStarted, 1);
+      assert.strictEqual(browserStopped, 1);
+    })().catch((e) => { console.error(e); process.exit(1); });
+    """
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"location-service test failed:\n{proc.stderr}"
+
+
+def test_native_and_pwa_msgpack_roundtrip_completeness_and_silent_source(client, db):
+    """Verify source='native'|'pwa' flows through msgpack -> GuardLocationLog -> /data-completeness -> 90m alert."""
     import base64
     import json
     import subprocess
     import tempfile
+    import uuid
+    from application.backend.app.models.attendance import Attendance
+    from application.backend.app.models.notification import SystemNotification
 
-    fresh_headers, guard = _guard_headers(client, db)
+    admin_hdrs = _admin_headers(client, db)
+    guard_hdrs, guard = _guard_headers(client, db)
     site = db.query(Site).filter(Site.id == guard.primary_site_id).first() or db.query(Site).first()
-    assert site
-    site.latitude = -1.2921
-    site.longitude = 36.8219
-    site.geofence_radius = 200.0
-    guard.primary_site_id = site.id
-    db.commit()
+    shift = db.query(Shift).filter(Shift.id == guard.shift_id).first() or db.query(Shift).first()
+    assert site and shift
 
-    # Confirm server actually rejects expired/invalid token with 401
-    expired_hdrs = {"Authorization": "Bearer expired.jwt.token"}
-    pre_check = client.post(
-        "/api/locations/batch",
-        json={"locations": [{"lat": -1.2921, "lng": 36.8219, "capturedAt": f"{now_eat().isoformat()}+03:00"}]},
-        headers=expired_hdrs,
+    # Isolate attendance row from 13 days ago for completeness check
+    sdate = (now_eat() - timedelta(days=13)).date()
+    t_in = datetime(sdate.year, sdate.month, sdate.day, 6, 0, 0)
+    t_p1 = datetime(sdate.year, sdate.month, sdate.day, 6, 30, 0)
+    t_p2 = datetime(sdate.year, sdate.month, sdate.day, 7, 0, 0)
+
+    att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=shift.id,
+        shift_date=sdate,
+        actual_clock_in=t_in,
+        actual_clock_out=datetime(sdate.year, sdate.month, sdate.day, 18, 0, 0),
+        status="PRESENT",
     )
-    assert pre_check.status_code == 401
+    db.add(att)
+    db.commit()
+    db.refresh(att)
 
-    test_day = (now_eat() - timedelta(days=11)).date()
     pts = [
         {
-            "guardId": guard.id,
-            "lat": -1.2921,
-            "lng": 36.8219,
+            "id": 1,
+            "clientUuid": str(uuid.uuid4()),
+            "lat": -1.49124,
+            "lng": 36.95540,
             "accuracy": 10,
-            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 0, 0).isoformat()}+03:00",
+            "capturedAt": f"{t_p1.isoformat()}+03:00",
+            "offline_queued": True,
+            "source": "native",
+            "eventType": "SHIFT_CLOCK_IN",
         },
         {
-            "guardId": guard.id,
-            "lat": -1.2925,
-            "lng": 36.8224,
-            "accuracy": 12,
-            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 30, 0).isoformat()}+03:00",
+            "id": 2,
+            "clientUuid": str(uuid.uuid4()),
+            "lat": -1.49174,
+            "lng": 36.95590,
+            "accuracy": 14,
+            "capturedAt": f"{t_p2.isoformat()}+03:00",
+            "offline_queued": True,
+            "source": "pwa",
         },
     ]
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
@@ -1611,227 +1861,484 @@ def test_buffered_locations_survive_401_expiry_then_relogin(client, db):
     const fs = require('fs');
     const vm = require('vm');
     const zlib = require('zlib');
-    const assert = require('assert');
     const pts = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
-
-    const sb = {
-      console: { warn: () => {}, log: () => {}, error: console.error },
-      navigator: { onLine: true, getBattery: async () => ({ level: 0.92 }) },
-      document: { readyState: 'complete', getElementById: () => null },
-      localStorage: {
-        _s: { guard_auth_token: 'expired-tok' },
-        setItem(k, v) { this._s[k] = String(v); },
-        getItem(k) { return Object.prototype.hasOwnProperty.call(this._s, k) ? this._s[k] : null; },
-        removeItem(k) { delete this._s[k]; },
-      },
-      Uint8Array, ArrayBuffer, DataView, TextEncoder,
-      Date, Math, Number, String, Array, Set, Object, Promise, Intl, Error,
-      setTimeout, clearTimeout, parseInt, isFinite,
-    };
+    const sb = { Uint8Array, ArrayBuffer, DataView, Math, Number, String, Array, Set, Object, Date, TextEncoder, parseInt, isFinite };
     sb.window = sb;
-    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/guard-db.js', 'utf8'), sb);
     vm.runInNewContext(fs.readFileSync('application/frontend/static/js/msgpack-trajectory.js', 'utf8'), sb);
-    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/sync-engine.js', 'utf8'), sb);
-
-    (async () => {
-      for (const p of pts) await sb.saveLocation(p);
-      let serverHits = 0;
-      const uploads = [];
-      sb.fetch = async (url, init) => {
-        serverHits += 1;
-        const auth = init.headers && init.headers.Authorization;
-        if (url === '/api/locations/failed-sync') {
-          throw new Error('401 must never trigger failed-sync reporting');
-        }
-        if (auth === 'Bearer expired-tok') {
-          return { ok: false, status: 401, json: async () => ({ detail: 'Token expired' }) };
-        }
-        const gz = zlib.gzipSync(Buffer.from(init.body));
-        uploads.push({ url, gzB64: gz.toString('base64') });
-        return { ok: true, status: 200, json: async () => ({ status: 'ok', saved: 2 }) };
-      };
-
-      // 1. Expired session gets 401 -> paused without incrementing syncAttempts
-      const res401 = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
-      assert.strictEqual(res401.unauthenticated, true);
-      assert.strictEqual(res401.pausedAuth, true);
-      assert.strictEqual(res401.failed, 0);
-      assert.strictEqual(res401.synced, 0);
-      assert.strictEqual(sb.syncEngine.isAuthPaused(), true);
-
-      const pendingAfter401 = await sb.getPendingLocations(pts[0].guardId);
-      assert.strictEqual(pendingAfter401.length, 2);
-      assert.strictEqual(pendingAfter401[0].syncAttempts, 0);
-      assert.strictEqual(pendingAfter401[1].syncAttempts, 0);
-      assert.strictEqual((await sb.getFailedSyncLocations(pts[0].guardId)).length, 0);
-
-      // 2. Subsequent background tick with unchanged expired token stays paused (0 server hits)
-      const hitsBeforeTick = serverHits;
-      const resPaused = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
-      assert.strictEqual(resPaused.pausedAuth, true);
-      assert.strictEqual(serverHits, hitsBeforeTick);
-
-      // 3. Guard re-logs in -> token updated -> syncPending resumes automatically and uploads
-      sb.localStorage.setItem('guard_auth_token', 'fresh-tok');
-      sb.syncEngine.resetAuthPause();
-      const resOk = await sb.syncEngine.syncPending({ token: 'fresh-tok', guardId: pts[0].guardId });
-      assert.strictEqual(resOk.ok, true);
-      assert.strictEqual(resOk.synced, 2);
-      assert.strictEqual(sb.syncEngine.isAuthPaused(), false);
-      assert.strictEqual((await sb.getPendingLocations(pts[0].guardId)).length, 0);
-      assert.strictEqual(uploads.length, 1);
-
-      process.stdout.write(JSON.stringify(uploads[0]));
-    })().catch((e) => { console.error(e); process.exit(1); });
+    const work = sb.trajectoryCodec.compressTrajectoryWithStationary(pts, 10);
+    const delta = sb.trajectoryCodec.deltaEncodeRecords(work);
+    const mp = Buffer.from(sb.trajectoryCodec.encodeMsgPack(delta));
+    process.stdout.write(zlib.gzipSync(mp).toString('base64'));
     """
     try:
         proc = subprocess.run(["node", "-e", node_script, pts_file], capture_output=True, text=True)
     finally:
         os.unlink(pts_file)
-    assert proc.returncode == 0, f"401 survival node test failed:\n{proc.stderr}"
-    upload_wire = json.loads(proc.stdout)
-    r_fresh = client.post(
+    assert proc.returncode == 0, proc.stderr
+
+    r_batch = client.post(
         "/api/locations/batch",
-        content=base64.b64decode(upload_wire["gzB64"]),
-        headers={**fresh_headers, "Content-Type": "application/msgpack", "Content-Encoding": "gzip"},
+        content=base64.b64decode(proc.stdout),
+        headers={**guard_hdrs, "Content-Type": "application/msgpack", "Content-Encoding": "gzip"},
     )
-    assert r_fresh.status_code == 200, r_fresh.text
-    assert r_fresh.json()["saved"] == 2
+    assert r_batch.status_code == 200, r_batch.text
+    rec_srcs = [x["source"] for x in r_batch.json()["reconstructed"]]
+    assert rec_srcs == ["native", "pwa"]
+
+    comp_res = client.get(f"/api/v1/attendance/data-completeness?shift_date={sdate.isoformat()}", headers=admin_hdrs)
+    assert comp_res.status_code == 200, comp_res.text
+    row = next((r for r in comp_res.json() if r["attendance_id"] == att.id), None)
+    assert row is not None
+    assert row["native_pings"] == 1
+    assert row["pwa_pings"] == 1
+    assert row["tracking_source"] == "MIXED"
+    assert row["last_ping_source"] == "pwa"
+
+    # Active open shift with last ping source 'native' > 90m ago includes last ping source in NO_GPS_PING_90M alert
+    db.query(Attendance).filter(Attendance.guard_id == guard.id, Attendance.actual_clock_out.is_(None)).update(
+        {"actual_clock_out": now_eat()}, synchronize_session=False
+    )
+    open_att = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=shift.id,
+        shift_date=today_eat(),
+        actual_clock_in=now_eat() - timedelta(minutes=160),
+        actual_clock_out=None,
+        status="PRESENT",
+    )
+    db.add(open_att)
+    db.commit()
+    db.refresh(open_att)
+
+    db.add(
+        GuardLocationLog(
+            guard_id=guard.id,
+            attendance_id=open_att.id,
+            site_id=site.id,
+            latitude=-1.49124,
+            longitude=36.95540,
+            accuracy=10.0,
+            geofence_status="WITHIN_SITE",
+            audit_status="AUTO_OK",
+            recorded_at=now_eat() - timedelta(minutes=105),
+            synced_at=now_eat() - timedelta(minutes=105),
+            offline_queued=False,
+            source="native",
+        )
+    )
+    db.commit()
+
+    sil_res = client.get("/api/v1/attendance/monitoring/silent-guards?silence_minutes=90", headers=admin_hdrs)
+    assert sil_res.status_code == 200
+    sil_match = next((g for g in sil_res.json()["silent_guards"] if g["attendance_id"] == open_att.id), None)
+    assert sil_match is not None
+    assert sil_match["last_ping_source"] == "native"
+    notif = (
+        db.query(SystemNotification)
+        .filter(
+            SystemNotification.attendance_id == open_att.id,
+            SystemNotification.notification_type == "NO_GPS_PING_90M",
+        )
+        .first()
+    )
+    assert notif is not None
+    assert "last ping source: native" in notif.message
 
 
-def test_buffered_locations_survive_401_expiry_then_relogin(client, db):
-    """Verify HTTP 401 pauses syncPending without burning retries or marking FAILED, then resumes after re-login."""
-    import base64
+def test_pilot_summary_and_coverage_comparison_and_native_telemetry(client, db):
+    """
+    Phase 4 verification:
+    - GET /api/v1/attendance/data-completeness returns below_target (<95%) and source counts
+    - GET /api/v1/attendance/pilot-summary aggregates native vs PWA comparison, GAP_BACKFILL,
+      average gap length, permission revocations, battery state, and device metadata
+    - error-reporter.js + location-service.js attach deviceModel/manufacturer/androidSdk/androidRelease
+      on native plugin/permission telemetry and schedule the daily pilot reminder opening #diagnostics
+    """
     import json
     import subprocess
-    import tempfile
+    from application.backend.app.models.attendance import Attendance
 
-    fresh_headers, guard = _guard_headers(client, db)
+    admin_hdrs = _admin_headers(client, db)
+    guard_hdrs, native_guard = _guard_headers(client, db)
+    site = db.query(Site).filter(Site.id == native_guard.primary_site_id).first() or db.query(Site).first()
+    shift = db.query(Shift).filter(Shift.id == native_guard.shift_id).first() or db.query(Shift).first()
+    assert site and shift
+
+    sdate = (now_eat() - timedelta(days=20)).date()
+
+    # Second guard acting as PWA control cohort in the isolated test window
+    pwa_guard = Guard(
+        full_name="Pilot PWA Control Guard",
+        employee_number="PLT-PWA-001",
+        phone="+254700009901",
+        national_id="39990001",
+        primary_site_id=site.id,
+        shift_id=shift.id,
+        hire_date=sdate,
+        status="ACTIVE",
+    )
+    db.add(pwa_guard)
+    db.commit()
+    db.refresh(pwa_guard)
+
+    # Use an isolated past window (-20 days) with day shift 06:00-18:00 (24 expected 30-min slots)
+    shift.start_time = "06:00"
+    shift.end_time = "18:00"
+    shift.duration_hours = 12.0
+    shift.is_night_shift = False
+    db.commit()
+    att_native = Attendance(
+        guard_id=native_guard.id,
+        site_id=site.id,
+        shift_id=shift.id,
+        shift_date=sdate,
+        actual_clock_in=datetime(sdate.year, sdate.month, sdate.day, 6, 0, 0),
+        actual_clock_out=datetime(sdate.year, sdate.month, sdate.day, 18, 0, 0),
+        status="PRESENT",
+    )
+    att_pwa = Attendance(
+        guard_id=pwa_guard.id,
+        site_id=site.id,
+        shift_id=shift.id,
+        shift_date=sdate,
+        actual_clock_in=datetime(sdate.year, sdate.month, sdate.day, 6, 0, 0),
+        actual_clock_out=datetime(sdate.year, sdate.month, sdate.day, 18, 0, 0),
+        status="PRESENT",
+    )
+    db.add_all([att_native, att_pwa])
+    db.commit()
+    db.refresh(att_native)
+    db.refresh(att_pwa)
+
+    # Native guard receives all 24 slots (100% coverage)
+    t0 = datetime(sdate.year, sdate.month, sdate.day, 6, 0, 0)
+    for slot_idx in range(24):
+        db.add(
+            GuardLocationLog(
+                guard_id=native_guard.id,
+                attendance_id=att_native.id,
+                site_id=site.id,
+                latitude=-1.49124,
+                longitude=36.95540,
+                accuracy=12.0,
+                geofence_status="WITHIN_SITE",
+                audit_status="AUTO_OK",
+                recorded_at=t0 + timedelta(minutes=30 * slot_idx),
+                synced_at=t0 + timedelta(minutes=30 * slot_idx),
+                offline_queued=False,
+                source="native",
+                quality_flag="VALID",
+            )
+        )
+
+    # PWA control guard receives 2 valid pings (06:00 and 09:00 = 180-min gap) + 1 GAP_BACKFILL
+    db.add(
+        GuardLocationLog(
+            guard_id=pwa_guard.id,
+            attendance_id=att_pwa.id,
+            site_id=site.id,
+            latitude=-1.49124,
+            longitude=36.95540,
+            accuracy=20.0,
+            geofence_status="WITHIN_SITE",
+            audit_status="AUTO_OK",
+            recorded_at=t0,
+            synced_at=t0,
+            offline_queued=False,
+            source="pwa",
+            quality_flag="VALID",
+        )
+    )
+    db.add(
+        GuardLocationLog(
+            guard_id=pwa_guard.id,
+            attendance_id=att_pwa.id,
+            site_id=site.id,
+            latitude=-1.49124,
+            longitude=36.95540,
+            accuracy=0.0,
+            geofence_status="WITHIN_SITE",
+            audit_status="AUTO_OK",
+            recorded_at=t0 + timedelta(minutes=90),
+            synced_at=t0 + timedelta(minutes=180),
+            offline_queued=False,
+            source="GAP_BACKFILL",
+            quality_flag="VALID",
+            audit_notes="Recovered gap segment (180 min)",
+        )
+    )
+    db.add(
+        GuardLocationLog(
+            guard_id=pwa_guard.id,
+            attendance_id=att_pwa.id,
+            site_id=site.id,
+            latitude=-1.49124,
+            longitude=36.95540,
+            accuracy=22.0,
+            geofence_status="WITHIN_SITE",
+            audit_status="AUTO_OK",
+            recorded_at=t0 + timedelta(minutes=180),
+            synced_at=t0 + timedelta(minutes=180),
+            offline_queued=False,
+            source="pwa",
+            quality_flag="VALID",
+        )
+    )
+    db.commit()
+
+    # Post native telemetry events inside the same date window with Android device model & SDK
+    tel_ts = f"{sdate.isoformat()}T09:15:00+03:00"
+    tel_res = client.post(
+        "/api/locations/client-errors",
+        json={
+            "events": [
+                {
+                    "errorType": "BATTERY_OPTIMIZATION_STATE",
+                    "severity": "INFO",
+                    "message": "Guard device battery optimization exempt",
+                    "guardId": native_guard.id,
+                    "context": {"ignoring": True, "stage": "shift_clock_in"},
+                    "deviceInfo": {
+                        "nativePlatform": True,
+                        "manufacturer": "Xiaomi",
+                        "deviceModel": "Redmi Note 13",
+                        "androidSdk": 34,
+                        "androidRelease": "14",
+                    },
+                    "occurredAt": tel_ts,
+                },
+                {
+                    "errorType": "PERMISSION_REVOKED",
+                    "severity": "ERROR",
+                    "message": "Simulated test mid-shift revocation check",
+                    "guardId": native_guard.id,
+                    "context": {"stage": "mid_shift_watchdog"},
+                    "deviceInfo": {
+                        "nativePlatform": True,
+                        "manufacturer": "Xiaomi",
+                        "deviceModel": "Redmi Note 13",
+                        "androidSdk": 34,
+                        "androidRelease": "14",
+                    },
+                    "occurredAt": tel_ts,
+                },
+                {
+                    "errorType": "native_plugin_error",
+                    "severity": "ERROR",
+                    "message": "Native geolocation watcher error: GPS provider timeout",
+                    "guardId": native_guard.id,
+                    "context": {"code": "TIMEOUT"},
+                    "deviceInfo": {
+                        "nativePlatform": True,
+                        "manufacturer": "Xiaomi",
+                        "deviceModel": "Redmi Note 13",
+                        "androidSdk": 34,
+                        "androidRelease": "14",
+                    },
+                    "occurredAt": tel_ts,
+                },
+            ]
+        },
+        headers=guard_hdrs,
+    )
+    assert tel_res.status_code == 200, tel_res.text
+
+    # 1. Verify data-completeness below_target & breakdown
+    comp_res = client.get(f"/api/v1/attendance/data-completeness?shift_date={sdate.isoformat()}", headers=admin_hdrs)
+    assert comp_res.status_code == 200, comp_res.text
+    comp_rows = comp_res.json()
+    nat_comp = next((r for r in comp_rows if r["attendance_id"] == att_native.id), None)
+    pwa_comp = next((r for r in comp_rows if r["attendance_id"] == att_pwa.id), None)
+    assert nat_comp is not None and pwa_comp is not None
+    assert nat_comp["tracking_source"] == "NATIVE"
+    assert nat_comp["native_pings"] == 24
+    assert nat_comp["completeness_pct"] == 100.0
+    assert nat_comp["below_target"] is False
+    assert pwa_comp["tracking_source"] == "PWA"
+    assert pwa_comp["pwa_pings"] == 2
+    assert pwa_comp["completeness_pct"] < 95.0
+    assert pwa_comp["below_target"] is True
+
+    # 2. Verify pilot-summary endpoint
+    pilot_res = client.get(
+        f"/api/v1/attendance/pilot-summary?start_date={sdate.isoformat()}&end_date={sdate.isoformat()}",
+        headers=admin_hdrs,
+    )
+    assert pilot_res.status_code == 200, pilot_res.text
+    pilot = pilot_res.json()
+    assert pilot["target_pct"] == 95.0
+    nat_sum = next((g for g in pilot["guards"] if g["guard_id"] == native_guard.id), None)
+    pwa_sum = next((g for g in pilot["guards"] if g["guard_id"] == pwa_guard.id), None)
+    assert nat_sum is not None and pwa_sum is not None
+
+    assert nat_sum["tracking_mode"] == "NATIVE"
+    assert nat_sum["coverage_pct"] == 100.0
+    assert nat_sum["below_95_flag"] is False
+    assert nat_sum["battery_optimization_exempt"] is True
+    assert nat_sum["permission_revoked_count"] == 1
+    assert nat_sum["native_plugin_error_count"] == 1
+    assert "Redmi Note 13" in (nat_sum["device_model"] or "")
+    assert nat_sum["android_release"] == "14"
+
+    assert pwa_sum["tracking_mode"] == "PWA"
+    assert pwa_sum["below_95_flag"] is True
+    assert pwa_sum["gap_backfill_count"] == 1
+    assert pwa_sum["avg_gap_length_minutes"] > 0
+
+    cmp_block = pilot["comparison"]
+    assert cmp_block["native"]["guard_count"] == 1
+    assert cmp_block["native"]["mean_coverage_pct"] == 100.0
+    assert cmp_block["pwa"]["guard_count"] == 1
+    assert cmp_block["pwa"]["mean_coverage_pct"] < 95.0
+    assert cmp_block["total_guards_below_95"] == 1
+    assert cmp_block["recommendation"] == "PROCEED_FULL_ROLLOUT"
+
+    # 3. Verify JS client telemetry + daily reminder hook in Node VM
+    node_script = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    (async () => {
+      const store = {};
+      const postedBatches = [];
+      let scheduledCall = null;
+      let watcherCb = null;
+      const CompliancePlugin = {
+        getPermissionStatus: async () => ({
+          locationFine: true,
+          locationBackground: false,
+          androidSdk: 34,
+          androidRelease: '14',
+          manufacturer: 'Xiaomi',
+          model: 'Redmi Note 13',
+        }),
+        scheduleDailyPilotReminder: async (opts) => {
+          scheduledCall = opts;
+          return { scheduled: true, hour: opts.hour, minute: opts.minute };
+        },
+      };
+      const sandbox = {
+        console, Date, Math, Number, String, Boolean, Array, Object, JSON, Promise, setTimeout, clearTimeout,
+        navigator: { onLine: true, platform: 'Linux armv8l', language: 'en-US', userAgent: 'CapacitorWebView' },
+        screen: { width: 393, height: 873 },
+        location: { href: 'https://localhost/#portal' },
+        localStorage: {
+          getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+          setItem: (k, v) => { store[k] = String(v); },
+          removeItem: (k) => { delete store[k]; },
+        },
+        sessionStorage: { getItem: () => null, setItem: () => {} },
+        fetch: async (url, init) => {
+          postedBatches.push({ url, body: JSON.parse(init.body) });
+          return { ok: true, status: 200 };
+        },
+        Capacitor: {
+          isNativePlatform: () => true,
+          Plugins: {
+            DeviceCompliance: CompliancePlugin,
+            BackgroundGeolocation: { addWatcher: async (_o, cb) => { watcherCb = cb; return 'w-1'; }, removeWatcher: async () => {} },
+          },
+        },
+      };
+      sandbox.window = sandbox;
+      sandbox.window.addEventListener = () => {};
+      vm.runInNewContext(fs.readFileSync('application/frontend/static/js/error-reporter.js', 'utf8'), sandbox);
+      vm.runInNewContext(fs.readFileSync('application/frontend/static/js/location-service.js', 'utf8'), sandbox);
+
+      await sandbox.locationService.getPermissionStatus();
+      await sandbox.locationService.startShiftTracking({ guardId: 42 });
+      watcherCb(null, { code: 'TIMEOUT', message: 'No satellite lock' });
+      const remRes = await sandbox.locationService.scheduleDailyPilotReminder({ hour: 10, minute: 0 });
+      await new Promise((r) => setTimeout(r, 20));
+
+      if (!remRes || !remRes.scheduled || !scheduledCall || scheduledCall.hour !== 10) {
+        throw new Error('Daily pilot reminder did not invoke DeviceCompliance');
+      }
+      const errBatch = postedBatches.find((b) => b.body && b.body.events && b.body.events[0].errorType === 'native_plugin_error');
+      if (!errBatch) throw new Error('native_plugin_error telemetry was not emitted');
+      const dev = errBatch.body.events[0].deviceInfo;
+      if (dev.deviceModel !== 'Redmi Note 13' || dev.manufacturer !== 'Xiaomi' || dev.androidRelease !== '14' || dev.androidSdk !== 34) {
+        throw new Error('Missing native device info on error telemetry: ' + JSON.stringify(dev));
+      }
+      process.stdout.write(JSON.stringify({ ok: true, model: dev.deviceModel, androidRelease: dev.androidRelease }));
+    })().catch((err) => { console.error(err); process.exit(1); });
+    """
+    proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + "\n" + proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["ok"] is True
+    assert out["model"] == "Redmi Note 13"
+    assert out["androidRelease"] == "14"
+
+
+def test_online_clock_in_reopens_closed_same_day_row_and_updates_ui_hooks(client, db):
+    """
+    Verify:
+    1. Tapping online Clock-In (offline_queued=False with recorded_at supplied) when an earlier
+       same-day Attendance row already has actual_clock_out set clears actual_clock_out instead of
+       returning 200 OK with a still-closed row, so /guard-portal/dashboard reports is_clocked_in=True.
+    2. Guard portal UI has no manual Sync Now bar while preserving background syncEngine hooks,
+       and portal.js immediately updates clock-out button state + force-refreshes dashboard.
+    """
+    guard_hdrs, guard = _guard_headers(client, db)
     site = db.query(Site).filter(Site.id == guard.primary_site_id).first() or db.query(Site).first()
-    assert site
+    shift = db.query(Shift).filter(Shift.id == guard.shift_id).first() or db.query(Shift).first()
+    assert site and shift
+
+    shift.start_time = "06:00"
+    shift.end_time = "18:00"
+    shift.duration_hours = 12.0
+    shift.is_night_shift = False
     site.latitude = -1.2921
     site.longitude = 36.8219
     site.geofence_radius = 200.0
     guard.primary_site_id = site.id
+    guard.shift_id = shift.id
     db.commit()
 
-    # Confirm server actually rejects expired/invalid token with 401
-    expired_hdrs = {"Authorization": "Bearer expired.jwt.token"}
-    pre_check = client.post(
-        "/api/locations/batch",
-        json={"locations": [{"lat": -1.2921, "lng": 36.8219, "capturedAt": f"{now_eat().isoformat()}+03:00"}]},
-        headers=expired_hdrs,
-    )
-    assert pre_check.status_code == 401
+    now_dt = now_eat()
+    t_in = now_dt - timedelta(hours=3)
+    t_out = now_dt - timedelta(hours=2)
 
-    test_day = (now_eat() - timedelta(days=11)).date()
-    pts = [
-        {
-            "guardId": guard.id,
-            "lat": -1.2921,
-            "lng": 36.8219,
+    closed_today = Attendance(
+        guard_id=guard.id,
+        site_id=site.id,
+        shift_id=shift.id,
+        shift_date=now_dt.date(),
+        actual_clock_in=t_in,
+        actual_clock_out=t_out,
+        regular_hours=1.0,
+        overtime_hours=0.0,
+        status="PRESENT",
+        notes="Earlier clock out today",
+    )
+    db.add(closed_today)
+    db.commit()
+
+    # Live online clock-in (passes recorded_at, offline_queued=False)
+    live_res = client.post(
+        "/api/v1/attendance/clock-in",
+        params={
+            "shift_id": shift.id,
+            "latitude": -1.2921,
+            "longitude": 36.8219,
             "accuracy": 10,
-            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 0, 0).isoformat()}+03:00",
+            "recorded_at": f"{now_dt.isoformat()}+03:00",
+            "offline_queued": False,
         },
-        {
-            "guardId": guard.id,
-            "lat": -1.2925,
-            "lng": 36.8224,
-            "accuracy": 12,
-            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 30, 0).isoformat()}+03:00",
-        },
-    ]
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
-        json.dump(pts, tf)
-        pts_file = tf.name
-
-    node_script = r"""
-    const fs = require('fs');
-    const vm = require('vm');
-    const zlib = require('zlib');
-    const assert = require('assert');
-    const pts = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
-
-    const sb = {
-      console: { warn: () => {}, log: () => {}, error: console.error },
-      navigator: { onLine: true, getBattery: async () => ({ level: 0.92 }) },
-      document: { readyState: 'complete', getElementById: () => null },
-      localStorage: {
-        _s: { guard_auth_token: 'expired-tok' },
-        setItem(k, v) { this._s[k] = String(v); },
-        getItem(k) { return Object.prototype.hasOwnProperty.call(this._s, k) ? this._s[k] : null; },
-        removeItem(k) { delete this._s[k]; },
-      },
-      Uint8Array, ArrayBuffer, DataView, TextEncoder,
-      Date, Math, Number, String, Array, Set, Object, Promise, Intl, Error,
-      setTimeout, clearTimeout, parseInt, isFinite,
-    };
-    sb.window = sb;
-    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/guard-db.js', 'utf8'), sb);
-    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/msgpack-trajectory.js', 'utf8'), sb);
-    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/sync-engine.js', 'utf8'), sb);
-
-    (async () => {
-      for (const p of pts) await sb.saveLocation(p);
-      let serverHits = 0;
-      const uploads = [];
-      sb.fetch = async (url, init) => {
-        serverHits += 1;
-        const auth = init.headers && init.headers.Authorization;
-        if (url === '/api/locations/failed-sync') {
-          throw new Error('401 must never trigger failed-sync reporting');
-        }
-        if (auth === 'Bearer expired-tok') {
-          return { ok: false, status: 401, json: async () => ({ detail: 'Token expired' }) };
-        }
-        const gz = zlib.gzipSync(Buffer.from(init.body));
-        uploads.push({ url, gzB64: gz.toString('base64') });
-        return { ok: true, status: 200, json: async () => ({ status: 'ok', saved: 2 }) };
-      };
-
-      // 1. Expired session gets 401 -> paused without incrementing syncAttempts
-      const res401 = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
-      assert.strictEqual(res401.unauthenticated, true);
-      assert.strictEqual(res401.pausedAuth, true);
-      assert.strictEqual(res401.failed, 0);
-      assert.strictEqual(res401.synced, 0);
-      assert.strictEqual(sb.syncEngine.isAuthPaused(), true);
-
-      const pendingAfter401 = await sb.getPendingLocations(pts[0].guardId);
-      assert.strictEqual(pendingAfter401.length, 2);
-      assert.strictEqual(pendingAfter401[0].syncAttempts, 0);
-      assert.strictEqual(pendingAfter401[1].syncAttempts, 0);
-      assert.strictEqual((await sb.getFailedSyncLocations(pts[0].guardId)).length, 0);
-
-      // 2. Subsequent background tick with unchanged expired token stays paused (0 server hits)
-      const hitsBeforeTick = serverHits;
-      const resPaused = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
-      assert.strictEqual(resPaused.pausedAuth, true);
-      assert.strictEqual(serverHits, hitsBeforeTick);
-
-      // 3. Guard re-logs in -> token updated -> syncPending resumes automatically and uploads
-      sb.localStorage.setItem('guard_auth_token', 'fresh-tok');
-      sb.syncEngine.resetAuthPause();
-      const resOk = await sb.syncEngine.syncPending({ token: 'fresh-tok', guardId: pts[0].guardId });
-      assert.strictEqual(resOk.ok, true);
-      assert.strictEqual(resOk.synced, 2);
-      assert.strictEqual(sb.syncEngine.isAuthPaused(), false);
-      assert.strictEqual((await sb.getPendingLocations(pts[0].guardId)).length, 0);
-      assert.strictEqual(uploads.length, 1);
-
-      process.stdout.write(JSON.stringify(uploads[0]));
-    })().catch((e) => { console.error(e); process.exit(1); });
-    """
-    try:
-        proc = subprocess.run(["node", "-e", node_script, pts_file], capture_output=True, text=True)
-    finally:
-        os.unlink(pts_file)
-    assert proc.returncode == 0, f"401 survival node test failed:\n{proc.stderr}"
-    upload_wire = json.loads(proc.stdout)
-    r_fresh = client.post(
-        "/api/locations/batch",
-        content=base64.b64decode(upload_wire["gzB64"]),
-        headers={**fresh_headers, "Content-Type": "application/msgpack", "Content-Encoding": "gzip"},
+        headers=guard_hdrs,
     )
-    assert r_fresh.status_code == 200, r_fresh.text
-    assert r_fresh.json()["saved"] == 2
+    assert live_res.status_code == 200, live_res.text
+    assert live_res.json()["actual_clock_out"] is None
+
+    dash_res = client.get("/api/v1/guard-portal/dashboard", headers=guard_hdrs)
+    assert dash_res.status_code == 200, dash_res.text
+    assert dash_res.json()["today_shift"]["is_clocked_in"] is True
+
+    portal_html = client.get("/portal").text
+    portal_js = client.get("/static/js/portal.js").text
+    assert 'id="btn-sync-now"' not in portal_html
+    assert 'id="sync-status-summary"' not in portal_html
+    assert "applyClockActionButtonState(true)" in portal_js
+    assert "loadDashboard({ force: true })" in portal_js
+    assert "dashboardFetchEpoch" in portal_js

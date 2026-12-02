@@ -39,6 +39,44 @@ def test_region_crud(client: TestClient):
     regions = res.json()
     assert any(r["id"] == region_id for r in regions)
 
+    # 3. Assign a site to this region, then delete the region (detaches site cleanly)
+    site_res = client.post(
+        "/api/v1/sites/",
+        json={
+            "site_name": "Region Delete Test Site",
+            "location": "Mombasa",
+            "client_name": "Coast Client",
+            "daily_rate": 800.0,
+            "basic_salary": 16000.0,
+            "region_id": region_id,
+        },
+        headers=headers,
+    )
+    assert site_res.status_code in [200, 201], site_res.text
+    site_id = site_res.json()["id"]
+
+    del_res = client.delete(f"/api/v1/regions/{region_id}", headers=headers)
+    assert del_res.status_code == 200, del_res.text
+    del_body = del_res.json()
+    assert del_body["deleted"] is True
+    assert del_body["id"] == region_id
+    assert del_body["detached_sites"] == 1
+
+    # Region removed from list, second delete returns 404, and site remains intact with region_id=None
+    after_list = client.get("/api/v1/regions/", headers=headers).json()
+    assert not any(r["id"] == region_id for r in after_list)
+    assert client.delete(f"/api/v1/regions/{region_id}", headers=headers).status_code == 404
+
+    site_after = client.get(f"/api/v1/sites/{site_id}", headers=headers).json()
+    assert site_after["region_id"] is None
+
+    # 4. Admin UI includes regions management list & delete handler
+    admin_html = client.get("/").text
+    admin_js = client.get("/static/js/app.js").text
+    assert 'id="regions-manage-list"' in admin_html
+    assert "deleteRegionAction" in admin_js
+    assert "renderRegionManageList" in admin_js
+
 
 def test_site_salary_and_guard_override(client: TestClient, db: Session):
     headers = get_admin_headers(client)

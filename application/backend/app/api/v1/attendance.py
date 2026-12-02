@@ -530,7 +530,7 @@ def clock_in(
     if offline_queued:
         notes_val += f" | Queued offline at {now.strftime('%H:%M')} EAT, synced at {now_eat().strftime('%H:%M')} EAT"
 
-    if existing and is_offline_sync and existing.actual_clock_in:
+    if existing and offline_queued and existing.actual_clock_in:
         existing_in = to_eat_naive(existing.actual_clock_in)
         is_auto_closed = bool(
             existing.notes and ("Auto clocked out" in existing.notes or "Auto-closed" in existing.notes)
@@ -1353,6 +1353,17 @@ def get_tracking_data_completeness(
         gap_cnt = sum(1 for p in bucket if (p.source or "").upper() in ("GAP_BACKFILL", "STATIONARY"))
         low_acc_cnt = sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "LOW_ACCURACY")
         drift_cnt = sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "GPS_DRIFT")
+        native_cnt = sum(1 for p in bucket if (p.source or "").lower() == "native")
+        pwa_cnt = sum(1 for p in bucket if (p.source or "").lower() in ("pwa", "auto_30min", "auto_2min"))
+        if native_cnt > 0 and pwa_cnt > 0:
+            tracking_source = "MIXED"
+        elif native_cnt > 0:
+            tracking_source = "NATIVE"
+        elif pwa_cnt > 0 or valid_cnt > 0:
+            tracking_source = "PWA"
+        else:
+            tracking_source = "NONE"
+        last_ping_src = bucket[-1].source if bucket else None
         completeness_pct = round(min(100.0, (captured_slots / float(expected_slots)) * 100.0), 1)
         summary_rows.append({
             "attendance_id": att.id,
@@ -1367,10 +1378,249 @@ def get_tracking_data_completeness(
             "backfilled_gaps": gap_cnt,
             "low_accuracy_flags": low_acc_cnt,
             "drift_flags": drift_cnt,
+            "native_pings": native_cnt,
+            "pwa_pings": pwa_cnt,
+            "other_pings": max(0, valid_cnt - native_cnt - pwa_cnt),
+            "tracking_source": tracking_source,
+            "last_ping_source": last_ping_src,
             "completeness_pct": completeness_pct,
+            "below_target": completeness_pct < 95.0,
         })
 
     return summary_rows
+
+
+@router.get("/pilot-summary")
+def get_tracking_pilot_summary(
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    guard_ids: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """
+    7-Day Native vs. PWA Pilot Summary aggregating per-guard coverage %, average gap length,
+    GAP_BACKFILL count, permission revocation events, and battery-optimization state.
+    """
+    now_dt = now_eat()
+    eff_end = end_date or today_eat()
+    eff_start = start_date or (eff_end - timedelta(days=6))
+
+    att_query = (
+        db.query(Attendance)
+        .options(joinedload(Attendance.guard), joinedload(Attendance.site), joinedload(Attendance.shift))
+        .filter(
+            Attendance.actual_clock_in.isnot(None),
+            Attendance.shift_date >= eff_start,
+            Attendance.shift_date <= eff_end,
+        )
+    )
+    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
+        assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if not assigned_gids:
+            return {
+                "start_date": eff_start.isoformat(),
+                "end_date": eff_end.isoformat(),
+                "target_pct": 95.0,
+                "guards": [],
+                "comparison": {
+                    "native": {"guard_count": 0, "mean_coverage_pct": 0.0, "guards_meeting_95_target": 0},
+                    "pwa": {"guard_count": 0, "mean_coverage_pct": 0.0, "guards_meeting_95_target": 0},
+                    "total_guards_below_95": 0,
+                    "recommendation": "NO_DATA",
+                },
+            }
+        att_query = att_query.filter(Attendance.guard_id.in_(assigned_gids))
+
+    if guard_ids:
+        parsed_ids = [int(x.strip()) for x in guard_ids.split(",") if x.strip().isdigit()]
+        if parsed_ids:
+            att_query = att_query.filter(Attendance.guard_id.in_(parsed_ids))
+
+    atts = att_query.order_by(Attendance.guard_id.asc(), Attendance.shift_date.asc()).all()
+    if not atts:
+        return {
+            "start_date": eff_start.isoformat(),
+            "end_date": eff_end.isoformat(),
+            "target_pct": 95.0,
+            "guards": [],
+            "comparison": {
+                "native": {"guard_count": 0, "mean_coverage_pct": 0.0, "guards_meeting_95_target": 0},
+                "pwa": {"guard_count": 0, "mean_coverage_pct": 0.0, "guards_meeting_95_target": 0},
+                "total_guards_below_95": 0,
+                "recommendation": "NO_DATA",
+            },
+        }
+
+    att_ids = [a.id for a in atts]
+    matched_gids = sorted({a.guard_id for a in atts})
+    logs = db.query(GuardLocationLog).filter(GuardLocationLog.attendance_id.in_(att_ids)).all()
+    logs_by_att: Dict[int, List[GuardLocationLog]] = {}
+    for l in logs:
+        logs_by_att.setdefault(l.attendance_id, []).append(l)
+
+    window_start_dt = datetime(eff_start.year, eff_start.month, eff_start.day, 0, 0, 0)
+    window_end_dt = datetime(eff_end.year, eff_end.month, eff_end.day, 23, 59, 59)
+    tel_rows = (
+        db.query(ClientErrorReport)
+        .filter(
+            ClientErrorReport.guard_id.in_(matched_gids),
+            ClientErrorReport.occurred_at >= window_start_dt,
+            ClientErrorReport.occurred_at <= window_end_dt,
+        )
+        .order_by(ClientErrorReport.occurred_at.desc(), ClientErrorReport.id.desc())
+        .all()
+    )
+
+    tel_by_guard: Dict[int, List[ClientErrorReport]] = {}
+    for tr in tel_rows:
+        if tr.guard_id is not None:
+            tel_by_guard.setdefault(tr.guard_id, []).append(tr)
+
+    import re as _re
+    per_guard: Dict[int, Dict[str, Any]] = {}
+    for att in atts:
+        gid = att.guard_id
+        if gid not in per_guard:
+            per_guard[gid] = {
+                "guard_id": gid,
+                "guard_name": att.guard.full_name if att.guard else f"Guard #{gid}",
+                "employee_number": att.guard.employee_number if att.guard else None,
+                "shift_count": 0,
+                "expected_pings": 0,
+                "received_pings": 0,
+                "captured_slots": 0,
+                "native_pings": 0,
+                "pwa_pings": 0,
+                "gap_backfill_count": 0,
+                "_gap_minutes": [],
+            }
+        g_agg = per_guard[gid]
+        g_agg["shift_count"] += 1
+
+        bucket = sorted(logs_by_att.get(att.id, []), key=lambda x: to_eat_naive(x.recorded_at))
+        shift_hours = float(att.shift.duration_hours) if (att.shift and att.shift.duration_hours) else 12.0
+        expected_slots = max(1, int(round(shift_hours * 2)))
+        _, captured_slots = _build_shift_gps_timeline(
+            shift_obj=att.shift,
+            sdate=att.shift_date,
+            bucket=bucket,
+            current_eat=now_dt,
+            expected_slots=expected_slots,
+        )
+        g_agg["expected_pings"] += expected_slots
+        g_agg["captured_slots"] += captured_slots
+        g_agg["received_pings"] += sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "VALID")
+        g_agg["native_pings"] += sum(1 for p in bucket if (p.source or "").lower() == "native")
+        g_agg["pwa_pings"] += sum(1 for p in bucket if (p.source or "").lower() in ("pwa", "auto_30min", "auto_2min"))
+
+        for p in bucket:
+            if (p.source or "").upper() == "GAP_BACKFILL":
+                g_agg["gap_backfill_count"] += 1
+                m_gap = _re.search(r"\((\d+)\s*min\)", p.audit_notes or "")
+                if m_gap:
+                    g_agg["_gap_minutes"].append(float(m_gap.group(1)))
+
+        for i in range(1, len(bucket)):
+            dt_min = (to_eat_naive(bucket[i].recorded_at) - to_eat_naive(bucket[i - 1].recorded_at)).total_seconds() / 60.0
+            if dt_min > 35.0:
+                g_agg["_gap_minutes"].append(round(dt_min, 1))
+
+    guard_summaries: List[Dict[str, Any]] = []
+    for gid in sorted(per_guard.keys()):
+        g = per_guard[gid]
+        exp_p = max(1, g["expected_pings"])
+        cov_pct = round(min(100.0, (g["captured_slots"] / float(exp_p)) * 100.0), 1)
+        if g["native_pings"] > 0 and g["pwa_pings"] > 0:
+            mode = "MIXED"
+        elif g["native_pings"] > 0:
+            mode = "NATIVE"
+        elif g["pwa_pings"] > 0 or g["received_pings"] > 0:
+            mode = "PWA"
+        else:
+            mode = "NONE"
+
+        gaps = g.pop("_gap_minutes")
+        avg_gap = round(sum(gaps) / len(gaps), 1) if gaps else 0.0
+
+        g_tel = tel_by_guard.get(gid, [])
+        revoked_cnt = sum(1 for t in g_tel if t.error_type == "PERMISSION_REVOKED")
+        limited_cnt = sum(1 for t in g_tel if t.error_type == "PERMISSION_LIMITED")
+        plugin_err_cnt = sum(1 for t in g_tel if t.error_type == "native_plugin_error")
+        bat_exempt = None
+        dev_model = None
+        android_rel = None
+
+        for t in g_tel:
+            ctx = {}
+            dev = {}
+            try:
+                if t.context_json:
+                    ctx = json.loads(t.context_json) or {}
+            except Exception:
+                ctx = {}
+            try:
+                if t.device_info_json:
+                    dev = json.loads(t.device_info_json) or {}
+            except Exception:
+                dev = {}
+            if not dev_model and dev.get("deviceModel"):
+                mfr = dev.get("manufacturer")
+                dev_model = f"{mfr} {dev['deviceModel']}".strip() if mfr else str(dev["deviceModel"])
+            if not android_rel and (dev.get("androidRelease") or dev.get("androidSdk")):
+                android_rel = str(dev.get("androidRelease") or f"API {dev.get('androidSdk')}")
+            if bat_exempt is None and t.error_type == "BATTERY_OPTIMIZATION_STATE":
+                if "ignoring" in ctx:
+                    bat_exempt = bool(ctx["ignoring"])
+
+        g.update({
+            "tracking_mode": mode,
+            "coverage_pct": cov_pct,
+            "below_95_flag": cov_pct < 95.0,
+            "meets_95_target": cov_pct >= 95.0,
+            "avg_gap_length_minutes": avg_gap,
+            "permission_revoked_count": revoked_cnt,
+            "permission_limited_count": limited_cnt,
+            "native_plugin_error_count": plugin_err_cnt,
+            "battery_optimization_exempt": bat_exempt,
+            "device_model": dev_model,
+            "android_release": android_rel,
+        })
+        guard_summaries.append(g)
+
+    native_rows = [x for x in guard_summaries if x["tracking_mode"] in ("NATIVE", "MIXED")]
+    pwa_rows = [x for x in guard_summaries if x["tracking_mode"] == "PWA"]
+    native_mean = round(sum(x["coverage_pct"] for x in native_rows) / len(native_rows), 1) if native_rows else 0.0
+    pwa_mean = round(sum(x["coverage_pct"] for x in pwa_rows) / len(pwa_rows), 1) if pwa_rows else 0.0
+    below_95_cnt = sum(1 for x in guard_summaries if x["below_95_flag"])
+
+    if native_rows and native_mean >= 95.0 and (not pwa_rows or pwa_mean < 95.0):
+        rec = "PROCEED_FULL_ROLLOUT"
+    elif native_rows and native_mean < 95.0:
+        rec = "INVESTIGATE_DEVICE_KILLS"
+    else:
+        rec = "MONITORING_IN_PROGRESS"
+
+    return {
+        "start_date": eff_start.isoformat(),
+        "end_date": eff_end.isoformat(),
+        "target_pct": 95.0,
+        "guards": guard_summaries,
+        "comparison": {
+            "native": {
+                "guard_count": len(native_rows),
+                "mean_coverage_pct": native_mean,
+                "guards_meeting_95_target": sum(1 for x in native_rows if x["meets_95_target"]),
+            },
+            "pwa": {
+                "guard_count": len(pwa_rows),
+                "mean_coverage_pct": pwa_mean,
+                "guards_meeting_95_target": sum(1 for x in pwa_rows if x["meets_95_target"]),
+            },
+            "total_guards_below_95": below_95_cnt,
+            "recommendation": rec,
+        },
+    }
 
 
 @router.get("/geofence-settings")
@@ -2293,7 +2543,7 @@ def _parse_optional_iso_eat(val: Any) -> Optional[datetime]:
         return None
 
 
-_MSG_PACK_SOURCES = ["AUTO_30MIN", "CLOCK_IN", "CLOCK_OUT", "GAP_BACKFILL", "STATIONARY", "AUTO_2MIN", "EVENT_GEOFENCE", "EVENT_MOTION"]
+_MSG_PACK_SOURCES = ["AUTO_30MIN", "CLOCK_IN", "CLOCK_OUT", "GAP_BACKFILL", "STATIONARY", "AUTO_2MIN", "EVENT_GEOFENCE", "EVENT_MOTION", "native", "pwa"]
 
 
 def _decode_msgpack(buf: bytes) -> Any:

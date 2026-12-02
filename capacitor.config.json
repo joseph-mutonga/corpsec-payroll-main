@@ -1,0 +1,11 @@
+{
+  "appId": "com.corpsec.guardportal",
+  "appName": "Guard Portal",
+  "webDir": "capacitor-web",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

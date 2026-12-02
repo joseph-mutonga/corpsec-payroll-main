@@ -495,8 +495,8 @@ def monitor_silent_active_shifts(db: Session, silence_minutes: int = 90) -> List
         if not clock_in_eat or now <= clock_in_eat + threshold:
             continue
 
-        latest_ping_at = (
-            db.query(func.max(GuardLocationLog.recorded_at))
+        latest_ping_row = (
+            db.query(GuardLocationLog)
             .filter(
                 or_(
                     GuardLocationLog.attendance_id == att.id,
@@ -506,8 +506,11 @@ def monitor_silent_active_shifts(db: Session, silence_minutes: int = 90) -> List
                     ),
                 )
             )
-            .scalar()
+            .order_by(GuardLocationLog.recorded_at.desc(), GuardLocationLog.id.desc())
+            .first()
         )
+        latest_ping_at = latest_ping_row.recorded_at if latest_ping_row else None
+        last_ping_source = (latest_ping_row.source if latest_ping_row and latest_ping_row.source else "clock_in (no GPS ping yet)")
         last_activity_at = to_eat_naive(latest_ping_at) if latest_ping_at else clock_in_eat
         silence_elapsed = now - last_activity_at
         if silence_elapsed <= threshold:
@@ -537,8 +540,9 @@ def monitor_silent_active_shifts(db: Session, silence_minutes: int = 90) -> List
                 title=f"Zero GPS Pings (>90m): {guard_label}"[:255],
                 message=(
                     f"{guard_label} at {site_label} has sent zero GPS pings for {elapsed_mins} minutes "
-                    f"during an active shift (last activity {last_activity_at.strftime('%Y-%m-%d %H:%M')} EAT). "
-                    "Possible PWA app kill, location disabled, or device powered off."
+                    f"during an active shift (last activity {last_activity_at.strftime('%Y-%m-%d %H:%M')} EAT, "
+                    f"last ping source: {last_ping_source}). "
+                    "Possible app kill, location disabled, battery saver throttling, or device powered off."
                 ),
                 guard_id=att.guard_id,
                 attendance_id=att.id,
@@ -556,7 +560,7 @@ def monitor_silent_active_shifts(db: Session, silence_minutes: int = 90) -> List
                     action="GUARD_SILENT_90M_ALERT",
                     target_entity="Attendance",
                     target_id=str(att.id),
-                    reason=f"{guard_label} silent for {elapsed_mins}m during active shift",
+                    reason=f"{guard_label} silent for {elapsed_mins}m during active shift (last source: {last_ping_source})",
                 )
             )
             created_any = True
@@ -570,6 +574,7 @@ def monitor_silent_active_shifts(db: Session, silence_minutes: int = 90) -> List
             "site_name": site_label,
             "silence_minutes": elapsed_mins,
             "last_activity_at": last_activity_at.isoformat(),
+            "last_ping_source": last_ping_source,
             "has_any_ping": bool(latest_ping_at),
             "new_alert_created": notified_new,
         })

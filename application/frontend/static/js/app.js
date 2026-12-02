@@ -4612,8 +4612,52 @@ async function loadTrackingCompleteness() {
     if (!res.ok) return;
     cachedCompletenessRows = await res.json();
     renderTrackingCompleteness();
+    loadPilotSummary().catch(() => {});
   } catch (err) {
     console.error('loadTrackingCompleteness error:', err);
+  }
+}
+
+async function loadPilotSummary() {
+  const panel = document.getElementById('pilot-summary-panel');
+  const tbody = document.getElementById('pilot-summary-table-body');
+  const badge = document.getElementById('pilot-decision-badge');
+  const headEl = document.getElementById('pilot-summary-heading');
+  if (!panel || !tbody) return;
+  try {
+    const res = await apiFetch('/attendance/pilot-summary');
+    if (!res.ok) return;
+    const data = await res.json();
+    panel.style.display = 'block';
+    if (headEl) headEl.textContent = `🧪 Pilot Evaluation (${data.start_date} to ${data.end_date}) • Target ≥${data.target_pct}%`;
+    const rec = (data.comparison && data.comparison.recommendation) || 'MONITORING_IN_PROGRESS';
+    if (badge) {
+      badge.textContent = rec === 'PROCEED_FULL_ROLLOUT' ? '✅ GO: Roll Out Native' : (rec === 'INVESTIGATE_DEVICE_KILLS' ? '⚠️ HOLD: Check OEM Kills' : '⏳ Pilot Active');
+      badge.style.background = rec === 'PROCEED_FULL_ROLLOUT' ? '#D1FAE5' : (rec === 'INVESTIGATE_DEVICE_KILLS' ? '#FEE2E2' : '#FEF3C7');
+      badge.style.color = rec === 'PROCEED_FULL_ROLLOUT' ? '#065F46' : (rec === 'INVESTIGATE_DEVICE_KILLS' ? '#991B1B' : '#92400E');
+    }
+    const guards = data.guards || [];
+    if (!guards.length) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#64748B;">No pilot shifts in selected 7-day window.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = guards.map((g) => {
+      const batTxt = g.battery_optimization_exempt === true ? '<span class="status-badge active">Exempted</span>' : (g.battery_optimization_exempt === false ? '<span class="status-badge danger">At Risk</span>' : '<span style="color:#64748B;">Unknown</span>');
+      const devTxt = [g.device_model, g.android_release ? `Android ${g.android_release}` : null].filter(Boolean).join(' • ') || '--';
+      const covFlag = g.below_95_flag ? '<span class="status-badge danger" style="margin-left:4px;">&lt;95%</span>' : '<span class="status-badge active" style="margin-left:4px;">≥95%</span>';
+      return `
+        <tr>
+          <td><strong>${escapeHtml(g.guard_name)}</strong><div style="font-size:11px; color:#64748B;">${g.shift_count} shift(s)</div></td>
+          <td><div><b>${escapeHtml(g.tracking_mode)}</b> (${g.native_pings} nat / ${g.pwa_pings} pwa)</div><div style="font-size:11px; color:#64748B;">${escapeHtml(devTxt)}</div></td>
+          <td><b>${Number(g.coverage_pct || 0)}%</b> ${covFlag}<div style="font-size:11px; color:#64748B;">${g.captured_slots}/${g.expected_pings} pings</div></td>
+          <td>${Number(g.avg_gap_length_minutes || 0)}m avg / ${Number(g.gap_backfill_count || 0)} backfill(s)</td>
+          <td>${Number(g.permission_revoked_count || 0)} revoked / ${Number(g.permission_limited_count || 0)} limited</td>
+          <td>${batTxt}</td>
+        </tr>
+      `;
+    }).join('');
+  } catch (err) {
+    console.error('loadPilotSummary error:', err);
   }
 }
 
@@ -4627,24 +4671,48 @@ function toggleTrackingCompletenessView() {
 
 function renderTrackingCompleteness() {
   const tbody = document.getElementById('coverage-completeness-table-body');
+  const compBar = document.getElementById('coverage-comparison-summary');
   if (!tbody) return;
+  if (compBar) {
+    const natShifts = cachedCompletenessRows.filter((r) => String(r.tracking_source || '').toUpperCase() === 'NATIVE' || String(r.tracking_source || '').toUpperCase() === 'MIXED');
+    const pwaShifts = cachedCompletenessRows.filter((r) => String(r.tracking_source || '').toUpperCase() === 'PWA');
+    const natMean = natShifts.length ? (natShifts.reduce((a, b) => a + Number(b.completeness_pct || 0), 0) / natShifts.length).toFixed(1) : '--';
+    const pwaMean = pwaShifts.length ? (pwaShifts.reduce((a, b) => a + Number(b.completeness_pct || 0), 0) / pwaShifts.length).toFixed(1) : '--';
+    const belowCnt = cachedCompletenessRows.filter((r) => Number(r.completeness_pct || 0) < 95).length;
+    compBar.innerHTML = `
+      <div style="background:#FFFFFF; border:1px solid #93C5FD; border-radius:8px; padding:6px 10px;">📱 <strong>Native Mean Coverage:</strong> ${natMean}% (${natShifts.length} shifts)</div>
+      <div style="background:#FFFFFF; border:1px solid #93C5FD; border-radius:8px; padding:6px 10px;">🌐 <strong>PWA Mean Coverage:</strong> ${pwaMean}% (${pwaShifts.length} shifts)</div>
+      <div style="background:#FFFFFF; border:1px solid #FCA5A5; border-radius:8px; padding:6px 10px; color:#991B1B;">⚠️ <strong>Shifts Below 95%:</strong> ${belowCnt}</div>
+    `;
+  }
   if (!cachedCompletenessRows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:14px; color:#64748B;">No shift attendance records found for completeness audit.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:14px; color:#64748B;">No shift attendance records found for completeness audit.</td></tr>';
     return;
   }
   tbody.innerHTML = cachedCompletenessRows.map((r) => {
     const pct = Number(r.completeness_pct || 0);
-    const barColor = pct >= 80 ? '#10B981' : (pct >= 50 ? '#F59E0B' : '#EF4444');
+    const belowTarget = r.below_target !== undefined ? Boolean(r.below_target) : pct < 95;
+    const barColor = pct >= 95 ? '#10B981' : (pct >= 50 ? '#F59E0B' : '#EF4444');
+    const src = String(r.tracking_source || 'PWA').toUpperCase();
+    const srcBadge = src === 'NATIVE'
+      ? `<span class="status-badge active" title="${Number(r.native_pings || 0)} native / ${Number(r.pwa_pings || 0)} pwa">📱 Native (${Number(r.native_pings || 0)})</span>`
+      : (src === 'MIXED'
+        ? `<span class="status-badge warning" title="${Number(r.native_pings || 0)} native / ${Number(r.pwa_pings || 0)} pwa">📱🌐 Mixed (${Number(r.native_pings || 0)}/${Number(r.pwa_pings || 0)})</span>`
+        : (src === 'NONE'
+          ? '<span style="color:#94A3B8; font-size:11px;">No pings</span>'
+          : `<span class="status-badge" style="background:#EFF6FF; color:#1D4ED8;" title="${Number(r.pwa_pings || 0)} PWA pings">🌐 PWA (${Number(r.pwa_pings || 0)})</span>`));
+    const flagTag = belowTarget ? ' <span class="status-badge danger" style="font-size:10px;">⚠️ &lt;95%</span>' : '';
     return `
       <tr>
         <td><strong>${escapeHtml(r.guard_name)}</strong><div style="font-size:11px; color:#64748B;">#${escapeHtml(r.employee_number || '--')}</div></td>
         <td><div>${escapeHtml(r.site_name)}</div><div style="font-size:11px; color:#64748B;">${escapeHtml(r.shift_date)}</div></td>
+        <td>${srcBadge}</td>
         <td><b>${Number(r.expected_pings || 0)}</b></td>
-        <td><span class="status-badge active">${Number(r.received_pings || 0)}</span></td>
+        <td><span class="status-badge active">${Number(r.received_pings || 0)}</span><div style="font-size:10.5px; color:#64748B;">${Number(r.native_pings || 0)} nat / ${Number(r.pwa_pings || 0)} pwa</div></td>
         <td>${Number(r.backfilled_gaps || 0) > 0 ? `<span class="status-badge warning">${Number(r.backfilled_gaps)} gap(s)</span>` : '0'}</td>
         <td>${Number(r.low_accuracy_flags || 0)} low-acc / ${Number(r.drift_flags || 0)} drift</td>
-        <td style="min-width:120px;">
-          <div style="font-size:11.5px; font-weight:700; color:#0F172A; margin-bottom:3px;">${pct}% (${Number(r.captured_slots || 0)}/${Number(r.expected_pings || 0)})</div>
+        <td style="min-width:130px;">
+          <div style="font-size:11.5px; font-weight:700; color:#0F172A; margin-bottom:3px;">${pct}% (${Number(r.captured_slots || 0)}/${Number(r.expected_pings || 0)})${flagTag}</div>
           <div style="height:6px; background:#E2E8F0; border-radius:9999px; overflow:hidden;">
             <div style="height:100%; width:${pct}%; background:${barColor};"></div>
           </div>
@@ -4656,6 +4724,7 @@ function renderTrackingCompleteness() {
 
 window.toggleTrackingCompletenessView = toggleTrackingCompletenessView;
 window.loadTrackingCompleteness = loadTrackingCompleteness;
+window.loadPilotSummary = loadPilotSummary;
 
 const adminNetHistory = [{ state: typeof navigator !== 'undefined' && navigator.onLine ? 'online' : 'offline', at: new Date().toISOString() }];
 window.addEventListener('online', () => adminNetHistory.push({ state: 'online', at: new Date().toISOString() }));
@@ -8659,15 +8728,55 @@ window.handlePayeSubmit = handlePayeSubmit;
 // --- Region Management ---
 function openRegionModal() {
   document.getElementById('modal-add-region').style.display = 'flex';
+  loadRegions().catch(() => {});
 }
 
 function closeRegionModal() {
   document.getElementById('modal-add-region').style.display = 'none';
 }
 
+function renderRegionManageList(regions) {
+  const listEl = document.getElementById('regions-manage-list');
+  if (!listEl) return;
+  const rows = Array.isArray(regions) ? regions : [];
+  if (!rows.length) {
+    listEl.innerHTML = '<div style="font-size:12.5px; color:#64748B; padding:10px; background:#F8FAFC; border:1px dashed #CBD5E1; border-radius:8px;">No geographic regions added yet.</div>';
+    return;
+  }
+  listEl.innerHTML = rows.map(r => `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 12px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px;">
+      <span style="font-size:13.5px; font-weight:600; color:#0F172A;">🗺️ ${escapeHtml(r.name)}</span>
+      <button type="button" class="btn btn-secondary" style="padding:4px 10px; font-size:12px; color:#B91C1C; border-color:#FECACA; background:#FEF2F2;" onclick="deleteRegionAction(${Number(r.id)})">🗑️ Delete</button>
+    </div>
+  `).join('');
+}
+
+async function deleteRegionAction(regionId) {
+  const region = (cachedRegions || []).find(r => Number(r.id) === Number(regionId));
+  const regionName = region ? region.name : `#${regionId}`;
+  if (!confirm(`Delete region "${regionName}"?\n\nAny sites currently assigned to this region will remain active with no region assigned.`)) {
+    return;
+  }
+  try {
+    const res = await apiFetch(`/regions/${Number(regionId)}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || 'Failed to delete region', 'danger');
+      return;
+    }
+    showToast(`🗑️ Deleted region "${regionName}"`, 'success');
+    await loadRegions();
+    await loadSites();
+  } catch (err) {
+    showToast('Error deleting region: ' + err.message, 'danger');
+  }
+}
+window.deleteRegionAction = deleteRegionAction;
+
 async function handleCreateRegionSubmit(e) {
   e.preventDefault();
-  const name = document.getElementById('new-region-name').value.trim();
+  const inputEl = document.getElementById('new-region-name');
+  const name = inputEl ? inputEl.value.trim() : '';
   try {
     const res = await apiFetch('/regions', {
       method: 'POST',
@@ -8679,7 +8788,7 @@ async function handleCreateRegionSubmit(e) {
       showToast(data.detail || 'Failed to create region', 'danger');
       return;
     }
-    closeRegionModal();
+    if (inputEl) inputEl.value = '';
     showToast('✅ Region created successfully!', 'success');
     await loadRegions();
     await loadSites();
@@ -8691,16 +8800,21 @@ async function handleCreateRegionSubmit(e) {
 async function loadRegions() {
   try {
     const res = await apiFetch('/regions');
-    if (!res.ok) return cachedRegions || [];
+    if (!res.ok) {
+      renderRegionManageList(cachedRegions || []);
+      return cachedRegions || [];
+    }
     const regions = await res.json();
     cachedRegions = Array.isArray(regions) ? regions : [];
     const sel = document.getElementById('new-site-region-select');
     if (sel) {
-      sel.innerHTML = '<option value="">No Region Selected</option>' + cachedRegions.map(r => `<option value="${r.id}">${r.name}</option>`).join('');
+      sel.innerHTML = '<option value="">No Region Selected</option>' + cachedRegions.map(r => `<option value="${r.id}">${escapeHtml(r.name)}</option>`).join('');
     }
+    renderRegionManageList(cachedRegions);
     return cachedRegions;
   } catch (err) {
     console.error('loadRegions error:', err);
+    renderRegionManageList(cachedRegions || []);
     return cachedRegions || [];
   }
 }
