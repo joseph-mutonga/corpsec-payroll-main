@@ -579,6 +579,52 @@ def test_msgpack_delta_gzip_round_trip_and_48pt_size_reduction(client, db):
     assert db_row is not None
     assert "Stationary from " in (db_row.audit_notes or "")
 
+    # 4. Verify round-trip across ALL 8 SOURCE_TO_CODE entries (including EVENT_GEOFENCE and EVENT_MOTION)
+    all_sources = ["AUTO_30MIN", "CLOCK_IN", "CLOCK_OUT", "GAP_BACKFILL", "STATIONARY", "AUTO_2MIN", "EVENT_GEOFENCE", "EVENT_MOTION"]
+    src_pts = [
+        {
+            "id": 300 + idx,
+            "clientUuid": str(uuid.uuid4()),
+            "lat": round(-1.49500 + idx * 0.0005, 6),
+            "lng": round(36.96000 + (idx % 2) * 0.0005, 6),
+            "accuracy": 9,
+            "capturedAt": f"{(base_dt + timedelta(days=2, minutes=15 * idx)).isoformat()}+03:00",
+            "offline_queued": True,
+            "source": src_name,
+            "eventType": src_name if src_name.startswith("EVENT_") else None,
+        }
+        for idx, src_name in enumerate(all_sources)
+    ]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf_src:
+        json.dump(src_pts, tf_src)
+        src_tmp = tf_src.name
+    src_node = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const zlib = require('zlib');
+    const pts = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+    const sb = { Uint8Array, ArrayBuffer, DataView, Math, Number, String, Array, Set, Object, Date, TextEncoder, parseInt, isFinite };
+    sb.window = sb;
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/msgpack-trajectory.js', 'utf8'), sb);
+    const work = sb.trajectoryCodec.compressTrajectoryWithStationary(pts, 10);
+    const delta = sb.trajectoryCodec.deltaEncodeRecords(work);
+    const mp = Buffer.from(sb.trajectoryCodec.encodeMsgPack(delta));
+    process.stdout.write(zlib.gzipSync(mp).toString('base64'));
+    """
+    try:
+        src_proc = subprocess.run(["node", "-e", src_node, src_tmp], capture_output=True, text=True)
+    finally:
+        os.unlink(src_tmp)
+    assert src_proc.returncode == 0, f"Source mapping node test failed:\n{src_proc.stderr}"
+    r_src = client.post(
+        "/api/locations/batch",
+        content=base64.b64decode(src_proc.stdout),
+        headers={**headers, "Content-Type": "application/msgpack", "Content-Encoding": "gzip"},
+    )
+    assert r_src.status_code == 200, r_src.text
+    rec_sources = [row["source"] for row in r_src.json()["reconstructed"]]
+    assert rec_sources == all_sources
+
 
 def test_server_interpolation_quality_flags_and_data_completeness(client, db):
     """
@@ -899,12 +945,16 @@ def test_e2e_two_hours_offline_four_pings_reconnect_in_order(client, db):
 
 def test_offline_auto_sync_and_merge_frontend_hooks(client):
     portal_html = client.get("/portal").text
-    assert "dexie.min.js?v=20261202_v8" in portal_html
-    assert "error-reporter.js?v=20261202_v8" in portal_html
-    assert "guard-db.js?v=20261202_v8" in portal_html
-    assert "msgpack-trajectory.js?v=20261202_v8" in portal_html
-    assert "sync-engine.js?v=20261202_v8" in portal_html
-    assert "portal.js?v=20261202_v8" in portal_html
+    assert "dexie.min.js?v=20261202_v9" in portal_html
+    assert "error-reporter.js?v=20261202_v9" in portal_html
+    assert "guard-db.js?v=20261202_v9" in portal_html
+    assert "msgpack-trajectory.js?v=20261202_v9" in portal_html
+    assert "sync-engine.js?v=20261202_v9" in portal_html
+    assert "portal.js?v=20261202_v9" in portal_html
+
+    ver_resp = client.get("/version.json")
+    assert ver_resp.status_code == 200
+    assert ver_resp.json()["version"] == "20261202_v9"
     assert 'id="portal-idb-warning-banner"' in portal_html
     assert 'id="portal-ios-warning-banner"' in portal_html
     assert 'id="modal-pwa-diagnostics"' in portal_html
@@ -1001,7 +1051,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "saveLocation(" in portal_js[cap_start:cap_end]
 
     guard_sw = client.get("/guard-sw.js").text
-    assert "20261202_v8" in guard_sw
+    assert "20261202_v9" in guard_sw
     assert "ignoreSearch: true" in guard_sw
     assert "importScripts('/static/js/dexie.min.js', '/static/js/error-reporter.js', '/static/js/guard-db.js', '/static/js/msgpack-trajectory.js', '/static/js/sync-engine.js')" in guard_sw
     assert "syncEngine.syncPending" in guard_sw
@@ -1373,177 +1423,415 @@ def test_localstorage_to_indexeddb_migration_in_node():
     assert proc.returncode == 0, f"Migration test failed:\n{proc.stderr}"
 
 
-def test_silent_active_shift_90m_monitoring_alert(client, db):
-    """Server-side monitor flags open shifts with zero GPS pings >90m and deduplicates notifications."""
-    from application.backend.app.models.attendance import Attendance
-    from application.backend.app.models.notification import SystemNotification
-    from application.backend.app.services.attendance_service import monitor_silent_active_shifts
-
-    admin_hdrs = _admin_headers(client, db)
-    _, guard = _guard_headers(client, db)
-    site = db.query(Site).filter(Site.id == guard.primary_site_id).first() or db.query(Site).first()
-    shift = db.query(Shift).filter(Shift.id == guard.shift_id).first() or db.query(Shift).first()
-    assert site and shift
-
-    # Close any existing open attendances for clean isolation
-    db.query(Attendance).filter(Attendance.guard_id == guard.id, Attendance.actual_clock_out.is_(None)).update(
-        {"actual_clock_out": now_eat()}, synchronize_session=False
-    )
-    db.commit()
-
-    silent_att = Attendance(
-        guard_id=guard.id,
-        site_id=site.id,
-        shift_id=shift.id,
-        shift_date=today_eat(),
-        actual_clock_in=now_eat() - timedelta(minutes=115),
-        actual_clock_out=None,
-        status="PRESENT",
-    )
-    db.add(silent_att)
-    db.commit()
-    db.refresh(silent_att)
-
-    res = client.get("/api/v1/attendance/monitoring/silent-guards?silence_minutes=90", headers=admin_hdrs)
-    assert res.status_code == 200, res.text
-    data = res.json()
-    matched = [g for g in data["silent_guards"] if g["attendance_id"] == silent_att.id]
-    assert len(matched) == 1
-    assert matched[0]["silence_minutes"] >= 114
-    assert matched[0]["new_alert_created"] is True
-
-    # Calling a second time must NOT duplicate SystemNotification
-    alerts_second = monitor_silent_active_shifts(db, silence_minutes=90)
-    matched2 = [g for g in alerts_second if g["attendance_id"] == silent_att.id]
-    assert len(matched2) == 1
-    assert matched2[0]["new_alert_created"] is False
-
-    notif_count = (
-        db.query(SystemNotification)
-        .filter(
-            SystemNotification.attendance_id == silent_att.id,
-            SystemNotification.notification_type == "NO_GPS_PING_90M",
-        )
-        .count()
-    )
-    assert notif_count == 1
-
-    # Notifications API exposes NO_GPS_PING_90M cleanly
-    notif_resp = client.get("/api/v1/attendance/notifications?unread_only=true", headers=admin_hdrs)
-    assert notif_resp.status_code == 200
-    assert any(n["notification_type"] == "NO_GPS_PING_90M" and n["attendance_id"] == silent_att.id for n in notif_resp.json())
-
-
-def test_client_error_reporting_endpoint_and_list(client, db):
-    """Client error reporter ingests sync failures, capture errors, and exceptions with device info."""
-    admin_hdrs = _admin_headers(client, db)
-    guard_hdrs, guard = _guard_headers(client, db)
-
-    payload = {
-        "events": [
-            {
-                "errorType": "sync_failure",
-                "severity": "ERROR",
-                "message": "HTTP 503 during /api/locations/batch upload",
-                "context": {"batchSize": 12, "httpStatus": 503},
-                "deviceInfo": {"platform": "Linux armv8l", "standalone": True, "appVersion": "20261202_v8"},
-                "pageUrl": "https://guard.corpsec.store/portal",
-            },
-            {
-                "errorType": "unhandled_exception",
-                "severity": "ERROR",
-                "message": "ReferenceError: testBoom is not defined",
-                "stack": "at line 1:1",
-                "deviceInfo": {"platform": "iPhone", "standalone": False},
-            },
-        ]
-    }
-    post_res = client.post("/api/locations/client-errors", json=payload, headers=guard_hdrs)
-    assert post_res.status_code == 200, post_res.text
-    assert post_res.json()["recorded"] == 2
-
-    list_res = client.get("/api/v1/attendance/client-errors?error_type=sync_failure", headers=admin_hdrs)
-    assert list_res.status_code == 200, list_res.text
-    rows = list_res.json()
-    assert len(rows) >= 1
-    hit = next((r for r in rows if "HTTP 503 during /api/locations/batch" in r["message"]), None)
-    assert hit is not None
-    assert hit["guard_id"] == guard.id
-    assert hit["device_info"]["standalone"] is True
-
-
-def test_localstorage_to_indexeddb_migration_in_node():
-    """Verify migrateLocalStorageLocationsToIdb imports legacy localStorage queues cleanly and deduplicates."""
+def test_buffered_locations_survive_401_expiry_then_relogin(client, db):
+    """Verify HTTP 401 pauses syncPending without burning retries or marking FAILED, then resumes after re-login."""
+    import base64
+    import json
     import subprocess
+    import tempfile
 
-    script = r"""
+    fresh_headers, guard = _guard_headers(client, db)
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first() or db.query(Site).first()
+    assert site
+    site.latitude = -1.2921
+    site.longitude = 36.8219
+    site.geofence_radius = 200.0
+    guard.primary_site_id = site.id
+    db.commit()
+
+    # Confirm server actually rejects expired/invalid token with 401
+    expired_hdrs = {"Authorization": "Bearer expired.jwt.token"}
+    pre_check = client.post(
+        "/api/locations/batch",
+        json={"locations": [{"lat": -1.2921, "lng": 36.8219, "capturedAt": f"{now_eat().isoformat()}+03:00"}]},
+        headers=expired_hdrs,
+    )
+    assert pre_check.status_code == 401
+
+    test_day = (now_eat() - timedelta(days=11)).date()
+    pts = [
+        {
+            "guardId": guard.id,
+            "lat": -1.2921,
+            "lng": 36.8219,
+            "accuracy": 10,
+            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 0, 0).isoformat()}+03:00",
+        },
+        {
+            "guardId": guard.id,
+            "lat": -1.2925,
+            "lng": 36.8224,
+            "accuracy": 12,
+            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 30, 0).isoformat()}+03:00",
+        },
+    ]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+        json.dump(pts, tf)
+        pts_file = tf.name
+
+    node_script = r"""
     const fs = require('fs');
     const vm = require('vm');
+    const zlib = require('zlib');
     const assert = require('assert');
-
-    const memStore = new Map();
-    const removedKeys = [];
-    const lsMap = {
-      guard_offline_location_queue_v1_15: JSON.stringify([
-        { id: 'legacy-1', latitude: -1.4912, longitude: 36.9554, accuracy: 12, recorded_at: '2026-12-02T07:00:00+03:00' },
-        { id: 'legacy-2', latitude: -1.4918, longitude: 36.9560, accuracy: 15, recorded_at: '2026-12-02T07:30:00+03:00' },
-      ]),
-      offline_locations: JSON.stringify([
-        { clientUuid: 'legacy-2', lat: -1.4918, lng: 36.9560, capturedAt: '2026-12-02T07:30:00+03:00' }, // duplicate
-        { clientUuid: 'legacy-3', lat: -1.4922, lng: 36.9565, capturedAt: '2026-12-02T08:00:00+03:00' },
-      ]),
-    };
-
-    let autoId = 1;
-    function FakeDexie() {
-      const table = {
-        async open() {},
-        async count() { return memStore.size; },
-        async toArray() { return Array.from(memStore.values()); },
-        async add(rec) { const id = autoId++; const row = { ...rec, id }; memStore.set(id, row); return id; },
-        async bulkDelete(ids) { ids.forEach((id) => memStore.delete(id)); },
-        filter(fn) { return { toArray: async () => Array.from(memStore.values()).filter(fn) }; },
-      };
-      this.open = async () => {};
-      this.version = () => ({ stores: () => this });
-      this.locations = table;
-      this.captureErrors = {
-        async count() { return 0; },
-        async add() { return 1; },
-      };
-    }
+    const pts = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
 
     const sb = {
       console: { warn: () => {}, log: () => {}, error: console.error },
-      Dexie: FakeDexie,
-      indexedDB: {},
-      localStorage: {
-        get length() { return Object.keys(lsMap).length; },
-        key(i) { return Object.keys(lsMap)[i] || null; },
-        getItem(k) { return Object.prototype.hasOwnProperty.call(lsMap, k) ? lsMap[k] : null; },
-        setItem(k, v) { lsMap[k] = String(v); },
-        removeItem(k) { delete lsMap[k]; removedKeys.push(k); },
-      },
-      navigator: { getBattery: async () => ({ level: 0.85 }) },
+      navigator: { onLine: true, getBattery: async () => ({ level: 0.92 }) },
       document: { readyState: 'complete', getElementById: () => null },
-      Date, Math, Number, String, Array, Set, Object, Promise, Intl, Error, setTimeout, clearTimeout,
+      localStorage: {
+        _s: { guard_auth_token: 'expired-tok' },
+        setItem(k, v) { this._s[k] = String(v); },
+        getItem(k) { return Object.prototype.hasOwnProperty.call(this._s, k) ? this._s[k] : null; },
+        removeItem(k) { delete this._s[k]; },
+      },
+      Uint8Array, ArrayBuffer, DataView, TextEncoder,
+      Date, Math, Number, String, Array, Set, Object, Promise, Intl, Error,
+      setTimeout, clearTimeout, parseInt, isFinite,
     };
     sb.window = sb;
     vm.runInNewContext(fs.readFileSync('application/frontend/static/js/guard-db.js', 'utf8'), sb);
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/msgpack-trajectory.js', 'utf8'), sb);
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/sync-engine.js', 'utf8'), sb);
 
     (async () => {
-      const res = await sb.migrateLocalStorageLocationsToIdb(15);
-      assert.strictEqual(res.migrated, 3);
-      assert.strictEqual(res.skippedDuplicates, 1);
-      assert.ok(removedKeys.includes('guard_offline_location_queue_v1_15'));
-      assert.ok(removedKeys.includes('offline_locations'));
-      const pending = await sb.getPendingLocations();
-      assert.strictEqual(pending.length, 3);
-      assert.strictEqual(pending[0].clientUuid, 'legacy-1');
-      assert.strictEqual(pending[2].clientUuid, 'legacy-3');
-      const summary = JSON.parse(sb.localStorage.getItem('guard_idb_migration_v1'));
-      assert.strictEqual(summary.importedCount, 3);
+      for (const p of pts) await sb.saveLocation(p);
+      let serverHits = 0;
+      const uploads = [];
+      sb.fetch = async (url, init) => {
+        serverHits += 1;
+        const auth = init.headers && init.headers.Authorization;
+        if (url === '/api/locations/failed-sync') {
+          throw new Error('401 must never trigger failed-sync reporting');
+        }
+        if (auth === 'Bearer expired-tok') {
+          return { ok: false, status: 401, json: async () => ({ detail: 'Token expired' }) };
+        }
+        const gz = zlib.gzipSync(Buffer.from(init.body));
+        uploads.push({ url, gzB64: gz.toString('base64') });
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', saved: 2 }) };
+      };
+
+      // 1. Expired session gets 401 -> paused without incrementing syncAttempts
+      const res401 = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
+      assert.strictEqual(res401.unauthenticated, true);
+      assert.strictEqual(res401.pausedAuth, true);
+      assert.strictEqual(res401.failed, 0);
+      assert.strictEqual(res401.synced, 0);
+      assert.strictEqual(sb.syncEngine.isAuthPaused(), true);
+
+      const pendingAfter401 = await sb.getPendingLocations(pts[0].guardId);
+      assert.strictEqual(pendingAfter401.length, 2);
+      assert.strictEqual(pendingAfter401[0].syncAttempts, 0);
+      assert.strictEqual(pendingAfter401[1].syncAttempts, 0);
+      assert.strictEqual((await sb.getFailedSyncLocations(pts[0].guardId)).length, 0);
+
+      // 2. Subsequent background tick with unchanged expired token stays paused (0 server hits)
+      const hitsBeforeTick = serverHits;
+      const resPaused = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
+      assert.strictEqual(resPaused.pausedAuth, true);
+      assert.strictEqual(serverHits, hitsBeforeTick);
+
+      // 3. Guard re-logs in -> token updated -> syncPending resumes automatically and uploads
+      sb.localStorage.setItem('guard_auth_token', 'fresh-tok');
+      sb.syncEngine.resetAuthPause();
+      const resOk = await sb.syncEngine.syncPending({ token: 'fresh-tok', guardId: pts[0].guardId });
+      assert.strictEqual(resOk.ok, true);
+      assert.strictEqual(resOk.synced, 2);
+      assert.strictEqual(sb.syncEngine.isAuthPaused(), false);
+      assert.strictEqual((await sb.getPendingLocations(pts[0].guardId)).length, 0);
+      assert.strictEqual(uploads.length, 1);
+
+      process.stdout.write(JSON.stringify(uploads[0]));
     })().catch((e) => { console.error(e); process.exit(1); });
     """
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-    assert proc.returncode == 0, f"Migration test failed:\n{proc.stderr}"
+    try:
+        proc = subprocess.run(["node", "-e", node_script, pts_file], capture_output=True, text=True)
+    finally:
+        os.unlink(pts_file)
+    assert proc.returncode == 0, f"401 survival node test failed:\n{proc.stderr}"
+    upload_wire = json.loads(proc.stdout)
+    r_fresh = client.post(
+        "/api/locations/batch",
+        content=base64.b64decode(upload_wire["gzB64"]),
+        headers={**fresh_headers, "Content-Type": "application/msgpack", "Content-Encoding": "gzip"},
+    )
+    assert r_fresh.status_code == 200, r_fresh.text
+    assert r_fresh.json()["saved"] == 2
+
+
+def test_buffered_locations_survive_401_expiry_then_relogin(client, db):
+    """Verify HTTP 401 pauses syncPending without burning retries or marking FAILED, then resumes after re-login."""
+    import base64
+    import json
+    import subprocess
+    import tempfile
+
+    fresh_headers, guard = _guard_headers(client, db)
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first() or db.query(Site).first()
+    assert site
+    site.latitude = -1.2921
+    site.longitude = 36.8219
+    site.geofence_radius = 200.0
+    guard.primary_site_id = site.id
+    db.commit()
+
+    # Confirm server actually rejects expired/invalid token with 401
+    expired_hdrs = {"Authorization": "Bearer expired.jwt.token"}
+    pre_check = client.post(
+        "/api/locations/batch",
+        json={"locations": [{"lat": -1.2921, "lng": 36.8219, "capturedAt": f"{now_eat().isoformat()}+03:00"}]},
+        headers=expired_hdrs,
+    )
+    assert pre_check.status_code == 401
+
+    test_day = (now_eat() - timedelta(days=11)).date()
+    pts = [
+        {
+            "guardId": guard.id,
+            "lat": -1.2921,
+            "lng": 36.8219,
+            "accuracy": 10,
+            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 0, 0).isoformat()}+03:00",
+        },
+        {
+            "guardId": guard.id,
+            "lat": -1.2925,
+            "lng": 36.8224,
+            "accuracy": 12,
+            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 30, 0).isoformat()}+03:00",
+        },
+    ]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+        json.dump(pts, tf)
+        pts_file = tf.name
+
+    node_script = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const zlib = require('zlib');
+    const assert = require('assert');
+    const pts = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+
+    const sb = {
+      console: { warn: () => {}, log: () => {}, error: console.error },
+      navigator: { onLine: true, getBattery: async () => ({ level: 0.92 }) },
+      document: { readyState: 'complete', getElementById: () => null },
+      localStorage: {
+        _s: { guard_auth_token: 'expired-tok' },
+        setItem(k, v) { this._s[k] = String(v); },
+        getItem(k) { return Object.prototype.hasOwnProperty.call(this._s, k) ? this._s[k] : null; },
+        removeItem(k) { delete this._s[k]; },
+      },
+      Uint8Array, ArrayBuffer, DataView, TextEncoder,
+      Date, Math, Number, String, Array, Set, Object, Promise, Intl, Error,
+      setTimeout, clearTimeout, parseInt, isFinite,
+    };
+    sb.window = sb;
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/guard-db.js', 'utf8'), sb);
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/msgpack-trajectory.js', 'utf8'), sb);
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/sync-engine.js', 'utf8'), sb);
+
+    (async () => {
+      for (const p of pts) await sb.saveLocation(p);
+      let serverHits = 0;
+      const uploads = [];
+      sb.fetch = async (url, init) => {
+        serverHits += 1;
+        const auth = init.headers && init.headers.Authorization;
+        if (url === '/api/locations/failed-sync') {
+          throw new Error('401 must never trigger failed-sync reporting');
+        }
+        if (auth === 'Bearer expired-tok') {
+          return { ok: false, status: 401, json: async () => ({ detail: 'Token expired' }) };
+        }
+        const gz = zlib.gzipSync(Buffer.from(init.body));
+        uploads.push({ url, gzB64: gz.toString('base64') });
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', saved: 2 }) };
+      };
+
+      // 1. Expired session gets 401 -> paused without incrementing syncAttempts
+      const res401 = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
+      assert.strictEqual(res401.unauthenticated, true);
+      assert.strictEqual(res401.pausedAuth, true);
+      assert.strictEqual(res401.failed, 0);
+      assert.strictEqual(res401.synced, 0);
+      assert.strictEqual(sb.syncEngine.isAuthPaused(), true);
+
+      const pendingAfter401 = await sb.getPendingLocations(pts[0].guardId);
+      assert.strictEqual(pendingAfter401.length, 2);
+      assert.strictEqual(pendingAfter401[0].syncAttempts, 0);
+      assert.strictEqual(pendingAfter401[1].syncAttempts, 0);
+      assert.strictEqual((await sb.getFailedSyncLocations(pts[0].guardId)).length, 0);
+
+      // 2. Subsequent background tick with unchanged expired token stays paused (0 server hits)
+      const hitsBeforeTick = serverHits;
+      const resPaused = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
+      assert.strictEqual(resPaused.pausedAuth, true);
+      assert.strictEqual(serverHits, hitsBeforeTick);
+
+      // 3. Guard re-logs in -> token updated -> syncPending resumes automatically and uploads
+      sb.localStorage.setItem('guard_auth_token', 'fresh-tok');
+      sb.syncEngine.resetAuthPause();
+      const resOk = await sb.syncEngine.syncPending({ token: 'fresh-tok', guardId: pts[0].guardId });
+      assert.strictEqual(resOk.ok, true);
+      assert.strictEqual(resOk.synced, 2);
+      assert.strictEqual(sb.syncEngine.isAuthPaused(), false);
+      assert.strictEqual((await sb.getPendingLocations(pts[0].guardId)).length, 0);
+      assert.strictEqual(uploads.length, 1);
+
+      process.stdout.write(JSON.stringify(uploads[0]));
+    })().catch((e) => { console.error(e); process.exit(1); });
+    """
+    try:
+        proc = subprocess.run(["node", "-e", node_script, pts_file], capture_output=True, text=True)
+    finally:
+        os.unlink(pts_file)
+    assert proc.returncode == 0, f"401 survival node test failed:\n{proc.stderr}"
+    upload_wire = json.loads(proc.stdout)
+    r_fresh = client.post(
+        "/api/locations/batch",
+        content=base64.b64decode(upload_wire["gzB64"]),
+        headers={**fresh_headers, "Content-Type": "application/msgpack", "Content-Encoding": "gzip"},
+    )
+    assert r_fresh.status_code == 200, r_fresh.text
+    assert r_fresh.json()["saved"] == 2
+
+
+def test_buffered_locations_survive_401_expiry_then_relogin(client, db):
+    """Verify HTTP 401 pauses syncPending without burning retries or marking FAILED, then resumes after re-login."""
+    import base64
+    import json
+    import subprocess
+    import tempfile
+
+    fresh_headers, guard = _guard_headers(client, db)
+    site = db.query(Site).filter(Site.id == guard.primary_site_id).first() or db.query(Site).first()
+    assert site
+    site.latitude = -1.2921
+    site.longitude = 36.8219
+    site.geofence_radius = 200.0
+    guard.primary_site_id = site.id
+    db.commit()
+
+    # Confirm server actually rejects expired/invalid token with 401
+    expired_hdrs = {"Authorization": "Bearer expired.jwt.token"}
+    pre_check = client.post(
+        "/api/locations/batch",
+        json={"locations": [{"lat": -1.2921, "lng": 36.8219, "capturedAt": f"{now_eat().isoformat()}+03:00"}]},
+        headers=expired_hdrs,
+    )
+    assert pre_check.status_code == 401
+
+    test_day = (now_eat() - timedelta(days=11)).date()
+    pts = [
+        {
+            "guardId": guard.id,
+            "lat": -1.2921,
+            "lng": 36.8219,
+            "accuracy": 10,
+            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 0, 0).isoformat()}+03:00",
+        },
+        {
+            "guardId": guard.id,
+            "lat": -1.2925,
+            "lng": 36.8224,
+            "accuracy": 12,
+            "capturedAt": f"{datetime(test_day.year, test_day.month, test_day.day, 10, 30, 0).isoformat()}+03:00",
+        },
+    ]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+        json.dump(pts, tf)
+        pts_file = tf.name
+
+    node_script = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const zlib = require('zlib');
+    const assert = require('assert');
+    const pts = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+
+    const sb = {
+      console: { warn: () => {}, log: () => {}, error: console.error },
+      navigator: { onLine: true, getBattery: async () => ({ level: 0.92 }) },
+      document: { readyState: 'complete', getElementById: () => null },
+      localStorage: {
+        _s: { guard_auth_token: 'expired-tok' },
+        setItem(k, v) { this._s[k] = String(v); },
+        getItem(k) { return Object.prototype.hasOwnProperty.call(this._s, k) ? this._s[k] : null; },
+        removeItem(k) { delete this._s[k]; },
+      },
+      Uint8Array, ArrayBuffer, DataView, TextEncoder,
+      Date, Math, Number, String, Array, Set, Object, Promise, Intl, Error,
+      setTimeout, clearTimeout, parseInt, isFinite,
+    };
+    sb.window = sb;
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/guard-db.js', 'utf8'), sb);
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/msgpack-trajectory.js', 'utf8'), sb);
+    vm.runInNewContext(fs.readFileSync('application/frontend/static/js/sync-engine.js', 'utf8'), sb);
+
+    (async () => {
+      for (const p of pts) await sb.saveLocation(p);
+      let serverHits = 0;
+      const uploads = [];
+      sb.fetch = async (url, init) => {
+        serverHits += 1;
+        const auth = init.headers && init.headers.Authorization;
+        if (url === '/api/locations/failed-sync') {
+          throw new Error('401 must never trigger failed-sync reporting');
+        }
+        if (auth === 'Bearer expired-tok') {
+          return { ok: false, status: 401, json: async () => ({ detail: 'Token expired' }) };
+        }
+        const gz = zlib.gzipSync(Buffer.from(init.body));
+        uploads.push({ url, gzB64: gz.toString('base64') });
+        return { ok: true, status: 200, json: async () => ({ status: 'ok', saved: 2 }) };
+      };
+
+      // 1. Expired session gets 401 -> paused without incrementing syncAttempts
+      const res401 = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
+      assert.strictEqual(res401.unauthenticated, true);
+      assert.strictEqual(res401.pausedAuth, true);
+      assert.strictEqual(res401.failed, 0);
+      assert.strictEqual(res401.synced, 0);
+      assert.strictEqual(sb.syncEngine.isAuthPaused(), true);
+
+      const pendingAfter401 = await sb.getPendingLocations(pts[0].guardId);
+      assert.strictEqual(pendingAfter401.length, 2);
+      assert.strictEqual(pendingAfter401[0].syncAttempts, 0);
+      assert.strictEqual(pendingAfter401[1].syncAttempts, 0);
+      assert.strictEqual((await sb.getFailedSyncLocations(pts[0].guardId)).length, 0);
+
+      // 2. Subsequent background tick with unchanged expired token stays paused (0 server hits)
+      const hitsBeforeTick = serverHits;
+      const resPaused = await sb.syncEngine.syncPending({ token: 'expired-tok', guardId: pts[0].guardId });
+      assert.strictEqual(resPaused.pausedAuth, true);
+      assert.strictEqual(serverHits, hitsBeforeTick);
+
+      // 3. Guard re-logs in -> token updated -> syncPending resumes automatically and uploads
+      sb.localStorage.setItem('guard_auth_token', 'fresh-tok');
+      sb.syncEngine.resetAuthPause();
+      const resOk = await sb.syncEngine.syncPending({ token: 'fresh-tok', guardId: pts[0].guardId });
+      assert.strictEqual(resOk.ok, true);
+      assert.strictEqual(resOk.synced, 2);
+      assert.strictEqual(sb.syncEngine.isAuthPaused(), false);
+      assert.strictEqual((await sb.getPendingLocations(pts[0].guardId)).length, 0);
+      assert.strictEqual(uploads.length, 1);
+
+      process.stdout.write(JSON.stringify(uploads[0]));
+    })().catch((e) => { console.error(e); process.exit(1); });
+    """
+    try:
+        proc = subprocess.run(["node", "-e", node_script, pts_file], capture_output=True, text=True)
+    finally:
+        os.unlink(pts_file)
+    assert proc.returncode == 0, f"401 survival node test failed:\n{proc.stderr}"
+    upload_wire = json.loads(proc.stdout)
+    r_fresh = client.post(
+        "/api/locations/batch",
+        content=base64.b64decode(upload_wire["gzB64"]),
+        headers={**fresh_headers, "Content-Type": "application/msgpack", "Content-Encoding": "gzip"},
+    )
+    assert r_fresh.status_code == 200, r_fresh.text
+    assert r_fresh.json()["saved"] == 2

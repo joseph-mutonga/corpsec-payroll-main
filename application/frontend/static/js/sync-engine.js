@@ -16,6 +16,7 @@
   var MAX_BATCH_SIZE = 100;
   var MAX_RETRY_ATTEMPTS = 5;
   var syncInFlight = null;
+  var authPausedToken = null;
 
   function computeBackoffDelayMs(syncAttempts, baseMs) {
     var attempts = Number(syncAttempts || 0);
@@ -206,7 +207,23 @@
     syncInFlight = (async function () {
       var token = await resolveAuthTokenAsync(opts.token);
       if (!token) {
-        return { ok: false, unauthenticated: true, synced: 0, failed: 0, skippedFailed: 0 };
+        return { ok: false, unauthenticated: true, pausedAuth: true, synced: 0, failed: 0, skippedFailed: 0 };
+      }
+      if (authPausedToken && authPausedToken === token && !opts.manual) {
+        var pausedPending = typeof getPendingLocations === 'function' ? await getPendingLocations(opts.guardId) : [];
+        return {
+          ok: false,
+          unauthenticated: true,
+          pausedAuth: true,
+          synced: 0,
+          failed: 0,
+          skippedFailed: pausedPending.filter(function (r) { return Number(r.syncAttempts || 0) > MAX_RETRY_ATTEMPTS; }).length,
+          remainingPending: pausedPending.length,
+          error: 'Session expired (HTTP 401). Waiting for re-login.',
+        };
+      }
+      if (authPausedToken && authPausedToken !== token) {
+        authPausedToken = null;
       }
       if (typeof getPendingLocations !== 'function') {
         return { ok: false, error: 'GuardTrackingDB unavailable', synced: 0, failed: 0, skippedFailed: 0 };
@@ -230,6 +247,7 @@
       var lastError = null;
       var syncedIdsAll = [];
       var outOfSiteCount = 0;
+      var pausedAuth = false;
 
       for (var i = 0; i < uploadable.length; i += MAX_BATCH_SIZE) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
@@ -246,6 +264,7 @@
           });
 
           if (res && res.status >= 200 && res.status < 300) {
+            authPausedToken = null;
             var data = await res.json().catch(function () { return {}; });
             var batchIds = Array.isArray(encoded.coveredIds) && encoded.coveredIds.length > 0
               ? encoded.coveredIds
@@ -257,6 +276,13 @@
             outOfSiteCount += Number(data.out_of_site_count || 0);
             syncedIdsAll = syncedIdsAll.concat(batchIds);
             continue;
+          }
+
+          if (res && res.status === 401) {
+            pausedAuth = true;
+            authPausedToken = token;
+            lastError = 'Session expired (HTTP 401). Please sign in again to resume sync.';
+            break;
           }
 
           var errDetail = 'HTTP ' + (res ? res.status : 'error');
@@ -302,7 +328,7 @@
         }
       }
 
-      if (permanentlyFailed.length > 0 || totalFailed > 0) {
+      if (!pausedAuth && (permanentlyFailed.length > 0 || totalFailed > 0)) {
         await reportExceededFailedSyncs(token, guardId);
       }
 
@@ -312,18 +338,20 @@
       }).length;
       var remainingActive = remainingPending.length - remainingSkipped;
 
-      if (totalFailed > 0 || permanentlyFailed.length > 0) {
+      if (!pausedAuth && (totalFailed > 0 || permanentlyFailed.length > 0)) {
         await registerBackgroundLocationSync();
       }
 
-      if (totalFailed === 0 && typeof localStorage !== 'undefined') {
+      if (!pausedAuth && totalFailed === 0 && typeof localStorage !== 'undefined') {
         try {
           localStorage.setItem('guard_last_sync_iso_v1', new Date().toISOString());
         } catch (e) {}
       }
 
       return {
-        ok: totalFailed === 0,
+        ok: !pausedAuth && totalFailed === 0,
+        unauthenticated: pausedAuth,
+        pausedAuth: pausedAuth,
         synced: totalSynced,
         syncedIds: syncedIdsAll,
         failed: totalFailed,
@@ -346,6 +374,8 @@
     MAX_BATCH_SIZE: MAX_BATCH_SIZE,
     MAX_RETRY_ATTEMPTS: MAX_RETRY_ATTEMPTS,
     syncPending: syncPending,
+    resetAuthPause: function () { authPausedToken = null; },
+    isAuthPaused: function () { return Boolean(authPausedToken); },
     registerBackgroundLocationSync: registerBackgroundLocationSync,
     computeBackoffDelayMs: computeBackoffDelayMs,
     isEligibleForRetry: isEligibleForRetry,

@@ -18,6 +18,9 @@ function setToken(token, userDetails) {
     sessionStorage.setItem('guard_user', JSON.stringify(userDetails));
     localStorage.setItem('guard_user', JSON.stringify(userDetails));
   }
+  if (typeof syncEngine !== 'undefined' && typeof syncEngine.resetAuthPause === 'function') {
+    syncEngine.resetAuthPause();
+  }
   syncAuthSnapshotToIdb();
 }
 
@@ -120,7 +123,9 @@ async function handleManualSyncNow() {
     if (getOfflineRequestsQueue().length > 0) await syncOfflineRequestsQueue();
     await refreshPendingLocationCount();
     const totalUploaded = (clockRes.synced || 0) + (locRes.synced || 0);
-    if (locRes.failed > 0 || (locRes.error && locRes.synced === 0)) {
+    if (locRes && (locRes.unauthenticated || locRes.pausedAuth)) {
+      showPortalToast('🔒 Session expired — sign in again to sync buffered locations.', 'warning');
+    } else if (locRes.failed > 0 || (locRes.error && locRes.synced === 0)) {
       showPortalToast(`❌ Sync failed (${locRes.error || 'Network error'}). Retry later.`, 'error');
     } else if (totalUploaded > 0) {
       showPortalToast(`✅ Synced ${totalUploaded} buffered record(s) to server.`, 'success');
@@ -1275,6 +1280,7 @@ async function syncOfflineLocationQueue({ skipClockPrecheck = false, manual = fa
       failed: failedCount,
       skippedFailed,
       error: lastError,
+      unauthenticated: typeof syncEngine !== 'undefined' && typeof syncEngine.isAuthPaused === 'function' ? syncEngine.isAuthPaused() : false,
     };
   })().finally(() => {
     locationSyncInFlight = null;

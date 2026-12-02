@@ -4657,6 +4657,137 @@ function renderTrackingCompleteness() {
 window.toggleTrackingCompletenessView = toggleTrackingCompletenessView;
 window.loadTrackingCompleteness = loadTrackingCompleteness;
 
+const adminNetHistory = [{ state: typeof navigator !== 'undefined' && navigator.onLine ? 'online' : 'offline', at: new Date().toISOString() }];
+window.addEventListener('online', () => adminNetHistory.push({ state: 'online', at: new Date().toISOString() }));
+window.addEventListener('offline', () => adminNetHistory.push({ state: 'offline', at: new Date().toISOString() }));
+
+async function openAdminPwaDiagnostics() {
+  const modal = document.getElementById('modal-admin-pwa-diagnostics');
+  const body = document.getElementById('admin-pwa-diagnostics-body');
+  if (!modal || !body) return;
+  modal.style.display = 'flex';
+
+  let estTxt = 'Unavailable';
+  let persistedTxt = 'Unknown';
+  try {
+    if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+      const est = await navigator.storage.estimate();
+      estTxt = `${((est.usage || 0) / (1024 * 1024)).toFixed(2)} MB / ${((est.quota || 0) / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    if (navigator.storage && typeof navigator.storage.persisted === 'function') {
+      persistedTxt = (await navigator.storage.persisted()) ? 'Granted (Persistent)' : 'Best-Effort';
+    }
+  } catch (e) {}
+
+  let permTxt = 'Unknown';
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      permTxt = (await navigator.permissions.query({ name: 'geolocation' })).state;
+    }
+  } catch (e) {}
+
+  const wakeSupported = Boolean(typeof navigator !== 'undefined' && navigator.wakeLock);
+  const lastSync = localStorage.getItem('guard_last_sync_iso_v1') || 'N/A (Device Guard Portal)';
+  let pendingQueueCount = 0;
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      pendingQueueCount = await new Promise((resolve) => {
+        const req = indexedDB.open('GuardTrackingDB');
+        req.onerror = () => resolve(0);
+        req.onsuccess = () => {
+          try {
+            const db = req.result;
+            if (!db.objectStoreNames.contains('locations')) { db.close(); return resolve(0); }
+            const tx = db.transaction('locations', 'readonly');
+            const getAll = tx.objectStore('locations').getAll();
+            getAll.onsuccess = () => {
+              const arr = Array.isArray(getAll.result) ? getAll.result : [];
+              resolve(arr.filter((r) => r.synced !== true).length);
+            };
+            getAll.onerror = () => resolve(0);
+            tx.oncomplete = () => db.close();
+          } catch (e) { resolve(0); }
+        };
+      });
+    }
+  } catch (e) {}
+
+  let serverFailedCnt = 0;
+  let silentGuards = [];
+  let clientErrors = [];
+  try {
+    const [fRes, sRes, eRes] = await Promise.all([
+      apiFetch('/attendance/failed-sync?status=FAILED').catch(() => null),
+      apiFetch('/attendance/monitoring/silent-guards?silence_minutes=90').catch(() => null),
+      apiFetch('/attendance/client-errors?limit=10').catch(() => null),
+    ]);
+    if (fRes && fRes.ok) serverFailedCnt = (await fRes.json()).length;
+    if (sRes && sRes.ok) silentGuards = ((await sRes.json()).silent_guards) || [];
+    if (eRes && eRes.ok) clientErrors = (await eRes.json()) || [];
+  } catch (e) {}
+
+  const silentListHtml = silentGuards.length
+    ? silentGuards.map((g) => `<li><b>${escapeHtml(g.guard_name)}</b> (${escapeHtml(g.site_name)}) — ${g.silence_minutes}m without GPS ping</li>`).join('')
+    : '<li style="color:#166534;">No active shifts silent &gt;90m</li>';
+
+  const errorListHtml = clientErrors.length
+    ? clientErrors.slice(0, 8).map((er) => `<li><code>${escapeHtml((er.occurred_at || '').slice(0, 16))}</code> <b>[${escapeHtml(er.error_type)}]</b> ${escapeHtml(er.guard_name || 'Device')}: ${escapeHtml((er.message || '').slice(0, 90))}</li>`).join('')
+    : '<li style="color:#64748B;">No client telemetry errors reported</li>';
+
+  const histList = adminNetHistory.slice(-10).reverse().map((h) => `<li><code>${escapeHtml(h.at)}</code> — <b>${escapeHtml(h.state.toUpperCase())}</b></li>`).join('');
+  body.innerHTML = `
+    <div style="display:grid; gap:8px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:12px; margin-bottom:10px;">
+      <div><strong>Storage Usage (navigator.storage.estimate):</strong> ${escapeHtml(estTxt)}</div>
+      <div><strong>Persistent Storage:</strong> ${escapeHtml(persistedTxt)}</div>
+      <div><strong>Local Pending Queue Size:</strong> ${pendingQueueCount}</div>
+      <div><strong>Server Failed Syncs (&gt;5 attempts):</strong> ${serverFailedCnt}</div>
+      <div><strong>Active Silent Guards (&gt;90m zero pings):</strong> ${silentGuards.length}</div>
+      <div><strong>Recent Client Telemetry Errors:</strong> ${clientErrors.length}</div>
+      <div><strong>Last Guard Sync Time:</strong> ${escapeHtml(lastSync)}</div>
+      <div><strong>Geolocation Permission:</strong> ${escapeHtml(permTxt)}</div>
+      <div><strong>Wake Lock API:</strong> ${wakeSupported ? 'Supported' : 'Unsupported'}</div>
+    </div>
+    <div style="margin-bottom:10px;"><strong>Silent Active Shifts (&gt;90m No GPS Ping):</strong><ul style="margin:4px 0 0 18px; padding:0; font-size:11.5px;">${silentListHtml}</ul></div>
+    <div style="margin-bottom:10px;"><strong>Recent Client Error Telemetry:</strong><ul style="margin:4px 0 0 18px; padding:0; font-size:11.5px;">${errorListHtml}</ul></div>
+    <div><strong>Session Online / Offline History:</strong></div>
+    <ul style="margin:6px 0 0 18px; padding:0; font-size:11.5px;">${histList}</ul>
+  `;
+}
+
+function closeAdminPwaDiagnostics() {
+  const modal = document.getElementById('modal-admin-pwa-diagnostics');
+  if (modal) modal.style.display = 'none';
+}
+
+window.openAdminPwaDiagnostics = openAdminPwaDiagnostics;
+window.closeAdminPwaDiagnostics = closeAdminPwaDiagnostics;
+
+document.addEventListener('DOMContentLoaded', () => {
+  let clicks = 0;
+  let timer = null;
+  const brand = document.getElementById('admin-brand-tap');
+  if (brand) {
+    brand.addEventListener('click', () => {
+      clicks += 1;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { clicks = 0; }, 1800);
+      if (clicks >= 5) {
+        clicks = 0;
+        openAdminPwaDiagnostics();
+      }
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && e.key && e.key.toUpperCase() === 'D') {
+      e.preventDefault();
+      openAdminPwaDiagnostics();
+    }
+  });
+  if (window.location && window.location.hash === '#diagnostics') {
+    openAdminPwaDiagnostics();
+  }
+});
+
 function onGeofenceMonthChanged() {
   const dateEl = document.getElementById('geo-filter-date');
   if (dateEl) dateEl.value = '';
@@ -7950,7 +8081,9 @@ function updateAdminNotifications() {
       systemAlerts.forEach(alert => {
         const timeStr = alert.created_at ? String(alert.created_at).replace('T', ' ').slice(0, 16) + ' EAT' : '';
         const targetTab = alert.notification_type === 'HABITUAL_LATENESS' ? 'habitual-lateness' : 'attendance';
-        const iconChar = alert.notification_type === 'HABITUAL_LATENESS' ? '🚨' : '⏰';
+        const iconChar = alert.notification_type === 'HABITUAL_LATENESS'
+          ? '🚨'
+          : (alert.notification_type === 'NO_GPS_PING_90M' ? '📵' : '⏰');
         notifHtml += `
           <div class="notification-item" onclick="switchTab('${targetTab}'); const m = document.getElementById('dropdown-notifications'); if(m) m.style.display='none';">
             <div class="notification-item-title">${iconChar} ${escapeHtml(alert.title)}</div>

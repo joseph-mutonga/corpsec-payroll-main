@@ -15,8 +15,10 @@
     GAP_BACKFILL: 3,
     STATIONARY: 4,
     AUTO_2MIN: 5,
+    EVENT_GEOFENCE: 6,
+    EVENT_MOTION: 7,
   };
-  var CODE_TO_SOURCE = ['AUTO_30MIN', 'CLOCK_IN', 'CLOCK_OUT', 'GAP_BACKFILL', 'STATIONARY', 'AUTO_2MIN'];
+  var CODE_TO_SOURCE = ['AUTO_30MIN', 'CLOCK_IN', 'CLOCK_OUT', 'GAP_BACKFILL', 'STATIONARY', 'AUTO_2MIN', 'EVENT_GEOFENCE', 'EVENT_MOTION'];
 
   function roundCoord6(val) {
     var num = Number(val);
@@ -135,15 +137,15 @@
       var aLng = roundCoord6(anchor.lng !== undefined ? anchor.lng : anchor.longitude);
       var runEnd = i;
 
-      // Never collapse explicit CLOCK_IN / CLOCK_OUT / GAP_BACKFILL markers into unrelated stationary blocks
+      // Never collapse explicit CLOCK_IN / CLOCK_OUT / EVENT_* / GAP_BACKFILL markers into unrelated stationary blocks
       var anchorSrc = String(anchor.source || 'AUTO_30MIN');
-      var anchorIsFixedEvent = Boolean(anchor.eventType) || anchorSrc === 'CLOCK_IN' || anchorSrc === 'CLOCK_OUT' || anchor.isGap;
+      var anchorIsFixedEvent = Boolean(anchor.eventType) || anchorSrc === 'CLOCK_IN' || anchorSrc === 'CLOCK_OUT' || anchorSrc === 'EVENT_GEOFENCE' || anchorSrc === 'EVENT_MOTION' || anchor.isGap;
 
       if (!anchorIsFixedEvent) {
         while (runEnd + 1 < records.length) {
           var cand = records[runEnd + 1];
           var candSrc = String(cand.source || 'AUTO_30MIN');
-          if (cand.eventType || candSrc === 'CLOCK_IN' || candSrc === 'CLOCK_OUT' || cand.isGap) break;
+          if (cand.eventType || candSrc === 'CLOCK_IN' || candSrc === 'CLOCK_OUT' || candSrc === 'EVENT_GEOFENCE' || candSrc === 'EVENT_MOTION' || cand.isGap) break;
           var cLat = roundCoord6(cand.lat !== undefined ? cand.lat : cand.latitude);
           var cLng = roundCoord6(cand.lng !== undefined ? cand.lng : cand.longitude);
           if (haversineMeters(aLat, aLng, cLat, cLng) <= eps) {
@@ -193,7 +195,7 @@
     // Always preserve explicit stationary/fixed event points too so no stationary span or event is dropped
     var keepSet = new Set(keptIdx);
     stage1.forEach(function (pt, idx) {
-      if (pt.eventType || pt.isStationary || pt.source === 'CLOCK_IN' || pt.source === 'CLOCK_OUT' || pt.isGap) {
+      if (pt.eventType || pt.isStationary || pt.source === 'CLOCK_IN' || pt.source === 'CLOCK_OUT' || pt.source === 'EVENT_GEOFENCE' || pt.source === 'EVENT_MOTION' || pt.isGap) {
         keepSet.add(idx);
       }
     });

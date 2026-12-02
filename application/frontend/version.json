@@ -1,9 +1,9 @@
 {
   "app_name": "CorpSec Payroll & Security Workforce System",
-  "version": "2.5.33",
-  "build_number": 2026112203,
-  "release_name": "CorpSec Enterprise 2.5.33",
-  "release_date": "2026-11-22",
+  "version": "20261202_v9",
+  "build_number": 2026120209,
+  "release_name": "CorpSec Enterprise 20261202_v9",
+  "release_date": "2026-12-02",
   "silent_update": true,
   "check_interval_seconds": 15,
   "assets": [
@@ -11,13 +11,20 @@
     "/static/css/styles.css",
     "/static/js/portal.js",
     "/static/css/portal.css",
+    "/static/js/dexie.min.js",
+    "/static/js/error-reporter.js",
+    "/static/js/guard-db.js",
+    "/static/js/msgpack-trajectory.js",
+    "/static/js/sync-engine.js",
     "/static/js/silent-updater.js",
     "/static/js/call-center.js",
     "/static/css/call-center.css",
     "/static/js/ai-assistant.js",
     "/static/css/ai-assistant.css",
     "/manifest.json",
-    "/portal-sw.js"
+    "/portal-manifest.json",
+    "/portal-sw.js",
+    "/guard-sw.js"
   ],
   "features": [
     "Guards Directory Application Download Center (Windows Batch Launcher, Full Setup Bundle ZIP, Mobile PWA & WhatsApp/SMS dispatch tools)",

@@ -2293,7 +2293,7 @@ def _parse_optional_iso_eat(val: Any) -> Optional[datetime]:
         return None
 
 
-_MSG_PACK_SOURCES = ["AUTO_30MIN", "CLOCK_IN", "CLOCK_OUT", "GAP_BACKFILL", "STATIONARY", "AUTO_2MIN"]
+_MSG_PACK_SOURCES = ["AUTO_30MIN", "CLOCK_IN", "CLOCK_OUT", "GAP_BACKFILL", "STATIONARY", "AUTO_2MIN", "EVENT_GEOFENCE", "EVENT_MOTION"]
 
 
 def _decode_msgpack(buf: bytes) -> Any:
