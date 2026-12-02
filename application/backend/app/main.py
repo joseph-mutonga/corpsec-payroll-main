@@ -23,7 +23,7 @@ from application.backend.app.core.config import settings
 from application.backend.app.core.database import engine, Base, SessionLocal, sync_db_schema
 from application.backend.app.core.limiter import limiter, _rate_limit_exceeded_handler
 from application.backend.app.core.login_security import LoginSecurityMiddleware, login_security_store
-from application.backend.app.services.attendance_service import process_expired_shifts_with_grace
+from application.backend.app.services.attendance_service import process_expired_shifts_with_grace, monitor_silent_active_shifts
 from slowapi.errors import RateLimitExceeded
 from application.backend.app.models import *
 from application.backend.app.api.v1 import (
@@ -49,6 +49,7 @@ async def _shift_grace_monitor_loop():
             db = SessionLocal()
             try:
                 process_expired_shifts_with_grace(db, grace_minutes=10)
+                monitor_silent_active_shifts(db, silence_minutes=90)
             finally:
                 db.close()
         except Exception as err:
@@ -145,6 +146,7 @@ app.include_router(shifts.router, prefix=settings.API_V1_STR)
 app.include_router(roster.router, prefix=settings.API_V1_STR)
 app.include_router(off_days.router, prefix=settings.API_V1_STR)
 app.include_router(attendance.router, prefix=settings.API_V1_STR)
+app.include_router(attendance.locations_router, prefix="/api")
 app.include_router(overtime.router, prefix=settings.API_V1_STR)
 app.include_router(payroll.router, prefix=settings.API_V1_STR)
 app.include_router(payslips.router, prefix=settings.API_V1_STR)

@@ -378,6 +378,13 @@ def sync_db_schema():
             if "guard_location_logs" in existing_tables:
                 loc_cols = [c["name"] for c in insp.get_columns("guard_location_logs")]
                 loc_sync = [
+                    ("client_uuid", "VARCHAR(64) NULL"),
+                    ("speed", "FLOAT NULL"),
+                    ("heading", "FLOAT NULL"),
+                    ("battery_level", "FLOAT NULL"),
+                    ("event_type", "VARCHAR(48) NULL"),
+                    ("quality_flag", "VARCHAR(32) DEFAULT 'VALID'"),
+                    ("implied_speed_kmh", "FLOAT NULL"),
                     ("site_id", "INTEGER NULL"),
                     ("distance_meters", "FLOAT NULL"),
                     ("geofence_status", "VARCHAR(32) DEFAULT 'WITHIN_SITE'"),

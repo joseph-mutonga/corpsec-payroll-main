@@ -182,7 +182,7 @@ function updateGuardRootResumeBanner() {
       }
       resumeEl.style.display = 'block';
       return;
-    } catch (e) {}
+    } catch (e) { }
   }
   resumeEl.style.display = 'none';
 }
@@ -1420,7 +1420,7 @@ function updateUserProfileDisplay(userData) {
   }
 
   if (isFinRestricted) {
-    try { setPayrollMetricsZero(); } catch (e) {}
+    try { setPayrollMetricsZero(); } catch (e) { }
   }
 
   // Adjust for SUPERVISOR
@@ -1556,7 +1556,7 @@ async function initApp(preloadedUser = null) {
         loadHabitualLatenessBadgeCount(),
         (user && (user.role === 'ADMIN' || user.role === 'HR')) ? loadPayrollReview() : loadSupervisorAttendanceRoll(),
         (user && user.role === 'ADMIN') ? loadAuditLogs() : Promise.resolve()
-      ]).catch(() => {});
+      ]).catch(() => { });
     }, 150);
 
     if (!window._sysNotifPollTimer) {
@@ -3127,8 +3127,8 @@ async function viewGuardFile(guardId) {
     if (body) {
       body.innerHTML = html;
     }
-    loadSingleGuardFileDocumentsAndWelfare(guardId).catch(() => {});
-    loadSingleGuardLoginAccessCard(guardId).catch(() => {});
+    loadSingleGuardFileDocumentsAndWelfare(guardId).catch(() => { });
+    loadSingleGuardLoginAccessCard(guardId).catch(() => { });
 
     const mainContainer = document.querySelector('.content-container');
     if (mainContainer && mainContainer.scrollTo) {
@@ -3397,23 +3397,23 @@ async function handleAmendGuardSubmit(e) {
 
   const payload = isSupervisor
     ? {
-        full_name, national_id, phone, email, gender, date_of_birth,
-        site_id, shift_id, is_reliever,
-        education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
-      }
+      full_name, national_id, phone, email, gender, date_of_birth,
+      site_id, shift_id, is_reliever,
+      education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
+    }
     : (isOpMgr
       ? {
-          full_name, national_id, phone, email, gender, date_of_birth,
-          site_id, shift_id, supervisor_id, is_reliever, is_super_guard,
-          education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
-        }
+        full_name, national_id, phone, email, gender, date_of_birth,
+        site_id, shift_id, supervisor_id, is_reliever, is_super_guard,
+        education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
+      }
       : {
-          full_name, national_id, phone, email, gender, date_of_birth,
-          site_id, shift_id, supervisor_id, basic_salary, is_reliever, is_super_guard,
-          payment_method, mpesa_number, bank_name, bank_account,
-          kra_pin, nssf_number, shif_number,
-          education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
-        });
+        full_name, national_id, phone, email, gender, date_of_birth,
+        site_id, shift_id, supervisor_id, basic_salary, is_reliever, is_super_guard,
+        payment_method, mpesa_number, bank_name, bank_account,
+        kra_pin, nssf_number, shif_number,
+        education_level, blood_group, emergency_contact_name, emergency_contact_phone, next_of_kin
+      });
   if (!isSupervisor && empNoVal) payload.employee_number = empNoVal;
   if (hire_date) payload.hire_date = hire_date;
 
@@ -4325,10 +4325,15 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
     const siteCoords = (entry.site_latitude != null && entry.site_longitude != null)
       ? `${Number(entry.site_latitude).toFixed(5)}, ${Number(entry.site_longitude).toFixed(5)}`
       : 'Not Configured';
+    const interpCount = Array.isArray(entry.interpolated_trail) ? entry.interpolated_trail.length : 0;
+    const compPct = entry.completeness_pct != null ? `${entry.completeness_pct}%` : '—';
+    const gapCnt = entry.backfilled_gaps_count || 0;
+    const qFlags = (entry.low_accuracy_count || 0) + (entry.drift_count || 0);
     sumEl.innerHTML = `
       <strong>Assigned Site Coordinates:</strong> ${siteCoords} &nbsp;|&nbsp;
-      <strong>30-Min Shift Trail:</strong> ${capturedSlots} / ${expectedSlots} Locations &nbsp;|&nbsp;
-      <strong>Total Pings:</strong> ${entry.total_pings} &nbsp;|&nbsp;
+      <strong>Coverage:</strong> ${capturedSlots} / ${expectedSlots} (${compPct}) &nbsp;|&nbsp;
+      <strong>Pings:</strong> ${entry.total_pings} (Gaps: ${gapCnt}, Interp 5m: ${interpCount}) &nbsp;|&nbsp;
+      <strong>Quality Flags:</strong> ${qFlags} &nbsp;|&nbsp;
       <strong>Out-of-Site (&gt;${thresh}m):</strong> ${entry.out_of_site_pings} (~${entry.out_of_site_duration_minutes} min)
     `;
   }
@@ -4384,13 +4389,18 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
       const extraLogs = (entry.logs || []).filter(p => !matchedLogIds.has(p.id));
       extraLogs.forEach(p => {
         const isOut = p.geofence_status === 'OUT_OF_SITE';
+        const qFlag = p.quality_flag || 'VALID';
+        const qBadge = qFlag === 'GPS_DRIFT'
+          ? ` <span class="badge" style="background:#FEF2F2; color:#991B1B;">DRIFT &gt;100km/h</span>`
+          : (qFlag === 'LOW_ACCURACY' ? ` <span class="badge" style="background:#FFFBEB; color:#92400E;">LOW ACCURACY &gt;100m</span>` : '');
         const badge = isOut
-          ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">OUT OF SITE (${Math.round(p.distance_meters || 0)}m)</span>`
-          : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN ${thresh}m (${Math.round(p.distance_meters || 0)}m)</span>`;
+          ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">OUT OF SITE (${Math.round(p.distance_meters || 0)}m)</span>${qBadge}`
+          : `<span class="badge" style="background:#DCFCE7; color:#166534;">WITHIN ${thresh}m (${Math.round(p.distance_meters || 0)}m)</span>${qBadge}`;
         const distTxt = p.distance_meters != null ? `${Math.round(p.distance_meters)}m` : '—';
         const accTxt = p.accuracy != null ? `±${Math.round(p.accuracy)}m` : '—';
         const coordUrl = `https://maps.google.com/?q=${p.latitude},${p.longitude}`;
-        const srcTxt = `${escapeHtml(p.source || 'AUTO_30MIN')}${p.offline_queued ? ' (Offline Sync)' : ''}`;
+        const evTxt = p.event_type ? ` [${escapeHtml(p.event_type)}]` : '';
+        const srcTxt = `${escapeHtml(p.source || 'AUTO_30MIN')}${evTxt}${p.offline_queued ? ' (Offline Sync)' : ''}`;
         rowsHtml.push(`
           <tr>
             <td>${escapeHtml(formatKenyaTime(p.recorded_at))}</td>
@@ -4399,6 +4409,25 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
             <td><b>${distTxt}</b></td>
             <td>${badge}</td>
             <td>${srcTxt}</td>
+          </tr>
+        `);
+      });
+
+      // Render smooth constant-velocity 5-min interpolated waypoints between sparse captures
+      (entry.interpolated_trail || []).forEach(ip => {
+        const isOut = ip.geofence_status === 'OUT_OF_SITE';
+        const badge = isOut
+          ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">INTERP OUT OF SITE (${Math.round(ip.distance_meters || 0)}m)</span>`
+          : `<span class="badge" style="background:#EFF6FF; color:#1D4ED8;">SMOOTH 5m (${Math.round(ip.distance_meters || 0)}m)</span>`;
+        const distTxt = ip.distance_meters != null ? `${Math.round(ip.distance_meters)}m` : '—';
+        rowsHtml.push(`
+          <tr style="background:#F8FAFC; color:#475569;">
+            <td>${escapeHtml(formatKenyaTime(ip.recorded_at))} <span style="font-size:10px; color:#64748B;">(Est)</span></td>
+            <td style="font-family:monospace;">${Number(ip.latitude).toFixed(5)}, ${Number(ip.longitude).toFixed(5)}</td>
+            <td>Est</td>
+            <td>${distTxt}</td>
+            <td>${badge}</td>
+            <td>INTERPOLATED_5MIN</td>
           </tr>
         `);
       });
@@ -4506,10 +4535,127 @@ async function loadGeofenceAudit() {
     }
     cachedGeofenceAuditEntries = geoRes.ok ? await geoRes.json() : [];
     renderGeofenceAuditQueue();
+    loadFailedLocationSyncs();
   } catch (err) {
     console.error('loadGeofenceAudit error:', err);
   }
 }
+
+let cachedFailedSyncRows = [];
+
+async function loadFailedLocationSyncs() {
+  try {
+    const res = await apiFetch('/attendance/failed-sync?status=FAILED');
+    if (!res.ok) return;
+    cachedFailedSyncRows = await res.json();
+    const badge = document.getElementById('failed-sync-badge');
+    if (badge) badge.textContent = String(cachedFailedSyncRows.length);
+    renderFailedLocationSyncs();
+  } catch (err) {
+    console.error('loadFailedLocationSyncs error:', err);
+  }
+}
+
+function toggleFailedLocationSyncView() {
+  const panel = document.getElementById('failed-sync-panel');
+  if (!panel) return;
+  const open = panel.style.display !== 'none';
+  panel.style.display = open ? 'none' : 'block';
+  if (!open) loadFailedLocationSyncs();
+}
+
+function renderFailedLocationSyncs() {
+  const tbody = document.getElementById('failed-sync-table-body');
+  if (!tbody) return;
+  if (!cachedFailedSyncRows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:14px; color:#64748B;">No permanently failed location sync records (&gt;5 attempts).</td></tr>';
+    return;
+  }
+  tbody.innerHTML = cachedFailedSyncRows.map((r) => {
+    const coords = (r.latitude != null && r.longitude != null)
+      ? `${Number(r.latitude).toFixed(5)}, ${Number(r.longitude).toFixed(5)}`
+      : 'No coordinates';
+    return `
+      <tr>
+        <td><strong>${escapeHtml(r.guard_name || `Guard #${r.guard_id}`)}</strong><div style="font-size:11px; color:#64748B;">#${escapeHtml(r.employee_number || '--')}</div></td>
+        <td style="font-size:12px;">${escapeHtml(r.captured_at || r.created_at || '--')}</td>
+        <td style="font-size:12px; font-family:monospace;">${escapeHtml(coords)}</td>
+        <td><span class="status-badge danger">${Number(r.sync_attempts || 0)} attempts</span></td>
+        <td style="font-size:11.5px; color:#991B1B; max-width:220px;">${escapeHtml(r.last_error || 'Unknown error')}</td>
+        <td><span class="status-badge warning">${escapeHtml(r.status || 'FAILED')}</span></td>
+        <td><button type="button" class="btn btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="resolveFailedLocationSync(${Number(r.id)})">✓ Resolve</button></td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function resolveFailedLocationSync(failedId) {
+  try {
+    const res = await apiFetch(`/attendance/failed-sync/${failedId}/resolve`, { method: 'POST' });
+    if (!res.ok) return;
+    await loadFailedLocationSyncs();
+  } catch (err) {
+    console.error('resolveFailedLocationSync error:', err);
+  }
+}
+
+window.toggleFailedLocationSyncView = toggleFailedLocationSyncView;
+window.loadFailedLocationSyncs = loadFailedLocationSyncs;
+window.resolveFailedLocationSync = resolveFailedLocationSync;
+
+let cachedCompletenessRows = [];
+
+async function loadTrackingCompleteness() {
+  try {
+    const qs = buildGeofenceAuditQueryString();
+    const res = await apiFetch(`/attendance/data-completeness${qs ? `?${qs}` : ''}`);
+    if (!res.ok) return;
+    cachedCompletenessRows = await res.json();
+    renderTrackingCompleteness();
+  } catch (err) {
+    console.error('loadTrackingCompleteness error:', err);
+  }
+}
+
+function toggleTrackingCompletenessView() {
+  const panel = document.getElementById('coverage-completeness-panel');
+  if (!panel) return;
+  const open = panel.style.display !== 'none';
+  panel.style.display = open ? 'none' : 'block';
+  if (!open) loadTrackingCompleteness();
+}
+
+function renderTrackingCompleteness() {
+  const tbody = document.getElementById('coverage-completeness-table-body');
+  if (!tbody) return;
+  if (!cachedCompletenessRows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:14px; color:#64748B;">No shift attendance records found for completeness audit.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = cachedCompletenessRows.map((r) => {
+    const pct = Number(r.completeness_pct || 0);
+    const barColor = pct >= 80 ? '#10B981' : (pct >= 50 ? '#F59E0B' : '#EF4444');
+    return `
+      <tr>
+        <td><strong>${escapeHtml(r.guard_name)}</strong><div style="font-size:11px; color:#64748B;">#${escapeHtml(r.employee_number || '--')}</div></td>
+        <td><div>${escapeHtml(r.site_name)}</div><div style="font-size:11px; color:#64748B;">${escapeHtml(r.shift_date)}</div></td>
+        <td><b>${Number(r.expected_pings || 0)}</b></td>
+        <td><span class="status-badge active">${Number(r.received_pings || 0)}</span></td>
+        <td>${Number(r.backfilled_gaps || 0) > 0 ? `<span class="status-badge warning">${Number(r.backfilled_gaps)} gap(s)</span>` : '0'}</td>
+        <td>${Number(r.low_accuracy_flags || 0)} low-acc / ${Number(r.drift_flags || 0)} drift</td>
+        <td style="min-width:120px;">
+          <div style="font-size:11.5px; font-weight:700; color:#0F172A; margin-bottom:3px;">${pct}% (${Number(r.captured_slots || 0)}/${Number(r.expected_pings || 0)})</div>
+          <div style="height:6px; background:#E2E8F0; border-radius:9999px; overflow:hidden;">
+            <div style="height:100%; width:${pct}%; background:${barColor};"></div>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+window.toggleTrackingCompletenessView = toggleTrackingCompletenessView;
+window.loadTrackingCompleteness = loadTrackingCompleteness;
 
 function onGeofenceMonthChanged() {
   const dateEl = document.getElementById('geo-filter-date');
@@ -8509,9 +8655,9 @@ async function openAddSiteModal(presetClientName = '') {
   await Promise.allSettled([
     loadRegions(),
     (!supervisorsCache || supervisorsCache.length === 0)
-      ? apiFetch('/supervisors').then(r => r.ok ? r.json() : null).then(d => { if (Array.isArray(d)) supervisorsCache = d; }).catch(() => {})
+      ? apiFetch('/supervisors').then(r => r.ok ? r.json() : null).then(d => { if (Array.isArray(d)) supervisorsCache = d; }).catch(() => { })
       : Promise.resolve(),
-    (!cachedGuards || cachedGuards.length === 0) ? loadGuards().catch(() => {}) : Promise.resolve(),
+    (!cachedGuards || cachedGuards.length === 0) ? loadGuards().catch(() => { }) : Promise.resolve(),
     loadClientsForSiteDropdown('new-site-client', presetClientName)
   ]);
 
@@ -11637,10 +11783,9 @@ async function loadInvoices() {
             <a href="javascript:void(0)" onclick="viewInvoice(${inv.id})" style="font-weight:700; color:#0D7682; text-decoration:none;">${inv.invoice_number}</a>
           </td>
           <td><b>${escapeHtml(inv.client_name || '-')}</b></td>
-          <td>${
-            (inv.billing_scope === 'COMPANY' || !inv.site_id)
-              ? `<span class="badge" style="background:#EFF6FF; color:#1D4ED8; font-weight:600;">🏢 ${escapeHtml(inv.site_name || 'All Assigned Sites')}</span>`
-              : escapeHtml(inv.site_name || '-')
+          <td>${(inv.billing_scope === 'COMPANY' || !inv.site_id)
+            ? `<span class="badge" style="background:#EFF6FF; color:#1D4ED8; font-weight:600;">🏢 ${escapeHtml(inv.site_name || 'All Assigned Sites')}</span>`
+            : escapeHtml(inv.site_name || '-')
           }</td>
           <td><span class="badge" style="background:#F3E8FF; color:#6B21A8;">${inv.billing_period || '-'}</span></td>
           <td style="font-size:11px; color:#475569;">
@@ -13655,7 +13800,7 @@ async function openCreateContractModal(clientId) {
     try {
       const cRes = await apiFetch('/clients');
       if (cRes.ok) cachedClients = (await cRes.json()) || [];
-    } catch (_) {}
+    } catch (_) { }
   }
   if (clientSelect) {
     clientSelect.innerHTML = '<option value="">Select Client Organization...</option>' +
@@ -21399,8 +21544,8 @@ async function loadSingleGuardLoginAccessCard(guardId) {
           <div style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase;">Account Activation &amp; Link Status</div>
           <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
             ${d.is_activated
-              ? '<span class="badge" style="background:#DCFCE7; color:#166534;">Account Activated</span>'
-              : '<span class="badge" style="background:#FEF3C7; color:#92400E;">Pending Activation</span>'}
+        ? '<span class="badge" style="background:#DCFCE7; color:#166534;">Account Activated</span>'
+        : '<span class="badge" style="background:#FEF3C7; color:#92400E;">Pending Activation</span>'}
             ${_buildAccessStatusBadge(d.link_status, d.is_activated)}
           </div>
           <div style="font-size:11px; color:#64748B; margin-top:4px;">Last Successful Login: <b>${escapeHtml(_formatAccessDateTime(d.last_login))}</b></div>
@@ -21500,13 +21645,13 @@ async function copyGuardAccessLink(guardId) {
     const url = linkMeta && linkMeta.activation_url ? linkMeta.activation_url : '';
     if (!url) throw new Error('No activation URL returned');
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(url).catch(() => {});
+      await navigator.clipboard.writeText(url).catch(() => { });
     }
     if (linkMeta.id) {
       await apiFetch(`/guard-access-links/${linkMeta.id}/track-share`, {
         method: 'POST',
         body: JSON.stringify({ channel: 'MANUAL_COPY' })
-      }).catch(() => {});
+      }).catch(() => { });
     }
     showToast('📋 Personal guard activation link copied to clipboard!', 'success');
     if (currentViewedGuard && Number(currentViewedGuard.id) === Number(guardId)) {
@@ -21579,13 +21724,13 @@ async function copyShareModalLink() {
   const val = urlInp ? urlInp.value.trim() : '';
   if (!val) return;
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    await navigator.clipboard.writeText(val).catch(() => {});
+    await navigator.clipboard.writeText(val).catch(() => { });
   }
   if (_activeShareModalContext && _activeShareModalContext.linkId) {
     await apiFetch(`/guard-access-links/${_activeShareModalContext.linkId}/track-share`, {
       method: 'POST',
       body: JSON.stringify({ channel: 'MANUAL_COPY' })
-    }).catch(() => {});
+    }).catch(() => { });
   }
   showToast('📋 Personal activation link copied!', 'success');
 }
@@ -21603,7 +21748,7 @@ async function launchWhatsAppShareFromModal() {
     await apiFetch(`/guard-access-links/${_activeShareModalContext.linkId}/track-share`, {
       method: 'POST',
       body: JSON.stringify({ channel: 'WHATSAPP_SHARE' })
-    }).catch(() => {});
+    }).catch(() => { });
   }
   showToast('WhatsApp window opened with prefilled activation message. Verify delivery in WhatsApp.', 'info');
   loadGuardLoginLinksTable();
@@ -21687,7 +21832,7 @@ async function openGuardAccessHistoryModal(guardId) {
     let html = `<h4 style="margin:0 0 8px 0; font-size:13px;">Generated Activation Links</h4>`;
     html += links.length
       ? `<table class="data-table" style="font-size:11.5px; margin-bottom:16px;"><thead><tr><th>Ref</th><th>Status</th><th>Generated</th><th>Expires</th><th>Used / Revoked</th><th>Sent Via</th></tr></thead><tbody>` +
-        links.map(l => `<tr>
+      links.map(l => `<tr>
           <td><code>${escapeHtml(l.link_reference)}</code></td>
           <td>${_buildAccessStatusBadge(l.status, l.status === 'USED')}</td>
           <td>${escapeHtml(_formatAccessDateTime(l.created_at))}<br><span style="color:#64748B;">${escapeHtml(l.created_by_name || '')}</span></td>

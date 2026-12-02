@@ -8,22 +8,37 @@
  * - API security: Strict bypass for /api/* (never caches auth/OTP/payroll/personal data).
  */
 
-const GUARD_SW_VERSION = '20261201_v14';
+try {
+  importScripts('/static/js/dexie.min.js', '/static/js/error-reporter.js', '/static/js/guard-db.js', '/static/js/msgpack-trajectory.js', '/static/js/sync-engine.js');
+} catch (e) {}
+
+const GUARD_SW_VERSION = '20261202_v8';
 const GUARD_SHELL_CACHE = `corpsec-guard-shell-${GUARD_SW_VERSION}`;
 const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
 const GUARD_SYNC_TAG = 'corpsec-guard-sync';
+const GUARD_LOCATIONS_SYNC_TAG = 'sync-locations';
 
 const GUARD_APP_SHELL = [
   '/portal',
   '/portal-manifest.json',
-  `/static/css/portal.css?v=${GUARD_SW_VERSION}`,
+  '/static/css/portal.css?v=20261129_v1',
+  `/static/js/dexie.min.js?v=${GUARD_SW_VERSION}`,
+  `/static/js/error-reporter.js?v=${GUARD_SW_VERSION}`,
+  `/static/js/guard-db.js?v=${GUARD_SW_VERSION}`,
+  `/static/js/msgpack-trajectory.js?v=${GUARD_SW_VERSION}`,
+  `/static/js/sync-engine.js?v=${GUARD_SW_VERSION}`,
   `/static/js/portal.js?v=${GUARD_SW_VERSION}`,
-  `/static/images/guard_pwa_192.png?v=${GUARD_SW_VERSION}`,
+  '/static/images/guard_pwa_192.png?v=20261129_v6',
   `/static/images/guard_apple_touch_icon.png?v=${GUARD_SW_VERSION}`,
 ];
 
 const GUARD_STATIC_ASSETS = [
   '/static/css/portal.css',
+  '/static/js/dexie.min.js',
+  '/static/js/error-reporter.js',
+  '/static/js/guard-db.js',
+  '/static/js/msgpack-trajectory.js',
+  '/static/js/sync-engine.js',
   '/static/js/portal.js',
   '/portal-manifest.json',
   '/static/images/guard_pwa_192.png',
@@ -214,7 +229,17 @@ async function flushOfflineQueuesInSW() {
       }
     }
 
-    // 2. Upload offline 30-minute GPS pings in chronological batches
+    // 2. Upload offline 30-minute GPS pings from GuardTrackingDB via syncEngine.syncPending()
+    if (typeof syncEngine !== 'undefined' && typeof syncEngine.syncPending === 'function') {
+      try {
+        const engineRes = await syncEngine.syncPending({ token: auth.token, guardId: userId });
+        if (engineRes && Array.isArray(engineRes.syncedIds)) {
+          syncedLocationIds.push(...engineRes.syncedIds);
+        }
+      } catch (e) {}
+    }
+
+    // 2b. Upload any legacy offline location_queue pings in chronological batches
     for (let i = 0; i < rawLocations.length; i += 50) {
       const batch = rawLocations.slice(i, i + 50);
       const cleanPings = batch.map((p) => ({
@@ -231,7 +256,7 @@ async function flushOfflineQueuesInSW() {
           headers: { ...authHeaders, 'Content-Type': 'application/json' },
           body: JSON.stringify({ pings: cleanPings }),
         });
-        if (res.ok || res.status === 400 || res.status === 422) {
+        if (res.ok) {
           const doneIds = batch.map((b) => b.id);
           syncedLocationIds.push(...doneIds);
           await idbDeleteIds('location_queue', doneIds);
@@ -306,7 +331,7 @@ self.addEventListener('message', (event) => {
 });
 
 self.addEventListener('sync', (event) => {
-  if (event.tag === GUARD_SYNC_TAG) {
+  if (event.tag === GUARD_LOCATIONS_SYNC_TAG || event.tag === GUARD_SYNC_TAG) {
     event.waitUntil(flushOfflineQueuesInSW());
   }
 });
@@ -325,7 +350,7 @@ self.addEventListener('periodicsync', (event) => {
 
 async function cacheFirstStaticAsset(request) {
   const cache = await caches.open(GUARD_SHELL_CACHE);
-  const cached = await cache.match(request);
+  const cached = (await cache.match(request)) || (await cache.match(request, { ignoreSearch: true }));
   if (cached) {
     return cached;
   }
@@ -339,8 +364,8 @@ async function cacheFirstStaticAsset(request) {
 async function staleWhileRevalidateShell(request) {
   const cache = await caches.open(GUARD_SHELL_CACHE);
   const url = new URL(request.url);
-  const cacheKey = url.pathname === '/portal.html' ? '/portal' : url.pathname;
-  const cached = await cache.match(cacheKey);
+  const cacheKey = (url.pathname === '/portal.html' || url.pathname === '/portal/') ? '/portal' : url.pathname;
+  const cached = (await cache.match(cacheKey)) || (await cache.match(cacheKey, { ignoreSearch: true }));
 
   const networkFetch = fetch(request)
     .then((networkResp) => {
@@ -383,7 +408,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.pathname === '/portal' || url.pathname === '/portal.html') {
+  if (url.pathname === '/portal' || url.pathname === '/portal/' || url.pathname === '/portal.html') {
     event.respondWith(staleWhileRevalidateShell(event.request));
   }
 });

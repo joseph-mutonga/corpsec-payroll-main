@@ -8,6 +8,43 @@ def test_serve_frontend_index_and_static(client):
     assert "CORPSEC PAYROLL" in response.text
     assert "Guard Directory" in response.text
 
+    # Guard against unclosed duplicate .brand-header swallowing nav-links
+    from html.parser import HTMLParser
+
+    class _SidebarCheck(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.depth = 0
+            self.in_sidebar = False
+            self.sidebar_depth = 0
+            self.brand_headers = 0
+            self.nav_links_depth = None
+
+        def handle_starttag(self, tag, attrs):
+            if tag in {"img", "input", "br", "hr", "meta", "link"}:
+                return
+            self.depth += 1
+            ad = dict(attrs)
+            cls = (ad.get("class") or "").split()
+            if tag == "aside" and ad.get("id") == "sidebar":
+                self.in_sidebar = True
+                self.sidebar_depth = self.depth
+            elif self.in_sidebar:
+                if tag == "div" and "brand-header" in cls:
+                    self.brand_headers += 1
+                elif tag == "ul" and "nav-links" in cls and self.nav_links_depth is None:
+                    self.nav_links_depth = self.depth - self.sidebar_depth
+
+        def handle_endtag(self, tag):
+            if self.in_sidebar and tag == "aside" and self.depth == self.sidebar_depth:
+                self.in_sidebar = False
+            self.depth -= 1
+
+    parser = _SidebarCheck()
+    parser.feed(response.text)
+    assert parser.brand_headers == 1
+    assert parser.nav_links_depth == 1
+
     # Test static CSS endpoint
     css_resp = client.get("/static/css/styles.css")
     assert css_resp.status_code == 200

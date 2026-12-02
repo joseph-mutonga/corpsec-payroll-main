@@ -127,6 +127,9 @@
   <div id="portal-offline-banner" class="portal-offline-banner" hidden>
     You are offline. Connect to mobile data or Wi-Fi to sign in or sync attendance.
   </div>
+  <div id="portal-idb-warning-banner" class="portal-offline-banner" style="background:#FEF3C7; color:#92400E; border-bottom:1px solid #F59E0B;" hidden></div>
+  <div id="portal-ios-warning-banner" class="portal-offline-banner" style="background:#EFF6FF; color:#1E3A8A; border-bottom:1px solid #93C5FD;" hidden></div>
+  <div id="portal-toast" role="status" aria-live="polite" style="display:none; position:fixed; bottom:84px; left:50%; transform:translateX(-50%); z-index:9999; padding:10px 16px; border-radius:9999px; font-size:12.5px; font-weight:700; box-shadow:0 8px 24px rgba(15,23,42,0.22); max-width:90vw; text-align:center;"></div>
 
   <!-- 1. SELF-CONTAINED GUARD-ONLY LOGIN SCREEN (Clean white card layout matching reference) -->
   <section id="portal-login-section" class="login-wrapper" style="display:none;">
@@ -239,7 +242,7 @@
 
   <header id="portal-header" class="portal-header" style="display:none;">
 
-    <div class="portal-brand">
+    <div class="portal-brand" id="portal-brand-tap" title="CorpSec Guard Portal">
 
       <div class="portal-brand-monogram" aria-hidden="true">GP</div>
 
@@ -344,8 +347,34 @@
           </button>
         </div>
 
+        <!-- Manual Sync Control Bar (for low-connectivity / intermittent signal) -->
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:10px;">
+          <span id="sync-status-summary" style="font-size:11.5px; font-weight:600; color:#475569;">Checking buffered locations...</span>
+          <button type="button" id="btn-sync-now" onclick="handleManualSyncNow()" style="border:1px solid #CBD5E1; background:#FFFFFF; color:#0F172A; font-size:12px; font-weight:700; padding:6px 12px; border-radius:9999px; cursor:pointer; display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
+            <span id="btn-sync-now-icon">🔄</span>
+            <span id="btn-sync-now-label">Sync Now</span>
+          </button>
+        </div>
+
         <!-- Offline GPS Queue & Sync Banner -->
         <div id="dash-offline-sync-banner" style="display:none; margin-top:12px; padding:10px 14px; border-radius:10px; font-size:12px; font-weight:600; line-height:1.45; border:1px solid #FDE68A; background:#FFFBEB; color:#92400E;"></div>
+
+        <!-- Persistent Active Shift Tracking Banner -->
+        <div id="tracking-active-banner" style="display:none; margin-top:12px; padding:11px 14px; border-radius:12px; border:1px solid #A7F3D0; background:linear-gradient(135deg, #ECFDF5 0%, #F0FDF4 100%); color:#065F46;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+            <span style="font-size:12.5px; font-weight:800; display:flex; align-items:center; gap:6px;">
+              <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#10B981;"></span>
+              <span>Tracking Active</span>
+            </span>
+            <span id="tracking-wake-badge" style="font-size:10.5px; font-weight:700; padding:2px 8px; border-radius:9999px; background:#D1FAE5; color:#065F46;">Keep Screen Open</span>
+          </div>
+          <div id="tracking-active-meta" style="font-size:11.5px; font-weight:600; color:#047857;">
+            Last capture: -- • Pending sync: 0
+          </div>
+          <div style="font-size:11px; color:#065F46; margin-top:3px;">
+            Keep this app open while on duty so 30-min GPS checkpoints keep recording offline &amp; online.
+          </div>
+        </div>
 
         <!-- 200m Geofence Perimeter Verification Notice -->
         <div id="site-geofence-banner" style="margin-top:14px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:10px 14px; display:flex; align-items:flex-start; gap:10px;">
@@ -946,7 +975,27 @@
 
 
 
-  <script src="/static/js/portal.js?v=20261201_v14" defer></script>
+  <!-- Hidden Supervisor Diagnostics Modal (5 taps on Guard Header Brand or #diagnostics) -->
+  <div id="modal-pwa-diagnostics" style="display:none; position:fixed; inset:0; z-index:10000; background:rgba(15,23,42,0.72); align-items:center; justify-content:center; padding:16px;">
+    <div style="background:#FFFFFF; border-radius:16px; max-width:460px; width:100%; max-height:86vh; overflow-y:auto; padding:18px; box-shadow:0 20px 40px rgba(0,0,0,0.3);">
+      <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #E2E8F0; padding-bottom:10px; margin-bottom:12px;">
+        <h3 style="margin:0; font-size:15px; font-weight:800; color:#0F172A;">🛠️ Supervisor PWA Diagnostics</h3>
+        <button type="button" onclick="closePwaDiagnosticsModal()" style="border:0; background:#F1F5F9; color:#334155; border-radius:8px; padding:4px 10px; font-weight:700; cursor:pointer;">✕</button>
+      </div>
+      <div id="pwa-diagnostics-body" style="font-size:12px; color:#334155; line-height:1.55;">Loading diagnostics...</div>
+      <div style="margin-top:12px; display:flex; gap:8px; justify-content:flex-end;">
+        <button type="button" onclick="openPwaDiagnosticsModal()" style="border:1px solid #CBD5E1; background:#F8FAFC; color:#0F172A; border-radius:8px; padding:7px 12px; font-weight:700; font-size:12px; cursor:pointer;">↻ Refresh</button>
+        <button type="button" onclick="closePwaDiagnosticsModal()" style="border:0; background:#0F172A; color:#FFF; border-radius:8px; padding:7px 14px; font-weight:700; font-size:12px; cursor:pointer;">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/dexie.min.js?v=20261202_v8" defer></script>
+  <script src="/static/js/error-reporter.js?v=20261202_v8" defer></script>
+  <script src="/static/js/guard-db.js?v=20261202_v8" defer></script>
+  <script src="/static/js/msgpack-trajectory.js?v=20261202_v8" defer></script>
+  <script src="/static/js/sync-engine.js?v=20261202_v8" defer></script>
+  <script src="/static/js/portal.js?v=20261202_v8" defer></script>
 
 </body>
 

@@ -468,6 +468,118 @@ def process_expired_shifts_with_grace(
     return closed_records
 
 
+def monitor_silent_active_shifts(db: Session, silence_minutes: int = 90) -> List[Dict[str, Any]]:
+    """
+    Detect any active clocked-in guard with zero GPS pings for over `silence_minutes`
+    (possible app kill, GPS off, or device powered off) and create a deduplicated SystemNotification.
+    """
+    from sqlalchemy import func, or_
+    from application.backend.app.models.guard_location import GuardLocationLog
+
+    now = now_eat()
+    threshold = timedelta(minutes=silence_minutes)
+    open_shifts = (
+        db.query(Attendance)
+        .filter(
+            Attendance.actual_clock_in.isnot(None),
+            Attendance.actual_clock_out.is_(None),
+        )
+        .all()
+    )
+
+    alerts: List[Dict[str, Any]] = []
+    created_any = False
+
+    for att in open_shifts:
+        clock_in_eat = to_eat_naive(att.actual_clock_in)
+        if not clock_in_eat or now <= clock_in_eat + threshold:
+            continue
+
+        latest_ping_at = (
+            db.query(func.max(GuardLocationLog.recorded_at))
+            .filter(
+                or_(
+                    GuardLocationLog.attendance_id == att.id,
+                    (
+                        (GuardLocationLog.guard_id == att.guard_id)
+                        & (GuardLocationLog.recorded_at >= clock_in_eat)
+                    ),
+                )
+            )
+            .scalar()
+        )
+        last_activity_at = to_eat_naive(latest_ping_at) if latest_ping_at else clock_in_eat
+        silence_elapsed = now - last_activity_at
+        if silence_elapsed <= threshold:
+            continue
+
+        elapsed_mins = int(silence_elapsed.total_seconds() // 60)
+        guard = db.query(Guard).filter(Guard.id == att.guard_id).first()
+        site = db.query(Site).filter(Site.id == att.site_id).first() if att.site_id else None
+        sup_id = guard.supervisor_id if guard and guard.supervisor_id else (site.supervisor_id if site else None)
+        guard_name = guard.full_name if guard else f"Guard #{att.guard_id}"
+        guard_label = f"{guard_name} ({guard.employee_number})" if guard and guard.employee_number else guard_name
+        site_label = site.site_name if site else "Assigned Site"
+
+        existing_notif = (
+            db.query(SystemNotification)
+            .filter(
+                SystemNotification.attendance_id == att.id,
+                SystemNotification.notification_type == "NO_GPS_PING_90M",
+                SystemNotification.created_at >= last_activity_at,
+            )
+            .first()
+        )
+        notified_new = False
+        if not existing_notif:
+            notif = SystemNotification(
+                notification_type="NO_GPS_PING_90M",
+                title=f"Zero GPS Pings (>90m): {guard_label}"[:255],
+                message=(
+                    f"{guard_label} at {site_label} has sent zero GPS pings for {elapsed_mins} minutes "
+                    f"during an active shift (last activity {last_activity_at.strftime('%Y-%m-%d %H:%M')} EAT). "
+                    "Possible PWA app kill, location disabled, or device powered off."
+                ),
+                guard_id=att.guard_id,
+                attendance_id=att.id,
+                site_id=att.site_id,
+                supervisor_id=sup_id,
+                target_roles="ADMIN,HR,SUPERVISOR",
+                created_at=now,
+            )
+            db.add(notif)
+            db.add(
+                AuditLog(
+                    user_id=None,
+                    user_name="System GPS Monitor",
+                    role="SYSTEM",
+                    action="GUARD_SILENT_90M_ALERT",
+                    target_entity="Attendance",
+                    target_id=str(att.id),
+                    reason=f"{guard_label} silent for {elapsed_mins}m during active shift",
+                )
+            )
+            created_any = True
+            notified_new = True
+
+        alerts.append({
+            "attendance_id": att.id,
+            "guard_id": att.guard_id,
+            "guard_name": guard_name,
+            "employee_number": guard.employee_number if guard else None,
+            "site_name": site_label,
+            "silence_minutes": elapsed_mins,
+            "last_activity_at": last_activity_at.isoformat(),
+            "has_any_ping": bool(latest_ping_at),
+            "new_alert_created": notified_new,
+        })
+
+    if created_any:
+        db.commit()
+
+    return alerts
+
+
 def _read_int_setting(db: Optional[Session], key: str, default: int, min_val: int, max_val: int) -> int:
     if db is None:
         return default

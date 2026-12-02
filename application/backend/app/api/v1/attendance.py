@@ -1,18 +1,25 @@
 import calendar
-from datetime import datetime, date, timedelta
+import gzip
+import json
+import struct
+import uuid as uuid_lib
+from datetime import datetime, date, timedelta, timezone
 from typing import List, Optional, Dict, Any, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from application.backend.app.api.deps import (
     get_db, require_admin, require_guard, get_current_user,
     require_admin_or_supervisor
 )
-from application.backend.app.core.timezone import now_eat, today_eat, to_eat_naive
+from application.backend.app.core.security import decode_access_token
+from application.backend.app.core.timezone import EAT_TZ, now_eat, today_eat, to_eat_naive
 from application.backend.app.models.attendance import Attendance
 from application.backend.app.models.guard import Guard
-from application.backend.app.models.guard_location import GuardLocationLog
+from application.backend.app.models.guard_location import GuardLocationLog, FailedLocationSync
+from application.backend.app.models.guard_telemetry import ClientErrorReport
 from application.backend.app.models.notification import SystemNotification
 from application.backend.app.models.setting import Setting
 from application.backend.app.models.shift import Shift
@@ -37,6 +44,7 @@ from application.backend.app.services.attendance_service import (
     sync_overtime_claim,
     tag_attendance_lateness_on_clock_in,
     process_expired_shifts_with_grace,
+    monitor_silent_active_shifts,
 )
 
 from application.backend.app.models.roster import RosterAssignment
@@ -119,6 +127,7 @@ def is_guard_under_supervisor(db: Session, guard_id: int, supervisor_user_id: in
 
 
 router = APIRouter(prefix="/attendance", tags=["Attendance Management"])
+locations_router = APIRouter(prefix="/locations", tags=["Location Sync Engine"])
 
 
 def _record_gps_log(
@@ -134,13 +143,39 @@ def _record_gps_log(
     offline_queued: bool,
     source: str,
     threshold_meters: Optional[float] = None,
+    client_uuid: Optional[str] = None,
+    speed: Optional[float] = None,
+    heading: Optional[float] = None,
+    battery_level: Optional[float] = None,
+    audit_notes: Optional[str] = None,
+    event_type: Optional[str] = None,
 ) -> Optional[GuardLocationLog]:
-    """Persist a GPS coordinate with Haversine 500m site geofence evaluation (idempotent per guard+timestamp)."""
-    existing = db.query(GuardLocationLog).filter(
-        GuardLocationLog.guard_id == guard.id,
-        GuardLocationLog.recorded_at == rec_at,
-    ).first()
+    """Persist a GPS coordinate with Haversine site geofence evaluation (idempotent per client_uuid or guard+timestamp)."""
+    norm_uuid = str(client_uuid).strip()[:64] if client_uuid else None
+    existing = None
+    if norm_uuid:
+        existing = db.query(GuardLocationLog).filter(
+            GuardLocationLog.guard_id == guard.id,
+            GuardLocationLog.client_uuid == norm_uuid,
+        ).first()
+    if not existing:
+        existing = db.query(GuardLocationLog).filter(
+            GuardLocationLog.guard_id == guard.id,
+            GuardLocationLog.recorded_at == rec_at,
+        ).first()
     if existing:
+        updated = False
+        if norm_uuid and not existing.client_uuid:
+            existing.client_uuid = norm_uuid
+            updated = True
+        if existing.attendance_id is None and attendance_id is not None:
+            existing.attendance_id = attendance_id
+            if not existing.site_id and site_id:
+                existing.site_id = site_id
+            updated = True
+        if updated:
+            db.flush()
+            return existing
         return None
 
     matched_att = None
@@ -199,22 +234,64 @@ def _record_gps_log(
     dist_m, geo_status = evaluate_site_geofence(latitude, longitude, site_obj, threshold_meters=eff_threshold)
     audit_status = "PENDING_REVIEW" if geo_status == "OUT_OF_SITE" else "AUTO_OK"
 
+    # Evaluate GPS fix quality: >100m accuracy OR implied jump speed >100 km/h
+    quality_flag = "VALID"
+    implied_speed_kmh: Optional[float] = None
+    note_parts: List[str] = [audit_notes] if audit_notes else []
+
+    prev_valid = (
+        db.query(GuardLocationLog)
+        .filter(
+            GuardLocationLog.guard_id == guard.id,
+            GuardLocationLog.recorded_at < rec_at,
+            GuardLocationLog.recorded_at >= rec_at - timedelta(hours=12),
+            GuardLocationLog.quality_flag == "VALID",
+        )
+        .order_by(GuardLocationLog.recorded_at.desc(), GuardLocationLog.id.desc())
+        .first()
+    )
+    if prev_valid and prev_valid.recorded_at:
+        dt_hours = (rec_at - to_eat_naive(prev_valid.recorded_at)).total_seconds() / 3600.0
+        if dt_hours > 0.0002:
+            jump_m = calculate_haversine_meters(prev_valid.latitude, prev_valid.longitude, latitude, longitude)
+            implied_speed_kmh = round((jump_m / 1000.0) / dt_hours, 1)
+
+    if accuracy is not None and float(accuracy) > 100.0:
+        quality_flag = "LOW_ACCURACY"
+        audit_status = "FLAGGED"
+        note_parts.append(f"Low GPS accuracy (±{int(round(float(accuracy)))}m > 100m)")
+    elif implied_speed_kmh is not None and implied_speed_kmh > 100.0:
+        quality_flag = "GPS_DRIFT"
+        audit_status = "FLAGGED"
+        note_parts.append(f"GPS drift jump detected ({implied_speed_kmh:.1f} km/h > 100 km/h)")
+
+    merged_notes = " | ".join(p for p in note_parts if p)[:500] or None
+
     log_entry = GuardLocationLog(
         guard_id=guard.id,
         attendance_id=resolved_att_id,
+        client_uuid=norm_uuid,
         site_id=resolved_site_id,
         latitude=latitude,
         longitude=longitude,
         accuracy=accuracy,
+        speed=speed,
+        heading=heading,
+        battery_level=battery_level,
         distance_meters=dist_m,
         geofence_status=geo_status,
         audit_status=audit_status,
+        audit_notes=merged_notes,
         recorded_at=rec_at,
         synced_at=server_now,
         offline_queued=bool(offline_queued),
         source=(source or "AUTO_30MIN")[:32],
+        event_type=str(event_type)[:48] if event_type else None,
+        quality_flag=quality_flag,
+        implied_speed_kmh=implied_speed_kmh,
     )
     db.add(log_entry)
+    db.flush()
     return log_entry
 
 
@@ -300,6 +377,37 @@ def _resolve_event_timestamp(recorded_at: Optional[datetime], label: str = "cloc
             detail=f"Offline {label} record is older than 7 days and must be logged by a supervisor."
         )
     return event_now, event_now.date(), True
+
+
+def _attach_orphan_gps_logs(db: Session, att: Attendance) -> int:
+    """Attach any orphan GPS pings (attendance_id IS NULL) recorded during an attendance window."""
+    if not att or not att.id or not att.actual_clock_in:
+        return 0
+    c_in = to_eat_naive(att.actual_clock_in)
+    win_start = c_in - timedelta(minutes=15)
+    win_end = (
+        to_eat_naive(att.actual_clock_out) + timedelta(minutes=30)
+        if att.actual_clock_out
+        else c_in + timedelta(hours=15)
+    )
+    orphans = (
+        db.query(GuardLocationLog)
+        .filter(
+            GuardLocationLog.guard_id == att.guard_id,
+            GuardLocationLog.attendance_id.is_(None),
+            GuardLocationLog.recorded_at >= win_start,
+            GuardLocationLog.recorded_at <= win_end,
+        )
+        .all()
+    )
+    if not orphans:
+        return 0
+    for row in orphans:
+        row.attendance_id = att.id
+        if not row.site_id and att.site_id:
+            row.site_id = att.site_id
+    db.commit()
+    return len(orphans)
 
 
 @router.post("/clock-in", response_model=AttendanceResponse)
@@ -446,6 +554,7 @@ def clock_in(
                     True, "CLOCK_IN",
                 ):
                     db.commit()
+            _attach_orphan_gps_logs(db, existing)
             return existing
 
     if not existing:
@@ -479,6 +588,7 @@ def clock_in(
             bool(offline_queued or was_timestamp_supplied), "CLOCK_IN",
         ):
             db.commit()
+    _attach_orphan_gps_logs(db, existing)
     evaluate_habitual_lateness_on_clock_in(db, guard.id)
     return existing
 
@@ -716,6 +826,12 @@ class LocationPingItem(BaseModel):
     offline_queued: bool = False
     attendance_id: Optional[int] = None
     source: str = "AUTO_30MIN"
+    client_uuid: Optional[str] = None
+    speed: Optional[float] = None
+    heading: Optional[float] = None
+    battery_level: Optional[float] = None
+    audit_notes: Optional[str] = None
+    event_type: Optional[str] = None
 
 
 class LocationPingRequest(BaseModel):
@@ -727,6 +843,12 @@ class LocationPingRequest(BaseModel):
     offline_queued: bool = False
     attendance_id: Optional[int] = None
     source: str = "AUTO_30MIN"
+    client_uuid: Optional[str] = None
+    speed: Optional[float] = None
+    heading: Optional[float] = None
+    battery_level: Optional[float] = None
+    audit_notes: Optional[str] = None
+    event_type: Optional[str] = None
 
 
 class GuardLocationLogResponse(BaseModel):
@@ -748,8 +870,21 @@ class GuardLocationLogResponse(BaseModel):
     synced_at: datetime
     offline_queued: bool
     source: str
+    event_type: Optional[str] = None
+    quality_flag: str = "VALID"
+    implied_speed_kmh: Optional[float] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class InterpolatedPointResponse(BaseModel):
+    recorded_at: datetime
+    latitude: float
+    longitude: float
+    distance_meters: Optional[float] = None
+    geofence_status: str = "WITHIN_SITE"
+    interpolated: bool = True
+    source: str = "INTERPOLATED_5MIN"
 
 
 class ShiftGpsSlotResponse(BaseModel):
@@ -794,6 +929,12 @@ class GeofenceAuditEntryResponse(BaseModel):
     expected_interval_minutes: int = 30
     expected_pings_per_shift: int = 24
     captured_slots_count: int = 0
+    received_pings_count: int = 0
+    backfilled_gaps_count: int = 0
+    low_accuracy_count: int = 0
+    drift_count: int = 0
+    completeness_pct: float = 0.0
+    interpolated_trail: List[InterpolatedPointResponse] = []
     shift_timeline: List[ShiftGpsSlotResponse] = []
     logs: List[GuardLocationLogResponse] = []
 
@@ -827,10 +968,11 @@ def list_attendance_notifications(
     current_user: User = Depends(require_admin_or_supervisor)
 ):
     """
-    Evaluate any shifts past their 10-minute grace period and return operational notifications
-    scoped to Admin, HR, or the responsible Supervisor.
+    Evaluate any shifts past their 10-minute grace period plus active silent shifts (>90m with zero pings)
+    and return operational notifications scoped to Admin, HR, or the responsible Supervisor.
     """
     process_expired_shifts_with_grace(db, grace_minutes=10)
+    monitor_silent_active_shifts(db, silence_minutes=90)
 
     query = db.query(SystemNotification)
     if unread_only:
@@ -899,6 +1041,94 @@ def mark_attendance_notification_read(
     return {"id": notif.id, "is_read": True}
 
 
+def _ingest_location_ping_items(
+    db: Session,
+    guard: Guard,
+    items: List[LocationPingItem],
+) -> Dict[str, Any]:
+    """Ingest location items idempotently (deduplicated by client_uuid or guard+recorded_at)."""
+    server_now = now_eat()
+    threshold_m = get_geofence_audit_threshold_meters(db)
+    saved_count = 0
+    skipped_count = 0
+    out_of_site_count = 0
+    max_distance_meters: Optional[float] = None
+    latest_ts: Optional[datetime] = None
+    synced_uuids: List[str] = []
+
+    seen_rec_at = set()
+    seen_uuids = set()
+    for item in items:
+        if not (-90.0 <= item.latitude <= 90.0) or not (-180.0 <= item.longitude <= 180.0):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GPS coordinates.")
+
+        rec_at = to_eat_naive(item.recorded_at) if item.recorded_at else server_now
+        if rec_at > server_now + timedelta(minutes=10):
+            rec_at = server_now
+        norm_uuid = str(item.client_uuid).strip()[:64] if item.client_uuid else None
+        if (norm_uuid and norm_uuid in seen_uuids) or (not norm_uuid and rec_at in seen_rec_at):
+            skipped_count += 1
+            if norm_uuid:
+                synced_uuids.append(norm_uuid)
+            continue
+        if norm_uuid:
+            seen_uuids.add(norm_uuid)
+        seen_rec_at.add(rec_at)
+
+        log_entry = _record_gps_log(
+            db=db,
+            guard=guard,
+            attendance_id=item.attendance_id,
+            site_id=None,
+            latitude=item.latitude,
+            longitude=item.longitude,
+            accuracy=item.accuracy,
+            rec_at=rec_at,
+            server_now=server_now,
+            offline_queued=bool(item.offline_queued),
+            source=(item.source or "AUTO_30MIN"),
+            threshold_meters=threshold_m,
+            client_uuid=norm_uuid,
+            speed=item.speed,
+            heading=item.heading,
+            battery_level=item.battery_level,
+            audit_notes=item.audit_notes,
+            event_type=item.event_type,
+        )
+        if not log_entry:
+            skipped_count += 1
+            if norm_uuid:
+                synced_uuids.append(norm_uuid)
+            continue
+
+        if norm_uuid:
+            synced_uuids.append(norm_uuid)
+        saved_count += 1
+        if log_entry.geofence_status == "OUT_OF_SITE":
+            out_of_site_count += 1
+        if log_entry.distance_meters is not None:
+            max_distance_meters = (
+                log_entry.distance_meters
+                if max_distance_meters is None
+                else max(max_distance_meters, log_entry.distance_meters)
+            )
+        if latest_ts is None or rec_at > latest_ts:
+            latest_ts = rec_at
+
+    if saved_count:
+        db.commit()
+
+    return {
+        "saved": saved_count,
+        "duplicates_skipped": skipped_count,
+        "synced_uuids": synced_uuids,
+        "out_of_site_count": out_of_site_count,
+        "max_distance_meters": max_distance_meters,
+        "threshold_meters": threshold_m,
+        "latest_recorded_at": latest_ts.isoformat() if latest_ts else None,
+    }
+
+
 @router.post("/location-ping")
 def record_guard_location_pings(
     payload: LocationPingRequest,
@@ -925,72 +1155,17 @@ def record_guard_location_pings(
             offline_queued=payload.offline_queued,
             attendance_id=payload.attendance_id,
             source=payload.source,
+            client_uuid=payload.client_uuid,
+            speed=payload.speed,
+            heading=payload.heading,
+            battery_level=payload.battery_level,
+            audit_notes=payload.audit_notes,
+            event_type=payload.event_type,
         )]
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No GPS coordinates supplied.")
 
-    server_now = now_eat()
-    threshold_m = get_geofence_audit_threshold_meters(db)
-    saved_count = 0
-    skipped_count = 0
-    out_of_site_count = 0
-    max_distance_meters: Optional[float] = None
-    latest_ts: Optional[datetime] = None
-
-    seen_rec_at = set()
-    for item in items:
-        if not (-90.0 <= item.latitude <= 90.0) or not (-180.0 <= item.longitude <= 180.0):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid GPS coordinates.")
-
-        rec_at = to_eat_naive(item.recorded_at) if item.recorded_at else server_now
-        if rec_at > server_now + timedelta(minutes=10):
-            rec_at = server_now
-        if rec_at in seen_rec_at:
-            skipped_count += 1
-            continue
-        seen_rec_at.add(rec_at)
-
-        log_entry = _record_gps_log(
-            db=db,
-            guard=guard,
-            attendance_id=item.attendance_id,
-            site_id=None,
-            latitude=item.latitude,
-            longitude=item.longitude,
-            accuracy=item.accuracy,
-            rec_at=rec_at,
-            server_now=server_now,
-            offline_queued=bool(item.offline_queued),
-            source=(item.source or "AUTO_30MIN"),
-            threshold_meters=threshold_m,
-        )
-        if not log_entry:
-            skipped_count += 1
-            continue
-
-        saved_count += 1
-        if log_entry.geofence_status == "OUT_OF_SITE":
-            out_of_site_count += 1
-        if log_entry.distance_meters is not None:
-            max_distance_meters = (
-                log_entry.distance_meters
-                if max_distance_meters is None
-                else max(max_distance_meters, log_entry.distance_meters)
-            )
-        if latest_ts is None or rec_at > latest_ts:
-            latest_ts = rec_at
-
-    if saved_count:
-        db.commit()
-
-    return {
-        "saved": saved_count,
-        "duplicates_skipped": skipped_count,
-        "out_of_site_count": out_of_site_count,
-        "max_distance_meters": max_distance_meters,
-        "threshold_meters": threshold_m,
-        "latest_recorded_at": latest_ts.isoformat() if latest_ts else None,
-    }
+    return _ingest_location_ping_items(db, guard, items)
 
 
 def _to_location_log_response(l: GuardLocationLog) -> GuardLocationLogResponse:
@@ -1013,6 +1188,9 @@ def _to_location_log_response(l: GuardLocationLog) -> GuardLocationLogResponse:
         synced_at=l.synced_at,
         offline_queued=l.offline_queued,
         source=l.source,
+        event_type=getattr(l, "event_type", None),
+        quality_flag=getattr(l, "quality_flag", None) or "VALID",
+        implied_speed_kmh=getattr(l, "implied_speed_kmh", None),
     )
 
 
@@ -1049,8 +1227,10 @@ def _apply_location_filters(
         day_start = datetime.combine(shift_date, datetime.min.time())
         day_end = day_start + timedelta(days=1)
         query = query.filter(
-            GuardLocationLog.recorded_at >= day_start,
-            GuardLocationLog.recorded_at < day_end,
+            or_(
+                (GuardLocationLog.recorded_at >= day_start) & (GuardLocationLog.recorded_at < day_end),
+                GuardLocationLog.attendance.has(Attendance.shift_date == shift_date),
+            )
         )
     else:
         if start_date:
@@ -1111,6 +1291,86 @@ def list_guard_location_logs(
 
     logs = query.order_by(GuardLocationLog.recorded_at.desc(), GuardLocationLog.id.desc()).limit(limit).all()
     return [_to_location_log_response(l) for l in logs]
+
+
+@router.get("/data-completeness")
+def get_tracking_data_completeness(
+    shift_date: Optional[date] = Query(None),
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """
+    Admin / Supervisor Data Completeness report per guard per shift:
+    expected pings vs received pings vs backfilled gaps vs quality flags (low accuracy / drift).
+    """
+    att_query = db.query(Attendance).options(
+        joinedload(Attendance.guard),
+        joinedload(Attendance.site),
+        joinedload(Attendance.shift),
+    ).filter(Attendance.actual_clock_in.isnot(None))
+
+    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
+        assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if not assigned_gids:
+            return []
+        att_query = att_query.filter(Attendance.guard_id.in_(assigned_gids))
+
+    if shift_date:
+        att_query = att_query.filter(Attendance.shift_date == shift_date)
+    else:
+        if start_date:
+            att_query = att_query.filter(Attendance.shift_date >= start_date)
+        if end_date:
+            att_query = att_query.filter(Attendance.shift_date <= end_date)
+
+    atts = att_query.order_by(Attendance.shift_date.desc(), Attendance.id.desc()).limit(limit).all()
+    if not atts:
+        return []
+
+    att_ids = [a.id for a in atts]
+    logs = db.query(GuardLocationLog).filter(GuardLocationLog.attendance_id.in_(att_ids)).all()
+    logs_by_att: Dict[int, List[GuardLocationLog]] = {}
+    for l in logs:
+        logs_by_att.setdefault(l.attendance_id, []).append(l)
+
+    now_dt = now_eat()
+    summary_rows: List[Dict[str, Any]] = []
+    for att in atts:
+        bucket = sorted(logs_by_att.get(att.id, []), key=lambda x: to_eat_naive(x.recorded_at))
+        shift_hours = float(att.shift.duration_hours) if (att.shift and att.shift.duration_hours) else 12.0
+        expected_slots = max(1, int(round(shift_hours * 2)))
+        _, captured_slots = _build_shift_gps_timeline(
+            shift_obj=att.shift,
+            sdate=att.shift_date,
+            bucket=bucket,
+            current_eat=now_dt,
+            expected_slots=expected_slots,
+        )
+        valid_cnt = sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "VALID")
+        gap_cnt = sum(1 for p in bucket if (p.source or "").upper() in ("GAP_BACKFILL", "STATIONARY"))
+        low_acc_cnt = sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "LOW_ACCURACY")
+        drift_cnt = sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "GPS_DRIFT")
+        completeness_pct = round(min(100.0, (captured_slots / float(expected_slots)) * 100.0), 1)
+        summary_rows.append({
+            "attendance_id": att.id,
+            "guard_id": att.guard_id,
+            "guard_name": att.guard.full_name if att.guard else f"Guard #{att.guard_id}",
+            "employee_number": att.guard.employee_number if att.guard else None,
+            "site_name": att.site.site_name if att.site else "Assigned Site",
+            "shift_date": att.shift_date.isoformat(),
+            "expected_pings": expected_slots,
+            "received_pings": valid_cnt,
+            "captured_slots": captured_slots,
+            "backfilled_gaps": gap_cnt,
+            "low_accuracy_flags": low_acc_cnt,
+            "drift_flags": drift_cnt,
+            "completeness_pct": completeness_pct,
+        })
+
+    return summary_rows
 
 
 @router.get("/geofence-settings")
@@ -1248,6 +1508,25 @@ def _build_shift_gps_timeline(
 
     for ping in bucket:
         rec_naive = to_eat_naive(ping.recorded_at)
+        stationary_range = None
+        if (ping.source or "").upper() == "STATIONARY" and ping.audit_notes and "Stationary from " in ping.audit_notes and " to " in ping.audit_notes:
+            try:
+                body_str = ping.audit_notes.split("Stationary from ", 1)[1]
+                s_part, e_part = body_str.split(" to ", 1)
+                s_dt = _parse_optional_iso_eat(s_part.strip())
+                e_dt = _parse_optional_iso_eat(e_part.split("|", 1)[0].strip())
+                if s_dt and e_dt and e_dt >= s_dt:
+                    stationary_range = (s_dt, e_dt)
+            except Exception:
+                stationary_range = None
+
+        if stationary_range:
+            st_start, st_end = stationary_range
+            for idx, s_dt in enumerate(slot_dts):
+                if (st_start - timedelta(minutes=15)) <= s_dt <= (st_end + timedelta(minutes=15)):
+                    slot_buckets[idx].append(ping)
+            continue
+
         best_idx = None
         best_diff = None
         for idx, s_dt in enumerate(slot_dts):
@@ -1347,7 +1626,25 @@ def get_geofence_audit_queue(
     # Fetch newest matching pings first (higher ceiling when filtered by month/date) so recent or queried history is never truncated
     fetch_cap = 10000 if (shift_date or start_date or end_date or (year and month)) else 3000
     raw_logs_desc = query.order_by(GuardLocationLog.recorded_at.desc(), GuardLocationLog.id.desc()).limit(fetch_cap).all()
-    raw_logs = list(reversed(raw_logs_desc))
+    matched_att_ids = {entry.attendance_id for entry in raw_logs_desc if entry.attendance_id}
+    if matched_att_ids:
+        # Expand overnight shifts so Day-1 and Day-2 pings for any matched attendance_id always stay together
+        full_att_logs = (
+            db.query(GuardLocationLog)
+            .options(
+                joinedload(GuardLocationLog.guard).joinedload(Guard.site),
+                joinedload(GuardLocationLog.guard).joinedload(Guard.shift),
+                joinedload(GuardLocationLog.site),
+                joinedload(GuardLocationLog.attendance).joinedload(Attendance.shift),
+            )
+            .filter(GuardLocationLog.attendance_id.in_(matched_att_ids))
+            .order_by(GuardLocationLog.recorded_at.asc(), GuardLocationLog.id.asc())
+            .all()
+        )
+        orphan_logs = [entry for entry in reversed(raw_logs_desc) if not entry.attendance_id]
+        raw_logs = sorted(full_att_logs + orphan_logs, key=lambda x: (x.recorded_at, x.id))
+    else:
+        raw_logs = list(reversed(raw_logs_desc))
     grouped: Dict[tuple, List[GuardLocationLog]] = {}
     for entry in raw_logs:
         sdate = entry.attendance.shift_date if entry.attendance else entry.recorded_at.date()
@@ -1423,13 +1720,56 @@ def get_geofence_audit_queue(
                 continue
 
         shift_obj = att.shift if (att and att.shift) else None
+        shift_hours = float(shift_obj.duration_hours) if (shift_obj and getattr(shift_obj, "duration_hours", None)) else 12.0
+        expected_slots = max(1, int(round(shift_hours * 2)))
         timeline_slots, captured_slots = _build_shift_gps_timeline(
             shift_obj=shift_obj,
             sdate=sdate,
             bucket=bucket,
             current_eat=server_now_eat,
-            expected_slots=24,
+            expected_slots=expected_slots,
         )
+
+        # Constant-velocity linear interpolation every 5 minutes across valid points
+        valid_points = [
+            p for p in sorted(bucket, key=lambda x: to_eat_naive(x.recorded_at))
+            if (getattr(p, "quality_flag", None) or "VALID") == "VALID"
+        ]
+        interpolated_pts: List[InterpolatedPointResponse] = []
+        for idx_p in range(len(valid_points) - 1):
+            p_start = valid_points[idx_p]
+            p_end = valid_points[idx_p + 1]
+            t_start = to_eat_naive(p_start.recorded_at)
+            t_end = to_eat_naive(p_end.recorded_at)
+            gap_sec = (t_end - t_start).total_seconds()
+            if 300 < gap_sec <= 14400:
+                step_sec = 300
+                steps = int(gap_sec // step_sec)
+                for step_k in range(1, steps):
+                    alpha = (step_k * step_sec) / gap_sec
+                    if alpha >= 0.999:
+                        break
+                    interp_dt = t_start + timedelta(seconds=step_k * step_sec)
+                    i_lat = round(p_start.latitude + alpha * (p_end.latitude - p_start.latitude), 6)
+                    i_lng = round(p_start.longitude + alpha * (p_end.longitude - p_start.longitude), 6)
+                    i_dist, i_geo = evaluate_site_geofence(i_lat, i_lng, site, threshold_meters=threshold_m)
+                    interpolated_pts.append(
+                        InterpolatedPointResponse(
+                            recorded_at=interp_dt,
+                            latitude=i_lat,
+                            longitude=i_lng,
+                            distance_meters=i_dist,
+                            geofence_status=i_geo,
+                            interpolated=True,
+                            source="INTERPOLATED_5MIN",
+                        )
+                    )
+
+        low_acc_cnt = sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "LOW_ACCURACY")
+        drift_cnt = sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "GPS_DRIFT")
+        gap_cnt = sum(1 for p in bucket if (p.source or "").upper() in ("GAP_BACKFILL", "STATIONARY"))
+        received_valid = sum(1 for p in bucket if (getattr(p, "quality_flag", None) or "VALID") == "VALID")
+        comp_pct = round(min(100.0, (captured_slots / float(expected_slots)) * 100.0), 1) if expected_slots > 0 else 0.0
 
         results.append(GeofenceAuditEntryResponse(
             alert_id=f"{prefix}-{rep_id}",
@@ -1455,8 +1795,14 @@ def get_geofence_audit_queue(
             audit_notes=notes_vals[-1] if notes_vals else None,
             threshold_meters=threshold_m,
             expected_interval_minutes=30,
-            expected_pings_per_shift=24,
+            expected_pings_per_shift=expected_slots,
             captured_slots_count=captured_slots,
+            received_pings_count=received_valid,
+            backfilled_gaps_count=gap_cnt,
+            low_accuracy_count=low_acc_cnt,
+            drift_count=drift_cnt,
+            completeness_pct=comp_pct,
+            interpolated_trail=interpolated_pts,
             shift_timeline=timeline_slots,
             logs=[_to_location_log_response(p) for p in bucket],
         ))
@@ -1933,3 +2279,566 @@ def super_guard_mandate_clock_out(
         "overtime_hours": att.overtime_hours,
         "status": att.status
     }
+
+
+def _parse_optional_iso_eat(val: Any) -> Optional[datetime]:
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return to_eat_naive(val)
+    try:
+        parsed = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+        return to_eat_naive(parsed)
+    except Exception:
+        return None
+
+
+_MSG_PACK_SOURCES = ["AUTO_30MIN", "CLOCK_IN", "CLOCK_OUT", "GAP_BACKFILL", "STATIONARY", "AUTO_2MIN"]
+
+
+def _decode_msgpack(buf: bytes) -> Any:
+    """Minimal RFC-compliant MessagePack decoder supporting fixint, bin, str, float64, array, and map."""
+    mv = memoryview(buf)
+    length = len(mv)
+
+    def read_at(pos: int) -> Tuple[Any, int]:
+        if pos >= length:
+            raise ValueError("Unexpected end of MessagePack stream")
+        b = mv[pos]
+        pos += 1
+        if b <= 0x7F:
+            return b, pos
+        if b >= 0xE0:
+            return b - 0x100, pos
+        if 0x80 <= b <= 0x8F:
+            n = b & 0x0F
+            res = {}
+            for _ in range(n):
+                k, pos = read_at(pos)
+                v, pos = read_at(pos)
+                res[k] = v
+            return res, pos
+        if 0x90 <= b <= 0x9F:
+            n = b & 0x0F
+            res = []
+            for _ in range(n):
+                v, pos = read_at(pos)
+                res.append(v)
+            return res, pos
+        if 0xA0 <= b <= 0xBF:
+            n = b & 0x1F
+            s = bytes(mv[pos : pos + n]).decode("utf-8")
+            return s, pos + n
+        if b == 0xC0:
+            return None, pos
+        if b == 0xC2:
+            return False, pos
+        if b == 0xC3:
+            return True, pos
+        if b in (0xC4, 0xC5, 0xC6):
+            fmt = {0xC4: ">B", 0xC5: ">H", 0xC6: ">I"}[b]
+            sz = struct.calcsize(fmt)
+            n = struct.unpack_from(fmt, mv, pos)[0]
+            pos += sz
+            return bytes(mv[pos : pos + n]), pos + n
+        if b == 0xCA:
+            val = struct.unpack_from(">f", mv, pos)[0]
+            return val, pos + 4
+        if b == 0xCB:
+            val = struct.unpack_from(">d", mv, pos)[0]
+            return val, pos + 8
+        if b in (0xCC, 0xCD, 0xCE):
+            fmt = {0xCC: ">B", 0xCD: ">H", 0xCE: ">I"}[b]
+            sz = struct.calcsize(fmt)
+            return struct.unpack_from(fmt, mv, pos)[0], pos + sz
+        if b in (0xD0, 0xD1, 0xD2):
+            fmt = {0xD0: ">b", 0xD1: ">h", 0xD2: ">i"}[b]
+            sz = struct.calcsize(fmt)
+            return struct.unpack_from(fmt, mv, pos)[0], pos + sz
+        if b in (0xD9, 0xDA, 0xDB):
+            fmt = {0xD9: ">B", 0xDA: ">H", 0xDB: ">I"}[b]
+            sz = struct.calcsize(fmt)
+            n = struct.unpack_from(fmt, mv, pos)[0]
+            pos += sz
+            return bytes(mv[pos : pos + n]).decode("utf-8"), pos + n
+        if b in (0xDC, 0xDD):
+            fmt = {0xDC: ">H", 0xDD: ">I"}[b]
+            sz = struct.calcsize(fmt)
+            n = struct.unpack_from(fmt, mv, pos)[0]
+            pos += sz
+            res = []
+            for _ in range(n):
+                v, pos = read_at(pos)
+                res.append(v)
+            return res, pos
+        if b in (0xDE, 0xDF):
+            fmt = {0xDE: ">H", 0xDF: ">I"}[b]
+            sz = struct.calcsize(fmt)
+            n = struct.unpack_from(fmt, mv, pos)[0]
+            pos += sz
+            res = {}
+            for _ in range(n):
+                k, pos = read_at(pos)
+                v, pos = read_at(pos)
+                res[k] = v
+            return res, pos
+        raise ValueError(f"Unsupported MessagePack byte tag: 0x{b:02x}")
+
+    val, _ = read_at(0)
+    return val
+
+
+def _reconstruct_delta_msgpack_batch(decoded: Dict[str, Any]) -> Tuple[List[LocationPingItem], List[Dict[str, Any]]]:
+    """Decode cumulative base+delta microdegree/second offsets back into full LocationPingItem records."""
+    base = decoded.get("base") or [0, 0, 0]
+    raw_items = decoded.get("items") or []
+    cur_lat_e6 = int(base[0])
+    cur_lng_e6 = int(base[1])
+    cur_ts_sec = int(base[2])
+
+    normalized: List[LocationPingItem] = []
+    reconstructed_meta: List[Dict[str, Any]] = []
+
+    for row in raw_items:
+        if not isinstance(row, (list, tuple)) or len(row) < 9:
+            continue
+        uuid_raw, d_lat, d_lng, dt_sec, acc, spd_x10, hdg, bat, src_code = row[:9]
+        st_end_dt = row[9] if len(row) > 9 else None
+        ev_type = str(row[10])[:48] if (len(row) > 10 and row[10] is not None) else None
+
+        cur_lat_e6 += int(d_lat)
+        cur_lng_e6 += int(d_lng)
+        cur_ts_sec += int(dt_sec)
+
+        lat = round(cur_lat_e6 / 1_000_000.0, 6)
+        lng = round(cur_lng_e6 / 1_000_000.0, 6)
+        rec_dt = datetime.fromtimestamp(cur_ts_sec, tz=timezone.utc).astimezone(EAT_TZ).replace(tzinfo=None)
+
+        if isinstance(uuid_raw, (bytes, bytearray)) and len(uuid_raw) == 16:
+            client_uuid = str(uuid_lib.UUID(bytes=bytes(uuid_raw)))
+        elif uuid_raw is not None:
+            client_uuid = str(uuid_raw)
+        else:
+            client_uuid = None
+
+        src_idx = int(src_code) if src_code is not None else 0
+        source = _MSG_PACK_SOURCES[src_idx] if 0 <= src_idx < len(_MSG_PACK_SOURCES) else "AUTO_30MIN"
+
+        audit_notes = None
+        end_dt = None
+        if st_end_dt is not None:
+            end_dt = rec_dt + timedelta(seconds=max(0, int(st_end_dt)))
+            audit_notes = f"Stationary from {rec_dt.isoformat()}+03:00 to {end_dt.isoformat()}+03:00"
+
+        normalized.append(
+            LocationPingItem(
+                latitude=lat,
+                longitude=lng,
+                accuracy=float(acc) if acc is not None else None,
+                recorded_at=rec_dt,
+                offline_queued=True,
+                source=source,
+                client_uuid=client_uuid,
+                speed=round(float(spd_x10) / 10.0, 2) if spd_x10 is not None else None,
+                heading=float(hdg) if hdg is not None else None,
+                battery_level=float(bat) if bat is not None else None,
+                audit_notes=audit_notes,
+                event_type=ev_type,
+            )
+        )
+        reconstructed_meta.append(
+            {
+                "client_uuid": client_uuid,
+                "latitude": lat,
+                "longitude": lng,
+                "recorded_at": f"{rec_dt.isoformat()}+03:00",
+                "source": source,
+                "event_type": ev_type,
+                "stationary_to": f"{end_dt.isoformat()}+03:00" if end_dt else None,
+                "audit_notes": audit_notes,
+            }
+        )
+
+    return normalized, reconstructed_meta
+
+
+@locations_router.post("/batch")
+async def ingest_locations_batch(
+    request: Request,
+    db: Session = Depends(get_db),
+    guard_user: User = Depends(require_guard),
+):
+    """
+    Accept MessagePack (delta-encoded, 6-decimal rounded, Douglas-Peucker compressed) or JSON
+    batches (with optional gzip compression) up to 100 items, reconstructing full records on server.
+    """
+    guard = db.query(Guard).filter(Guard.id == guard_user.guard_id).first()
+    if not guard:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard profile not found")
+
+    raw_body = await request.body()
+    content_enc = (request.headers.get("content-encoding") or "").lower()
+    content_type = (request.headers.get("content-type") or "").lower()
+    was_compressed = "gzip" in content_enc or raw_body[:2] == b"\x1f\x8b"
+    if was_compressed:
+        try:
+            raw_body = gzip.decompress(raw_body)
+        except Exception:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid gzip payload")
+
+    reconstructed_meta: List[Dict[str, Any]] = []
+    if "msgpack" in content_type or "x-msgpack" in content_type:
+        try:
+            decoded = _decode_msgpack(raw_body)
+        except Exception:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid MessagePack batch payload")
+        if not isinstance(decoded, dict) or "items" not in decoded:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid MessagePack delta envelope")
+        if len(decoded.get("items") or []) == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty location batch")
+        if len(decoded.get("items") or []) > 100:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Batch size exceeds max 100 locations")
+        normalized_items, reconstructed_meta = _reconstruct_delta_msgpack_batch(decoded)
+        payload_format = "msgpack"
+    else:
+        try:
+            parsed = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON batch payload")
+
+        if isinstance(parsed, dict):
+            raw_items = parsed.get("locations") or parsed.get("pings") or []
+        elif isinstance(parsed, list):
+            raw_items = parsed
+        else:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Expected array or locations object")
+
+        if not isinstance(raw_items, list) or len(raw_items) == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty location batch")
+        if len(raw_items) > 100:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Batch size exceeds max 100 locations")
+
+        normalized_items = []
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                continue
+            lat = entry.get("latitude") if entry.get("latitude") is not None else entry.get("lat")
+            lng = entry.get("longitude") if entry.get("longitude") is not None else entry.get("lng")
+            if lat is None or lng is None:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing latitude/longitude in batch item")
+            rec_dt = _parse_optional_iso_eat(entry.get("recorded_at") or entry.get("capturedAt"))
+            normalized_items.append(
+                LocationPingItem(
+                    latitude=round(float(lat), 6),
+                    longitude=round(float(lng), 6),
+                    accuracy=float(entry["accuracy"]) if entry.get("accuracy") is not None else None,
+                    recorded_at=rec_dt,
+                    offline_queued=bool(entry.get("offline_queued", True)),
+                    attendance_id=entry.get("attendance_id"),
+                    source=str(entry.get("source") or "AUTO_30MIN")[:32],
+                    client_uuid=entry.get("clientUuid") or entry.get("client_uuid"),
+                    speed=float(entry["speed"]) if entry.get("speed") is not None else None,
+                    heading=float(entry["heading"]) if entry.get("heading") is not None else None,
+                    battery_level=(
+                        float(entry["batteryLevel"])
+                        if entry.get("batteryLevel") is not None
+                        else (float(entry["battery_level"]) if entry.get("battery_level") is not None else None)
+                    ),
+                    audit_notes=entry.get("stationaryNote") or entry.get("audit_notes"),
+                    event_type=entry.get("eventType") or entry.get("event_type"),
+                )
+            )
+        payload_format = "json"
+
+    if not normalized_items:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty location batch")
+
+    result = _ingest_location_ping_items(db, guard, normalized_items)
+    return {
+        "status": "ok",
+        "format": payload_format,
+        "batch_size": len(normalized_items),
+        "compressed": was_compressed,
+        "reconstructed": reconstructed_meta if payload_format == "msgpack" else [],
+        **result,
+    }
+
+
+@locations_router.post("/failed-sync")
+async def report_failed_location_syncs(
+    request: Request,
+    db: Session = Depends(get_db),
+    guard_user: User = Depends(require_guard),
+):
+    """Report location records that exceeded 5 retry attempts so Admins can inspect/resolve them."""
+    guard = db.query(Guard).filter(Guard.id == guard_user.guard_id).first()
+    if not guard:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard profile not found")
+
+    try:
+        payload = json.loads((await request.body()).decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload")
+
+    items = payload.get("failed_records") or payload.get("records") or []
+    recorded = 0
+    for item in items[:100]:
+        if not isinstance(item, dict):
+            continue
+        cuuid = str(item.get("clientUuid") or item.get("client_uuid") or "").strip()[:64] or None
+        existing = None
+        if cuuid:
+            existing = db.query(FailedLocationSync).filter(
+                FailedLocationSync.guard_id == guard.id,
+                FailedLocationSync.client_uuid == cuuid,
+            ).first()
+        if existing:
+            existing.sync_attempts = max(existing.sync_attempts, int(item.get("syncAttempts") or item.get("sync_attempts") or 6))
+            existing.last_error = str(item.get("lastError") or item.get("last_error") or existing.last_error or "Sync exceeded max retries")[:500]
+            continue
+
+        row = FailedLocationSync(
+            guard_id=guard.id,
+            client_uuid=cuuid,
+            latitude=float(item["lat"]) if item.get("lat") is not None else (float(item["latitude"]) if item.get("latitude") is not None else None),
+            longitude=float(item["lng"]) if item.get("lng") is not None else (float(item["longitude"]) if item.get("longitude") is not None else None),
+            accuracy=float(item["accuracy"]) if item.get("accuracy") is not None else None,
+            captured_at=_parse_optional_iso_eat(item.get("capturedAt") or item.get("captured_at")),
+            sync_attempts=int(item.get("syncAttempts") or item.get("sync_attempts") or 6),
+            last_error=str(item.get("lastError") or item.get("last_error") or "Exceeded 5 failed sync attempts")[:500],
+            source=str(item.get("source") or "AUTO_30MIN")[:32],
+            status="FAILED",
+        )
+        db.add(row)
+        recorded += 1
+
+    db.commit()
+    return {"status": "recorded", "recorded": recorded}
+
+
+@router.get("/failed-sync")
+def list_failed_location_syncs(
+    status_filter: Optional[str] = Query("FAILED", alias="status"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """Admin/HR/Supervisor Failed Sync queue showing guard location records skipped after >5 retries."""
+    query = db.query(FailedLocationSync).options(joinedload(FailedLocationSync.guard))
+    role_upper = (current_user.role or "").upper()
+    if role_upper == UserRole.SUPERVISOR.value:
+        assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if not assigned_gids:
+            return []
+        query = query.filter(FailedLocationSync.guard_id.in_(assigned_gids))
+
+    if status_filter and status_filter.strip().upper() != "ALL":
+        query = query.filter(FailedLocationSync.status == status_filter.strip().upper())
+
+    rows = query.order_by(FailedLocationSync.created_at.desc(), FailedLocationSync.id.desc()).limit(250).all()
+    return [
+        {
+            "id": r.id,
+            "guard_id": r.guard_id,
+            "guard_name": r.guard.full_name if r.guard else f"Guard #{r.guard_id}",
+            "employee_number": r.guard.employee_number if r.guard else None,
+            "client_uuid": r.client_uuid,
+            "latitude": r.latitude,
+            "longitude": r.longitude,
+            "accuracy": r.accuracy,
+            "captured_at": r.captured_at.isoformat() if r.captured_at else None,
+            "sync_attempts": r.sync_attempts,
+            "last_error": r.last_error,
+            "source": r.source,
+            "status": r.status,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "resolved_at": r.resolved_at.isoformat() if r.resolved_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/failed-sync/{failed_id}/resolve")
+def resolve_failed_location_sync(
+    failed_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """Resolve/acknowledge a failed location sync alert."""
+    row = db.query(FailedLocationSync).filter(FailedLocationSync.id == failed_id).first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Failed sync record not found")
+
+    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
+        assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if row.guard_id not in assigned_gids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Guard is outside your supervision scope")
+
+    row.status = "RESOLVED"
+    row.resolved_by_user_id = current_user.id
+    row.resolved_at = now_eat()
+    db.add(
+        AuditLog(
+            user_id=current_user.id,
+            user_name=current_user.email,
+            role=current_user.role,
+            action="FAILED_LOCATION_SYNC_RESOLVED",
+            target_entity="FailedLocationSync",
+            target_id=str(row.id),
+            reason=f"Resolved failed sync alert #{row.id} (UUID {row.client_uuid}) for Guard #{row.guard_id}",
+        )
+    )
+    db.commit()
+    return {"status": "RESOLVED", "id": row.id}
+
+
+@router.get("/monitoring/silent-guards")
+def check_silent_active_guards(
+    silence_minutes: int = Query(90, ge=15, le=720),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """Evaluate active clocked-in shifts with zero GPS pings beyond silence_minutes (default 90m)."""
+    alerts = monitor_silent_active_shifts(db, silence_minutes=silence_minutes)
+    role_upper = (current_user.role or "").upper()
+    if role_upper == UserRole.SUPERVISOR.value:
+        allowed_ids = set(_get_supervisor_guard_ids(db, current_user.id))
+        alerts = [a for a in alerts if a["guard_id"] in allowed_ids]
+    return {
+        "silence_threshold_minutes": silence_minutes,
+        "silent_count": len(alerts),
+        "silent_guards": alerts,
+    }
+
+
+def _resolve_optional_telemetry_actor(request: Request, db: Session) -> Tuple[Optional[int], Optional[int]]:
+    """Best-effort decode of Bearer JWT or cookies to attribute guard telemetry reports."""
+    auth_header = request.headers.get("authorization") or ""
+    token = None
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+    if not token and hasattr(request, "cookies"):
+        token = request.cookies.get("corpsec_token") or request.cookies.get("token")
+    if not token:
+        return None, None
+    payload = decode_access_token(token)
+    if not payload or payload.get("sub") is None:
+        return None, None
+    sub = payload.get("sub")
+    user = None
+    if str(sub).isdigit():
+        user = db.query(User).filter(User.id == int(sub)).first()
+    if not user:
+        user = db.query(User).filter(User.email == str(sub)).first()
+    if not user:
+        return None, None
+    return user.guard_id, user.id
+
+
+@locations_router.post("/client-errors")
+async def ingest_client_error_reports(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Lightweight client error reporting endpoint for sync failures, capture errors, and JS exceptions."""
+    try:
+        raw_body = await request.body()
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON telemetry payload")
+
+    events = payload.get("events") if isinstance(payload, dict) and isinstance(payload.get("events"), list) else [payload]
+    actor_guard_id, actor_user_id = _resolve_optional_telemetry_actor(request, db)
+    default_device_info = payload.get("deviceInfo") or payload.get("device_info") if isinstance(payload, dict) else None
+
+    saved = 0
+    for ev in events[:50]:
+        if not isinstance(ev, dict):
+            continue
+        err_type = str(ev.get("errorType") or ev.get("error_type") or "client_error").strip()[:64] or "client_error"
+        severity = str(ev.get("severity") or "ERROR").strip().upper()[:16] or "ERROR"
+        message = str(ev.get("message") or "Unspecified client error")[:2000]
+        stack = str(ev.get("stack") or "")[:4000] or None
+        page_url = str(ev.get("pageUrl") or ev.get("page_url") or "")[:500] or None
+        occ_at = _parse_optional_iso_eat(ev.get("occurredAt") or ev.get("occurred_at")) or now_eat()
+        ev_gid = actor_guard_id
+        if ev_gid is None and ev.get("guardId") is not None:
+            try:
+                ev_gid = int(ev.get("guardId"))
+            except (TypeError, ValueError):
+                ev_gid = None
+
+        ctx_val = ev.get("context")
+        ctx_json = json.dumps(ctx_val, default=str)[:4000] if ctx_val is not None else None
+        dev_val = ev.get("deviceInfo") or ev.get("device_info") or default_device_info
+        dev_json = json.dumps(dev_val, default=str)[:3000] if dev_val is not None else None
+
+        db.add(
+            ClientErrorReport(
+                guard_id=ev_gid,
+                user_id=actor_user_id,
+                error_type=err_type,
+                severity=severity,
+                message=message,
+                stack=stack,
+                context_json=ctx_json,
+                device_info_json=dev_json,
+                page_url=page_url,
+                occurred_at=occ_at,
+                created_at=now_eat(),
+            )
+        )
+        saved += 1
+
+    if saved:
+        db.commit()
+    return {"status": "recorded", "recorded": saved}
+
+
+@router.get("/client-errors")
+def list_client_error_reports(
+    error_type: Optional[str] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """List recent guard PWA telemetry errors (sync failures, capture errors, unhandled exceptions)."""
+    query = db.query(ClientErrorReport).options(joinedload(ClientErrorReport.guard))
+    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
+        allowed_gids = _get_supervisor_guard_ids(db, current_user.id)
+        if not allowed_gids:
+            return []
+        query = query.filter(ClientErrorReport.guard_id.in_(allowed_gids))
+    if error_type:
+        query = query.filter(ClientErrorReport.error_type == error_type.strip()[:64])
+
+    rows = query.order_by(ClientErrorReport.occurred_at.desc(), ClientErrorReport.id.desc()).limit(limit).all()
+    results = []
+    for r in rows:
+        ctx_parsed = None
+        dev_parsed = None
+        try:
+            if r.context_json:
+                ctx_parsed = json.loads(r.context_json)
+        except Exception:
+            ctx_parsed = r.context_json
+        try:
+            if r.device_info_json:
+                dev_parsed = json.loads(r.device_info_json)
+        except Exception:
+            dev_parsed = r.device_info_json
+        results.append({
+            "id": r.id,
+            "guard_id": r.guard_id,
+            "guard_name": r.guard.full_name if r.guard else (f"Guard #{r.guard_id}" if r.guard_id else "Unauthenticated / Device"),
+            "employee_number": r.guard.employee_number if r.guard else None,
+            "error_type": r.error_type,
+            "severity": r.severity,
+            "message": r.message,
+            "stack": r.stack,
+            "context": ctx_parsed,
+            "device_info": dev_parsed,
+            "page_url": r.page_url,
+            "occurred_at": r.occurred_at.isoformat() if r.occurred_at else None,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        })
+    return results

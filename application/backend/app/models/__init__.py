@@ -51,7 +51,8 @@ from application.backend.app.models.team_message import TeamMessage, TeamChatRea
 from application.backend.app.models.staff_document import StaffDocument
 from application.backend.app.models.supervisor_report import SupervisorReport
 from application.backend.app.models.notification import SystemNotification
-from application.backend.app.models.guard_location import GuardLocationLog
+from application.backend.app.models.guard_location import GuardLocationLog, FailedLocationSync
+from application.backend.app.models.guard_telemetry import ClientErrorReport
 from application.backend.app.models.guard_document import GuardDocument
 from application.backend.app.models.guard_welfare import GuardWelfareCase
 from application.backend.app.models.guard_access_link import GuardAccessLink
@@ -146,4 +147,5 @@ __all__ = [
     "GuardAccessLink",
     "SystemNotification",
     "GuardLocationLog",
+    "FailedLocationSync",
 ]

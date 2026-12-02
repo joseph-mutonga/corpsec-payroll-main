@@ -33,7 +33,7 @@
     html.is-admin-host #login-brand-subtitle { display: none !important; }
     html.is-admin-host #login-brand-subtitle-mgmt { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261201_v31" defer></script>
+  <script src="/static/js/app.js?v=20261202_v4" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -310,7 +310,7 @@
 
   <!-- Sidebar Navigation -->
   <aside id="sidebar">
-    <div class="brand-header">
+    <div class="brand-header" id="admin-brand-tap" title="CORPSEC PAYROLL">
       <img src="/static/images/corpsec_logo_badge.png?v=20261127_v1" alt="CorpSec Logo" class="brand-logo-img">
       <div>
         <h2>CORPSEC PAYROLL</h2>
@@ -2447,6 +2447,8 @@
               <button type="button" id="geo-filter-all" class="btn btn-primary" style="padding:4px 10px; font-size:11.5px;" onclick="setGeofenceAuditFilter('ALL')">All Shifts</button>
               <button type="button" id="geo-filter-out" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px; color:#B91C1C;" onclick="setGeofenceAuditFilter('OUT_OF_SITE')">🚨 Out of Site (&gt;500m)</button>
               <button type="button" id="geo-filter-within" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px; color:#15803D;" onclick="setGeofenceAuditFilter('WITHIN_SITE')">✅ Within 500m</button>
+              <button type="button" id="geo-filter-failed" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px; color:#92400E;" onclick="toggleFailedLocationSyncView()">⚠️ Failed Syncs (<span id="failed-sync-badge">0</span>)</button>
+              <button type="button" id="geo-filter-coverage" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px; color:#1D4ED8;" onclick="toggleTrackingCompletenessView()">📊 Coverage Quality</button>
             </div>
           </div>
 
@@ -2485,6 +2487,63 @@
                 <!-- Dynamically populated -->
               </tbody>
             </table>
+          </div>
+
+          <!-- Admin Failed Sync (>5 Retry Attempts) Panel -->
+          <div id="failed-sync-panel" style="display:none; margin-top:16px; border:1px solid #FDE68A; background:#FFFBEB; border-radius:10px; padding:12px 14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+              <div>
+                <div style="font-size:13px; font-weight:800; color:#92400E;">⚠️ Failed Location Syncs (&gt;5 Failed Attempts)</div>
+                <div style="font-size:11.5px; color:#B45309;">Records skipped automatically after exponential backoff exceeded 5 retries.</div>
+              </div>
+              <button type="button" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px;" onclick="loadFailedLocationSyncs()">↻ Refresh</button>
+            </div>
+            <div class="table-container" style="box-shadow:none; border:1px solid #FCD34D; background:#FFFFFF;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Guard</th>
+                    <th>Captured At</th>
+                    <th>Coordinates</th>
+                    <th>Attempts</th>
+                    <th>Last Error</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="failed-sync-table-body">
+                  <tr><td colspan="7" style="text-align:center; color:#64748B;">Loading failed syncs...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <!-- Admin Data Completeness & Coverage Quality Panel -->
+          <div id="coverage-completeness-panel" style="display:none; margin-top:16px; border:1px solid #BFDBFE; background:#EFF6FF; border-radius:10px; padding:12px 14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+              <div>
+                <div style="font-size:13px; font-weight:800; color:#1E3A8A;">📊 Shift Tracking Coverage &amp; Data Completeness</div>
+                <div style="font-size:11.5px; color:#1D4ED8;">Compares expected 30-min pings vs received valid pings, backfilled gaps, &gt;100m low-accuracy fixes, and drift jumps (&gt;100 km/h).</div>
+              </div>
+              <button type="button" class="btn btn-secondary" style="padding:4px 10px; font-size:11.5px;" onclick="loadTrackingCompleteness()">↻ Refresh Coverage</button>
+            </div>
+            <div class="table-container" style="box-shadow:none; border:1px solid #93C5FD; background:#FFFFFF;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Guard</th>
+                    <th>Site &amp; Date</th>
+                    <th>Expected</th>
+                    <th>Received</th>
+                    <th>Backfilled Gaps</th>
+                    <th>Quality Flags (&gt;100m / Drift)</th>
+                    <th>Completeness</th>
+                  </tr>
+                </thead>
+                <tbody id="coverage-completeness-table-body">
+                  <tr><td colspan="7" style="text-align:center; color:#64748B;">Loading shift coverage...</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
@@ -9064,6 +9123,7 @@
           
           <div>
             <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:4px;">Report Title *</label>
+... [truncated for diff preview]
             <input type="text" id="sup-report-title" class="form-control" placeholder="e.g. Weekly Site Patrol &amp; Security Deployment Audit" required>
           </div>
 
@@ -15109,6 +15169,21 @@
       }
     };
   </script>
+
+  <!-- Hidden Supervisor/Admin PWA Diagnostics Modal (5 clicks on sidebar brand, Ctrl+Shift+D, or #diagnostics) -->
+  <div id="modal-admin-pwa-diagnostics" class="modal-overlay" style="display:none; z-index:10050;">
+    <div class="modal-card" style="max-width:560px; width:94%;">
+      <div class="modal-header">
+        <h3 style="margin:0;">🛠️ Supervisor Tracking &amp; PWA Diagnostics</h3>
+        <button type="button" class="close-modal-btn" onclick="closeAdminPwaDiagnostics()">&times;</button>
+      </div>
+      <div id="admin-pwa-diagnostics-body" style="padding:14px 18px; font-size:12.5px; color:#334155; max-height:70vh; overflow-y:auto;">Loading diagnostics...</div>
+      <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px;">
+        <button type="button" class="btn btn-secondary" onclick="openAdminPwaDiagnostics()">↻ Refresh</button>
+        <button type="button" class="btn btn-primary" onclick="closeAdminPwaDiagnostics()">Close</button>
+      </div>
+    </div>
+  </div>
 </body>
 
 </html>
