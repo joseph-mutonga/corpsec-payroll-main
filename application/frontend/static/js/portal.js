@@ -4372,19 +4372,6 @@ function _portalEsc(s) {
 
 function renderGuardSelfOverview(data) {
   if (!data) return;
-  const annEl = document.getElementById('dash-announcements-list');
-  if (annEl) {
-    const anns = data.announcements || [];
-    annEl.innerHTML = anns.length
-      ? anns.slice(0, 5).map(a => `
-          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:8px 10px;">
-            <div style="font-weight:700; color:#0F172A;">${_portalEsc(a.title)}</div>
-            <div style="color:#475569; margin-top:2px;">${_portalEsc(a.message)}</div>
-          </div>
-        `).join('')
-      : '<div style="color:#64748B;">No new operational notices for your profile.</div>';
-  }
-
   const upEl = document.getElementById('dash-upcoming-shifts-list');
   if (upEl) {
     const shifts = data.upcoming_shifts || [];

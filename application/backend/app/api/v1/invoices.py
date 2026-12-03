@@ -202,8 +202,20 @@ def list_invoiceable_companies(
             "sites": [],
         }
 
+    dep_rows = (
+        db.query(ClientContract.client_id, ContractDeployment.site_id)
+        .join(ContractDeployment, ContractDeployment.contract_id == ClientContract.id)
+        .all()
+    )
+    clients_by_id = {c.id: _normalize_company_key(c.name) for c in clients}
+    contract_site_to_ckey = {}
+    for cid, sid in dep_rows:
+        ckey = clients_by_id.get(cid)
+        if ckey and ckey in companies:
+            contract_site_to_ckey[sid] = ckey
+
     for s in sites:
-        key = _normalize_company_key(s.client_name)
+        key = contract_site_to_ckey.get(s.id) or _normalize_company_key(s.client_name)
         if not key:
             continue
         if key not in companies:
@@ -217,25 +229,11 @@ def list_invoiceable_companies(
                 "site_ids": set(),
                 "sites": [],
             }
-        companies[key]["site_ids"].add(s.id)
-        companies[key]["sites"].append(s)
+        if s.id not in companies[key]["site_ids"]:
+            companies[key]["site_ids"].add(s.id)
+            companies[key]["sites"].append(s)
         if not companies[key]["billing_address"] and s.location:
             companies[key]["billing_address"] = s.location
-
-    # Also include sites linked via ContractDeployment even if Site.client_name differs
-    dep_rows = (
-        db.query(ClientContract.client_id, ContractDeployment.site_id)
-        .join(ContractDeployment, ContractDeployment.contract_id == ClientContract.id)
-        .all()
-    )
-    sites_by_id = {s.id: s for s in sites}
-    clients_by_id = {c.id: _normalize_company_key(c.name) for c in clients}
-    for cid, sid in dep_rows:
-        ckey = clients_by_id.get(cid)
-        s_obj = sites_by_id.get(sid)
-        if ckey and ckey in companies and s_obj and sid not in companies[ckey]["site_ids"]:
-            companies[ckey]["site_ids"].add(sid)
-            companies[ckey]["sites"].append(s_obj)
 
     results = []
     for entry in companies.values():

@@ -245,10 +245,54 @@ def update_client(client_id: int, payload: ClientUpdate, db: Session = Depends(g
     if not c:
         raise HTTPException(status_code=404, detail="Client not found")
 
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    old_name = (c.name or "").strip()
+    updates = payload.model_dump(exclude_unset=True)
+    if "name" in updates and updates["name"] is not None:
+        new_name = updates["name"].strip()
+        if not new_name:
+            raise HTTPException(status_code=400, detail="Client name cannot be empty")
+        dup = db.query(Client).filter(
+            Client.id != c.id,
+            func.lower(func.trim(Client.name)) == new_name.lower()
+        ).first()
+        if dup:
+            raise HTTPException(status_code=400, detail=f"Another client named '{new_name}' already exists.")
+        updates["name"] = new_name
+
+    for k, v in updates.items():
         setattr(c, k, v)
 
     c.updated_at = datetime.datetime.now()
+    new_name_clean = (c.name or "").strip()
+
+    # Keep Sites and Invoices synchronized when a Client organization is renamed
+    if old_name and new_name_clean and old_name != new_name_clean:
+        matched_sites = db.query(Site).filter(
+            func.lower(func.trim(Site.client_name)) == old_name.lower()
+        ).all()
+        dep_site_ids = [
+            row[0]
+            for row in db.query(ContractDeployment.site_id)
+            .join(ClientContract, ContractDeployment.contract_id == ClientContract.id)
+            .filter(ClientContract.client_id == c.id)
+            .all()
+        ]
+        if dep_site_ids:
+            dep_sites = db.query(Site).filter(Site.id.in_(dep_site_ids)).all()
+            seen_sids = {s.id for s in matched_sites}
+            for ds in dep_sites:
+                if ds.id not in seen_sids:
+                    matched_sites.append(ds)
+        for s_obj in matched_sites:
+            s_obj.client_name = new_name_clean
+
+        matched_invs = db.query(SiteInvoice).filter(
+            (SiteInvoice.client_id == c.id) | (func.lower(func.trim(SiteInvoice.client_name)) == old_name.lower())
+        ).all()
+        for inv_obj in matched_invs:
+            inv_obj.client_name = new_name_clean
+            inv_obj.client_id = c.id
+
     db.commit()
     db.refresh(c)
     return ClientResponse.model_validate(c)

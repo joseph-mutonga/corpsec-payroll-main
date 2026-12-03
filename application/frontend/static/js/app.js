@@ -1420,6 +1420,7 @@ function updateUserProfileDisplay(userData) {
   }
 
   if (isFinRestricted) {
+    if (invCard) invCard.style.display = 'none';
     try { setPayrollMetricsZero(); } catch (e) { }
   }
 
@@ -2114,6 +2115,19 @@ function renderDashboardSiteDeployment() {
     const supName = sup ? (sup.full_name || sup.email || sup.name) : (s.supervisor_name || s.assigned_supervisor_name || 'Unassigned');
     const locationStr = [s.city_or_county, s.location].filter(Boolean).join(' • ') || '—';
 
+    const canManageBilling = !isFinancialRestrictedUser();
+    const canEditSite = canManageBilling || isOperationalManagerUser();
+    const actionBtns = [];
+    if (canEditSite) {
+      actionBtns.push(`<button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="switchTab('sites'); setTimeout(() => openEditSiteModal(${s.id}), 100);" title="Edit Site">✏️ Site</button>`);
+    }
+    if (canManageBilling) {
+      actionBtns.push(`<button class="btn btn-primary" style="padding:4px 8px; font-size:11px;" onclick="openGenerateInvoiceModal(${s.id})" title="Invoice Site">🧾 Bill</button>`);
+    }
+    if (actionBtns.length === 0) {
+      actionBtns.push(`<button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="switchTab('supervisors')" title="View My Team Attendance">🛡️ Attendance</button>`);
+    }
+
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td>
@@ -2127,8 +2141,7 @@ function renderDashboardSiteDeployment() {
       <td><span style="font-size:12px; color:#334155;">👮 ${escapeHtml(supName)}</span></td>
       <td>
         <div style="display:flex; gap:6px;">
-          <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="switchTab('sites'); setTimeout(() => openEditSiteModal(${s.id}), 100);" title="Edit Site">✏️ Site</button>
-          <button class="btn btn-primary" style="padding:4px 8px; font-size:11px;" onclick="openGenerateInvoiceModal(${s.id})" title="Invoice Site">🧾 Bill</button>
+          ${actionBtns.join('')}
         </div>
       </td>
     `;
@@ -9920,16 +9933,22 @@ let activeSupervisorId = null;
 
 async function loadSupervisors() {
   const tbody = document.getElementById('supervisors-table-body');
-  if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:24px; color:#64748B;">Loading supervisors...</td></tr>';
+  if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748B;">Loading supervisors...</td></tr>';
   try {
     const res = await apiFetch('/supervisors');
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Failed to load supervisors');
-    supervisorsCache = data;
+    const rawText = await res.text();
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : [];
+    } catch (_) {
+      throw new Error(`Server returned invalid response (HTTP ${res.status}). Please click Refresh.`);
+    }
+    if (!res.ok) throw new Error((data && data.detail) || `Failed to load supervisors (HTTP ${res.status})`);
+    supervisorsCache = Array.isArray(data) ? data : [];
     renderSupervisorsTable();
     loadSupervisorAttendanceRoll();
   } catch (e) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:24px; color:#EF4444;">Error: ${e.message}</td></tr>`;
+    if (tbody) tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:24px; color:#EF4444;">Error: ${escapeHtml(e.message)}</td></tr>`;
   }
 }
 
@@ -9943,17 +9962,31 @@ function renderSupervisorsTable() {
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748B;">No supervisors or HR managers configured yet. Click "+ Add Supervisor" to register one.</td></tr>';
     return;
   }
+  const curUser = getLoggedInUser() || {};
+  const curUserRole = String(curUser.role || '').toUpperCase();
+  const isAdminViewer = ['ADMIN', 'SYSTEM ADMIN', 'SUPER ADMIN'].includes(curUserRole);
+
   supervisorsCache.forEach(sup => {
     const tr = document.createElement('tr');
-    const isHR = (sup.role || '').toUpperCase() === 'HR';
-    const roleSubtitle = isHR
-      ? '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-size:10px; font-weight:700; margin-left:6px;">💼 HR Manager</span>'
-      : '<span class="badge" style="background:#DCFCE7; color:#166534; font-size:10px; font-weight:700; margin-left:6px;">👨‍💼 Supervisor</span>';
+    const rCode = String(sup.role || '').toUpperCase();
+    const isHR = rCode === 'HR';
+    const isOpMgr = rCode === 'OPERATIONAL_MANAGER';
+    const roleSubtitle = isOpMgr
+      ? '<span class="badge" style="background:#EDE9FE; color:#5B21B6; font-size:10px; font-weight:700; margin-left:6px;">🧭 Operational Manager</span>'
+      : (isHR
+        ? '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-size:10px; font-weight:700; margin-left:6px;">💼 HR Manager</span>'
+        : '<span class="badge" style="background:#DCFCE7; color:#166534; font-size:10px; font-weight:700; margin-left:6px;">👨‍💼 Supervisor</span>');
+    const roleDesc = isOpMgr ? 'Operational Manager' : (isHR ? 'Human Resources Manager' : 'Operations Supervisor');
+    const canChangeRole = isAdminViewer && Number(sup.id) !== Number(curUser.id || curUser.user_id || 0);
+    const changeRoleBtn = canChangeRole
+      ? `<button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; background:#EEF2FF; color:#3730A3; border-color:#C7D2FE; font-weight:700;" onclick="openChangeStaffRoleModal(${sup.id})" title="Change role (Supervisor / HR / Operational Manager)">🔄 Role</button>`
+      : '';
+
     tr.innerHTML = `
       <td><b>#${sup.id}</b></td>
       <td>
         <div style="font-weight:700; color:#0F172A;">${escapeHtml(sup.full_name || sup.email)}${roleSubtitle}</div>
-        <div style="font-size:11px; color:#64748B;">${escapeHtml(sup.email)} · ${isHR ? 'Human Resources Manager' : 'Operations Supervisor'}</div>
+        <div style="font-size:11px; color:#64748B;">${escapeHtml(sup.email)} · ${roleDesc}</div>
       </td>
       <td>${sup.phone || '<span style="color:#94A3B8;">None</span>'}</td>
       <td><span class="badge ${sup.status === 'ACTIVE' ? 'badge-active' : 'badge-inactive'}">${sup.status}</span></td>
@@ -9974,6 +10007,7 @@ function renderSupervisorsTable() {
         <button class="btn btn-primary" style="padding:4px 8px; font-size:12px;" onclick="openSupervisorAssignPanel(${sup.id})">
           🛡️ Assign Guards
         </button>
+        ${changeRoleBtn}
         <button class="btn btn-secondary" style="padding:4px 8px; font-size:12px;" onclick="filterSupervisorRollCall(${sup.id})">
           View Roll
         </button>
@@ -11060,6 +11094,14 @@ function renderStaffTable() {
     const dateFormatted = staff.created_at ? new Date(staff.created_at).toLocaleDateString() : '—';
     const lastLoginFormatted = staff.last_login ? new Date(staff.last_login).toLocaleString() : '—';
 
+    const curUser = getLoggedInUser() || {};
+    const curUserRole = String(curUser.role || '').toUpperCase();
+    const isAdminViewer = ['ADMIN', 'SYSTEM ADMIN', 'SUPER ADMIN'].includes(curUserRole);
+    const canChangeRole = isAdminViewer && Number(staff.id) !== Number(curUser.id || curUser.user_id || 0);
+    const changeRoleBtn = canChangeRole
+      ? `<button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; background:#EEF2FF; color:#3730A3; border:1px solid #C7D2FE; font-weight:700;" onclick="openChangeStaffRoleModal(${staff.id})" title="Change role (Supervisor / HR / Operational Manager)">🔄 Role</button>`
+      : '';
+
     tr.innerHTML = `
       <td><strong style="color:#0F172A;">${escapeHtml(staff.full_name || staff.email.split('@')[0])}</strong></td>
       <td style="font-size:12px; color:#334155;"><strong>${escapeHtml(staff.email)}</strong><br><span style="color:#64748B;">${escapeHtml(staff.phone || '—')}</span></td>
@@ -11068,8 +11110,9 @@ function renderStaffTable() {
       <td style="font-size:12px; color:#64748B;">${dateFormatted}</td>
       <td style="font-size:12px; color:#64748B;">${lastLoginFormatted}</td>
       <td>
-        <div style="display:flex; gap:6px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; font-weight:700;" onclick="openStaffFileModal(${staff.id})" title="View Staff Personnel File, CV & Documents">📁 File</button>
+          ${changeRoleBtn}
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; background:#FEF3C7; color:#92400E; border:1px solid #FDE68A;" onclick="toggleStaffAccountStatus(${staff.id}, '${staff.status}', '${escapeHtml(staff.full_name || staff.email)}')" title="Suspend staff account and move to Suspended & Exited section">
             ⏸️ Suspend
           </button>
@@ -11149,6 +11192,14 @@ function renderSuspendedStaffTable() {
     const dateFormatted = staff.created_at ? new Date(staff.created_at).toLocaleDateString() : '—';
     const lastLoginFormatted = staff.last_login ? new Date(staff.last_login).toLocaleString() : '—';
 
+    const curUser = getLoggedInUser() || {};
+    const curUserRole = String(curUser.role || '').toUpperCase();
+    const isAdminViewer = ['ADMIN', 'SYSTEM ADMIN', 'SUPER ADMIN'].includes(curUserRole);
+    const canChangeRole = isAdminViewer && Number(staff.id) !== Number(curUser.id || curUser.user_id || 0);
+    const changeRoleBtn = canChangeRole
+      ? `<button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; background:#EEF2FF; color:#3730A3; border:1px solid #C7D2FE; font-weight:700;" onclick="openChangeStaffRoleModal(${staff.id})" title="Change role (Supervisor / HR / Operational Manager)">🔄 Role</button>`
+      : '';
+
     tr.innerHTML = `
       <td>
         <strong style="color:#0F172A;">${escapeHtml(staff.full_name || staff.email.split('@')[0])}</strong>
@@ -11160,10 +11211,11 @@ function renderSuspendedStaffTable() {
       <td style="font-size:12px; color:#64748B;">${dateFormatted}</td>
       <td style="font-size:12px; color:#64748B;">${lastLoginFormatted}</td>
       <td>
-        <div style="display:flex; gap:6px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; font-weight:700;" onclick="openStaffFileModal(${staff.id})" title="Inspect Personnel File, CV, Academic Credentials, Property & Advances">
             📁 Personnel File
           </button>
+          ${changeRoleBtn}
           <button class="btn btn-secondary" style="padding:4px 8px; font-size:11px; background:#ECFDF5; color:#059669; border:1px solid #A7F3D0; font-weight:700;" onclick="toggleStaffAccountStatus(${staff.id}, '${staff.status}', '${escapeHtml(staff.full_name || staff.email)}')" title="Reinstate staff member to active corporate staff">
             ✅ Reinstate
           </button>
@@ -11186,6 +11238,90 @@ function closeAddStaffModal() {
   const modal = document.getElementById('modal-add-staff');
   if (modal) modal.style.display = 'none';
 }
+
+function formatStaffRoleLabel(roleCode) {
+  const code = String(roleCode || '').toUpperCase().trim();
+  if (code === 'ADMIN') return '⚙️ System Admin';
+  if (code === 'OPERATIONAL_MANAGER') return '🧭 Operational Manager';
+  if (code === 'HR') return '💼 HR Manager';
+  if (code === 'SUPERVISOR') return '👨‍💼 Field Supervisor';
+  return code || '—';
+}
+
+function openChangeStaffRoleModal(userId) {
+  const staff = (allStaffMembers || []).find(s => Number(s.id) === Number(userId))
+    || (supervisorsCache || []).find(s => Number(s.id) === Number(userId))
+    || (currentViewedStaff && Number(currentViewedStaff.id) === Number(userId) ? currentViewedStaff : null);
+  const modal = document.getElementById('modal-change-staff-role');
+  if (!modal) return;
+  document.getElementById('change-role-user-id').value = userId;
+  const labelEl = document.getElementById('change-role-staff-label');
+  const badgeEl = document.getElementById('change-role-current-badge');
+  const selEl = document.getElementById('edit-staff-role-select');
+  const reasonEl = document.getElementById('edit-staff-role-reason');
+  if (labelEl) {
+    labelEl.textContent = staff ? `${staff.full_name || staff.email} (${staff.email})` : `Staff #${userId}`;
+  }
+  if (badgeEl) {
+    badgeEl.textContent = staff ? formatStaffRoleLabel(staff.role) : '—';
+  }
+  if (selEl && staff && staff.role) {
+    selEl.value = String(staff.role).toUpperCase().trim();
+  }
+  if (reasonEl) reasonEl.value = '';
+  modal.style.zIndex = '10050';
+  modal.style.display = 'flex';
+}
+
+function closeChangeStaffRoleModal() {
+  const modal = document.getElementById('modal-change-staff-role');
+  if (modal) modal.style.display = 'none';
+}
+
+async function handleChangeStaffRoleSubmit(event) {
+  event.preventDefault();
+  const userId = document.getElementById('change-role-user-id').value;
+  const newRole = document.getElementById('edit-staff-role-select').value;
+  const reasonEl = document.getElementById('edit-staff-role-reason');
+  const reason = reasonEl ? reasonEl.value.trim() : '';
+  const submitBtn = document.getElementById('btn-save-staff-role');
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Saving...';
+  }
+  try {
+    const res = await apiFetch(`/staff/${Number(userId)}/role`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: newRole, reason: reason || null })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Failed to update staff role');
+
+    supervisorsCache = [];
+    if (currentViewedStaff && Number(currentViewedStaff.id) === Number(userId)) {
+      currentViewedStaff = data;
+      const sSub = document.getElementById('staff-file-subinfo');
+      const sRole = document.getElementById('staff-file-role-val');
+      if (sSub) sSub.innerText = `Role: ${data.role} | Email: ${data.email}`;
+      if (sRole) sRole.innerText = data.role;
+    }
+    closeChangeStaffRoleModal();
+    showToast(`✅ Changed ${data.full_name || data.email} role to ${formatStaffRoleLabel(data.role)}.`, 'success');
+    if (typeof loadStaffMembers === 'function') await loadStaffMembers();
+    if (typeof loadSupervisors === 'function') await loadSupervisors();
+  } catch (e) {
+    showToast(e.message, 'danger');
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '💾 Save New Role';
+    }
+  }
+}
+window.openChangeStaffRoleModal = openChangeStaffRoleModal;
+window.closeChangeStaffRoleModal = closeChangeStaffRoleModal;
+window.handleChangeStaffRoleSubmit = handleChangeStaffRoleSubmit;
 
 async function handleAddStaffSubmit(event) {
   event.preventDefault();
@@ -11903,6 +12039,9 @@ window.saveSupervisorSiteAssignments = saveSupervisorSiteAssignments;
    ========================================================================== */
 
 async function loadInvoices() {
+  if (isFinancialRestrictedUser()) {
+    return;
+  }
   const tbody = document.getElementById('invoices-table-body');
   if (tbody) {
     tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:32px; color:#64748B;">Loading site invoices...</td></tr>';
@@ -12120,6 +12259,10 @@ function _getSelectedGenInvoiceCompany() {
 }
 
 async function openGenerateInvoiceModal(presetSiteId = null) {
+  if (isFinancialRestrictedUser()) {
+    if (typeof showToast === 'function') showToast('Access Denied: Invoicing and client billing are restricted to Admin and HR.', 'danger');
+    return;
+  }
   try {
     const [compRes] = await Promise.all([
       apiFetch('/invoices/companies').catch(() => null),
@@ -15036,7 +15179,9 @@ async function handleEditClientSubmit(e) {
 
     showToast('Client organization updated successfully!', 'success');
     closeEditClientModal();
-    loadClients();
+    cachedInvoiceCompanies = [];
+    cachedClients = [];
+    await Promise.all([loadClients(), loadSites()]);
 
   } catch (err) {
     showToast('Failed to update client: ' + err.message, 'danger');
@@ -15056,7 +15201,9 @@ async function deleteClient(clientId, clientName) {
     if (!res.ok) throw new Error(data.detail || 'Failed to delete client');
 
     showToast(`Client "${clientName}" deleted successfully!`, 'success');
-    loadClients();
+    cachedInvoiceCompanies = [];
+    cachedClients = [];
+    await Promise.all([loadClients(), loadSites()]);
   } catch (err) {
     showToast('Delete failed: ' + err.message, 'danger');
   }
@@ -16051,7 +16198,10 @@ async function openAwardItemModal(targetType, targetId, targetName) {
   }
 
   const modal = document.getElementById('modal-award-item');
-  if (modal) modal.style.display = 'flex';
+  if (modal) {
+    modal.style.zIndex = '10050';
+    modal.style.display = 'flex';
+  }
 }
 
 function openStaffAwardModal() {
@@ -16417,6 +16567,12 @@ async function openStaffFileModal(staffId) {
     }
     const initial = (staff.full_name || staff.email || 'S')[0].toUpperCase();
     if (sAvatar) sAvatar.innerText = initial;
+    const chgBtn = document.getElementById('btn-staff-file-change-role');
+    if (chgBtn) {
+      const isSysAdmin = ['ADMIN', 'SYSTEM ADMIN', 'SUPER ADMIN'].includes(role);
+      const isSelf = Number(staff.id) === Number(curUser.id || curUser.user_id || 0);
+      chgBtn.style.display = (isSysAdmin && !isSelf) ? 'inline-block' : 'none';
+    }
   }
 
   const tbody = document.getElementById('staff-custody-table-body');
@@ -17019,6 +17175,7 @@ async function openIssueSalaryAdvanceModal(preselectedType = 'GUARD', preselecte
     if (stSelect) stSelect.value = String(preselectedId);
   }
 
+  modal.style.zIndex = '10050';
   modal.style.display = 'flex';
 }
 

@@ -133,3 +133,32 @@ def test_frontend_supervisor_role_hiding_and_guardrails(client: TestClient):
     # loadSalaryAdvances & loadAnalyticsData must abort if user.role === 'SUPERVISOR'
     assert "if (user && user.role === 'SUPERVISOR') return;" in js
 
+
+def test_supervisor_cannot_bill_or_view_invoices_api_and_ui(client: TestClient, db: Session):
+    """Verify Supervisors get 403 on all invoice endpoints and Dashboard Deployment Bill UI is gated."""
+    headers = get_supervisor_headers(client, db)
+
+    assert client.get("/api/v1/invoices", headers=headers).status_code == 403
+    assert client.get("/api/v1/invoices/companies", headers=headers).status_code == 403
+    assert client.get("/api/v1/invoices/1", headers=headers).status_code == 403
+    assert client.get("/api/v1/invoices/1/pdf", headers=headers).status_code == 403
+    assert client.post(
+        "/api/v1/invoices/generate",
+        json={"site_id": 1, "billing_period_start": "2026-12-01", "billing_period_end": "2026-12-31"},
+        headers=headers,
+    ).status_code == 403
+    assert client.post(
+        "/api/v1/invoices",
+        json={"site_id": 1, "billing_period_start": "2026-12-01", "billing_period_end": "2026-12-31", "items": []},
+        headers=headers,
+    ).status_code == 403
+
+    js = client.get("/static/js/app.js").text
+    assert "const canManageBilling = !isFinancialRestrictedUser();" in js
+    assert "if (canManageBilling)" in js
+    # Ensure openGenerateInvoiceModal & loadInvoices block financial-restricted users immediately
+    gen_idx = js.index("async function openGenerateInvoiceModal(")
+    assert "isFinancialRestrictedUser()" in js[gen_idx:gen_idx + 220]
+    load_idx = js.index("async function loadInvoices()")
+    assert "isFinancialRestrictedUser()" in js[load_idx:load_idx + 180]
+

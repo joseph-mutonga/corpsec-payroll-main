@@ -491,3 +491,105 @@ def test_delete_supervisor_with_linked_records(client, db):
         db.commit()
         from application.backend.app.core.database import engine
         engine.dispose()
+
+
+def test_admin_can_change_staff_roles_bidirectionally(client, db):
+    """System Admin can convert Supervisor <-> HR <-> Operational Manager with immediate RBAC & audit trail."""
+    from application.backend.app.models.audit import AuditLog
+
+    admin_headers = get_admin_headers(client)
+    staff_email = "role.switch.test@corpsec.co.ke"
+
+    # 1. Start as Field Supervisor
+    create_res = client.post(
+        "/api/v1/staff",
+        json={
+            "email": staff_email,
+            "full_name": "Role Switch Officer",
+            "phone": "0777889900",
+            "role": "SUPERVISOR",
+            "password": "Password123!",
+        },
+        headers=admin_headers,
+    )
+    assert create_res.status_code == 201, create_res.text
+    uid = create_res.json()["id"]
+    staff_tok = get_auth_token(client, staff_email, "Password123!")
+    staff_headers = {"Authorization": f"Bearer {staff_tok}"}
+
+    # As SUPERVISOR, financial endpoints (/payroll/periods) are forbidden & role changes are forbidden
+    assert client.get("/api/v1/payroll/periods", headers=staff_headers).status_code == 403
+    assert client.patch(
+        f"/api/v1/staff/{uid}/role", json={"role": "HR"}, headers=staff_headers
+    ).status_code == 403
+
+    # 2. Supervisor -> HR (financial access immediately granted)
+    r_hr = client.patch(
+        f"/api/v1/staff/{uid}/role",
+        json={"role": "HR", "reason": "Promoted to HR Manager"},
+        headers=admin_headers,
+    )
+    assert r_hr.status_code == 200, r_hr.text
+    assert r_hr.json()["role"] == "HR"
+    assert client.get("/api/v1/payroll/periods", headers=staff_headers).status_code == 200
+
+    # 3. HR -> Operational Manager (financial access immediately revoked, global ops allowed)
+    r_op = client.patch(
+        f"/api/v1/staff/{uid}/role",
+        json={"role": "OPERATIONAL_MANAGER", "reason": "Transferred to Global Operations"},
+        headers=admin_headers,
+    )
+    assert r_op.status_code == 200, r_op.text
+    assert r_op.json()["role"] == "OPERATIONAL_MANAGER"
+    assert client.get("/api/v1/payroll/periods", headers=staff_headers).status_code == 403
+
+    # 4. Operational Manager appears in /api/v1/supervisors and can be changed back -> Supervisor
+    sups_list = client.get("/api/v1/supervisors", headers=admin_headers)
+    assert sups_list.status_code == 200
+    assert any(s["id"] == uid and s["role"] == "OPERATIONAL_MANAGER" for s in sups_list.json())
+
+    r_sup = client.patch(
+        f"/api/v1/staff/{uid}/role",
+        json={"role": "SUPERVISOR", "reason": "Returned to field supervision"},
+        headers=admin_headers,
+    )
+    assert r_sup.status_code == 200, r_sup.text
+    assert r_sup.json()["role"] == "SUPERVISOR"
+
+    r_op2 = client.patch(
+        f"/api/v1/staff/{uid}/role",
+        json={"role": "OPERATIONAL_MANAGER"},
+        headers=admin_headers,
+    )
+    assert r_op2.status_code == 200, r_op2.text
+    assert r_op2.json()["role"] == "OPERATIONAL_MANAGER"
+
+    # 5. HR -> Supervisor directly
+    client.patch(f"/api/v1/staff/{uid}/role", json={"role": "HR"}, headers=admin_headers)
+    r_back_sup = client.patch(
+        f"/api/v1/staff/{uid}/role", json={"role": "SUPERVISOR"}, headers=admin_headers
+    )
+    assert r_back_sup.status_code == 200
+    assert r_back_sup.json()["role"] == "SUPERVISOR"
+
+    # 6. Audit trail & UI / z-index stacking checks
+    audits = db.query(AuditLog).filter(AuditLog.action == "UPDATE_STAFF_ROLE", AuditLog.target_id == staff_email).all()
+    assert len(audits) >= 5
+
+    # System Admin cannot change own role
+    admin_me = client.get("/api/v1/staff?role_filter=ADMIN", headers=admin_headers).json()
+    self_admin = next(u for u in admin_me if u["email"] == "admin@corpsec.co.ke")
+    assert client.patch(
+        f"/api/v1/staff/{self_admin['id']}/role", json={"role": "SUPERVISOR"}, headers=admin_headers
+    ).status_code == 400
+
+    admin_html = client.get("/").text
+    admin_js = client.get("/static/js/app.js").text
+    assert 'id="modal-change-staff-role"' in admin_html
+    assert 'id="btn-staff-file-change-role"' in admin_html
+    assert 'id="modal-award-item" class="modal-overlay" style="display:none; z-index:10050;"' in admin_html
+    assert 'id="modal-issue-advance" class="modal-overlay"' in admin_html
+    assert 'z-index:10050;' in admin_html
+    assert "openChangeStaffRoleModal" in admin_js
+    assert "handleChangeStaffRoleSubmit" in admin_js
+    assert "modal.style.zIndex = '10050'" in admin_js

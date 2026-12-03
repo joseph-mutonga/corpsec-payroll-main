@@ -216,3 +216,63 @@ def test_list_site_guards_endpoint_and_rbac(client: TestClient, db: Session):
     # Unassigned supervisor and guard users are denied
     assert client.get(f"/api/v1/sites/{site.id}/guards", headers=unassigned_sup_headers).status_code == 403
     assert client.get(f"/api/v1/sites/{site.id}/guards", headers=guard_headers).status_code == 403
+
+
+def test_renaming_client_syncs_sites_and_prevents_duplicate_invoice_companies(client: TestClient, db: Session):
+    """Renaming a Client in Clients & Contracts propagates to Sites & avoids duplicate old/new entries in /invoices/companies."""
+    headers = get_admin_headers(db)
+
+    old_name = f"Moga Legacy {os.urandom(2).hex()}"
+    new_name = f"Mogo Updated {os.urandom(2).hex()}"
+    c_obj = Client(
+        client_code=f"CLT-{os.urandom(2).hex().upper()}",
+        name=old_name,
+        industry="Finance",
+        physical_address="Nairobi CBD",
+        contact_person="Ops Lead",
+        phone="0700112233",
+        status="ACTIVE",
+    )
+    db.add(c_obj)
+    db.commit()
+    db.refresh(c_obj)
+
+    s1 = Site(
+        site_name=f"Mogo Site A {os.urandom(2).hex()}",
+        location="Kitengela",
+        client_name=old_name,
+        basic_salary=15000.0,
+        daily_rate=1200.0,
+    )
+    s2 = Site(
+        site_name=f"Mogo Site B {os.urandom(2).hex()}",
+        location="Ruiru",
+        client_name=old_name,
+        basic_salary=15000.0,
+        daily_rate=1200.0,
+    )
+    db.add_all([s1, s2])
+    db.commit()
+    db.refresh(s1)
+    db.refresh(s2)
+
+    upd_res = client.put(
+        f"/api/v1/clients/{c_obj.id}",
+        json={"name": new_name},
+        headers=headers,
+    )
+    assert upd_res.status_code == 200, upd_res.text
+    assert upd_res.json()["name"] == new_name
+
+    db.expire_all()
+    assert db.query(Site).filter(Site.id == s1.id).first().client_name == new_name
+    assert db.query(Site).filter(Site.id == s2.id).first().client_name == new_name
+
+    comp_res = client.get("/api/v1/invoices/companies", headers=headers)
+    assert comp_res.status_code == 200, comp_res.text
+    companies = comp_res.json()
+    assert not any(c["client_name"] == old_name for c in companies)
+    matched = next((c for c in companies if c["client_name"] == new_name), None)
+    assert matched is not None
+    assert matched["client_id"] == c_obj.id
+    assert matched["site_count"] == 2

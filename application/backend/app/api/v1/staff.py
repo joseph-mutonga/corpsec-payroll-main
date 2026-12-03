@@ -34,6 +34,11 @@ class StaffStatusUpdateRequest(BaseModel):
     status: str  # ACTIVE, SUSPENDED
 
 
+class StaffRoleUpdateRequest(BaseModel):
+    role: str  # SUPERVISOR, HR, OPERATIONAL_MANAGER, ADMIN
+    reason: Optional[str] = None
+
+
 class StaffResponse(BaseModel):
     id: int
     full_name: Optional[str] = None
@@ -216,6 +221,88 @@ def update_staff_status(
         target_entity="User",
         target_id=staff_user.email,
         reason=f"Changed status of staff {staff_user.email} to {new_st}"
+    )
+    db.add(audit)
+    db.commit()
+    db.refresh(staff_user)
+    return staff_user
+
+
+@router.patch("/{user_id}/role", response_model=StaffResponse)
+def update_staff_role(
+    user_id: int,
+    payload: StaffRoleUpdateRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin)
+):
+    """System Admin changes a corporate staff member's role between Supervisor, HR, Operational Manager, and Admin."""
+    if user_id == admin.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot change your own role."
+        )
+
+    staff_roles = {
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.SUPERVISOR.value,
+    }
+    staff_user = db.query(User).filter(User.id == user_id, User.role.in_(list(staff_roles))).first()
+    if not staff_user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staff account not found.")
+
+    role_aliases = {
+        "HR": UserRole.HR.value,
+        "HR MANAGER": UserRole.HR.value,
+        "HUMAN RESOURCES": UserRole.HR.value,
+        "OPERATIONAL_MANAGER": UserRole.OPERATIONAL_MANAGER.value,
+        "OPERATIONAL MANAGER": UserRole.OPERATIONAL_MANAGER.value,
+        "OP_MANAGER": UserRole.OPERATIONAL_MANAGER.value,
+        "SUPERVISOR": UserRole.SUPERVISOR.value,
+        "FIELD SUPERVISOR": UserRole.SUPERVISOR.value,
+        "FIELD OPERATIONS SUPERVISOR": UserRole.SUPERVISOR.value,
+        "ADMIN": UserRole.ADMIN.value,
+        "SYSTEM ADMIN": UserRole.ADMIN.value,
+    }
+    raw_role = (payload.role or "").upper().strip()
+    target_role = role_aliases.get(raw_role, raw_role)
+    if target_role not in staff_roles:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid staff role '{payload.role}'. Must be one of: SUPERVISOR, HR, OPERATIONAL_MANAGER, ADMIN."
+        )
+
+    old_role = (staff_user.role or "").upper().strip()
+    if old_role == target_role:
+        return staff_user
+
+    if old_role == UserRole.ADMIN.value and target_role != UserRole.ADMIN.value:
+        remaining_admins = (
+            db.query(User)
+            .filter(User.role == UserRole.ADMIN.value, User.status == UserStatus.ACTIVE.value, User.id != staff_user.id)
+            .count()
+        )
+        if remaining_admins == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot demote the last active System Administrator."
+            )
+
+    staff_user.role = target_role
+    staff_user.updated_at = datetime.now()
+
+    reason_text = (payload.reason or "").strip() or f"System Admin reassigned role from {old_role} to {target_role}"
+    audit = AuditLog(
+        user_id=admin.id,
+        user_name=admin.email,
+        role=admin.role,
+        action="UPDATE_STAFF_ROLE",
+        target_entity="User",
+        target_id=staff_user.email,
+        old_values=old_role,
+        new_values=target_role,
+        reason=reason_text,
     )
     db.add(audit)
     db.commit()

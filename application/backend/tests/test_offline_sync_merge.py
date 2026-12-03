@@ -945,14 +945,14 @@ def test_e2e_two_hours_offline_four_pings_reconnect_in_order(client, db):
 
 def test_offline_auto_sync_and_merge_frontend_hooks(client):
     portal_html = client.get("/portal").text
-    assert "native-config.js?v=20261202_v11" in portal_html
-    assert "dexie.min.js?v=20261202_v11" in portal_html
-    assert "error-reporter.js?v=20261202_v11" in portal_html
-    assert "guard-db.js?v=20261202_v11" in portal_html
-    assert "msgpack-trajectory.js?v=20261202_v11" in portal_html
-    assert "sync-engine.js?v=20261202_v11" in portal_html
-    assert "location-service.js?v=20261202_v11" in portal_html
-    assert "portal.js?v=20261202_v11" in portal_html
+    assert "native-config.js?v=20261202_v13" in portal_html
+    assert "dexie.min.js?v=20261202_v13" in portal_html
+    assert "error-reporter.js?v=20261202_v13" in portal_html
+    assert "guard-db.js?v=20261202_v13" in portal_html
+    assert "msgpack-trajectory.js?v=20261202_v13" in portal_html
+    assert "sync-engine.js?v=20261202_v13" in portal_html
+    assert "location-service.js?v=20261202_v13" in portal_html
+    assert "portal.js?v=20261202_v13" in portal_html
     assert 'id="modal-bg-permission-explain"' in portal_html
     assert 'id="modal-oem-battery-onboarding"' in portal_html
 
@@ -964,11 +964,12 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert 'id="portal-ios-warning-banner"' in portal_html
     assert 'id="modal-pwa-diagnostics"' in portal_html
     assert 'id="portal-brand-tap"' in portal_html
-    assert 'id="tracking-active-banner"' in portal_html
+    assert 'id="tracking-active-banner"' not in portal_html
     assert 'id="btn-sync-now"' not in portal_html
     assert 'id="sync-status-summary"' not in portal_html
+    assert 'id="dash-announcements-card"' not in portal_html
     assert 'id="portal-toast"' in portal_html
-    assert "Tracking Active" in portal_html
+    assert "Tracking Active" not in portal_html
 
     dexie_resp = client.get("/static/js/dexie.min.js")
     assert dexie_resp.status_code == 200
@@ -1057,7 +1058,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "saveLocation(" in portal_js[cap_start:cap_end]
 
     guard_sw = client.get("/guard-sw.js").text
-    assert "20261202_v11" in guard_sw
+    assert "20261202_v13" in guard_sw
     assert "ignoreSearch: true" in guard_sw
     assert "importScripts('/static/js/dexie.min.js', '/static/js/error-reporter.js', '/static/js/guard-db.js', '/static/js/msgpack-trajectory.js', '/static/js/sync-engine.js')" in guard_sw
     assert "syncEngine.syncPending" in guard_sw
@@ -1069,7 +1070,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     admin_html = client.get("/").text
     admin_js = client.get("/static/js/app.js").text
     mgmt_sw = client.get("/portal-sw.js").text
-    assert "app.js?v=20261202_v4" in admin_html
+    assert "app.js?v=20261202_v7" in admin_html
     assert "failed-sync-panel" in admin_html
     assert "coverage-completeness-panel" in admin_html
     assert "coverage-comparison-summary" in admin_html
@@ -1082,7 +1083,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "loadPilotSummary" in admin_js
     assert "&lt;95%" in admin_js
     assert "INTERPOLATED_5MIN" in admin_js
-    assert "corpsec-auto-update-v62" in mgmt_sw
+    assert "corpsec-auto-update-v65" in mgmt_sw
     assert "_syncMgmtAfterReconnect" in admin_js
 
 
@@ -2339,6 +2340,7 @@ def test_online_clock_in_reopens_closed_same_day_row_and_updates_ui_hooks(client
     portal_js = client.get("/static/js/portal.js").text
     assert 'id="btn-sync-now"' not in portal_html
     assert 'id="sync-status-summary"' not in portal_html
+    assert 'id="dash-announcements-card"' not in portal_html
     assert "applyClockActionButtonState(true)" in portal_js
     assert "loadDashboard({ force: true })" in portal_js
     assert "dashboardFetchEpoch" in portal_js

@@ -126,7 +126,7 @@ class SupervisorAttendanceStatusResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-ASSIGNABLE_MANAGER_ROLES = [UserRole.SUPERVISOR.value, UserRole.HR.value]
+ASSIGNABLE_MANAGER_ROLES = [UserRole.SUPERVISOR.value, UserRole.HR.value, UserRole.OPERATIONAL_MANAGER.value]
 
 
 def _get_assignable_manager(db: Session, manager_id: int) -> Optional[User]:
