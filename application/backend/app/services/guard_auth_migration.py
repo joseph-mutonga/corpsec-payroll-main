@@ -118,7 +118,7 @@ def initialize_guard_phone_credentials(
                     password_hash=get_password_hash(norm_phone),
                     role=UserRole.GUARD.value,
                     status=UserStatus.ACTIVE.value if guard.status == "ACTIVE" else UserStatus.SUSPENDED.value,
-                    must_change_password=True,
+                    must_change_password=False,
                     guard_id=guard.id,
                     created_at=datetime.now(),
                     updated_at=datetime.now(),
@@ -153,7 +153,7 @@ def initialize_guard_phone_credentials(
 
         if overwrite_custom_passwords or _uses_legacy_default(user_acc.password_hash or ""):
             user_acc.password_hash = get_password_hash(norm_phone)
-            user_acc.must_change_password = True
+            user_acc.must_change_password = False
             user_acc.updated_at = datetime.now()
             summary["passwords_initialized"] += 1
         else:

@@ -75,6 +75,46 @@
     return plugins.DeviceCompliance || null;
   }
 
+  function getNativeSyncPlugin() {
+    var plugins = getCapacitorPlugins();
+    return plugins.NativeSync || null;
+  }
+
+  function syncNativeSessionConfig(shiftActive, intervalMs) {
+    var nativeSync = getNativeSyncPlugin();
+    if (!nativeSync || typeof nativeSync.setSessionConfig !== 'function') return;
+    try {
+      var token = '';
+      var guardId = null;
+      if (typeof sessionStorage !== 'undefined') {
+        token = sessionStorage.getItem('guard_auth_token') || '';
+      }
+      if (!token && typeof localStorage !== 'undefined') {
+        token = localStorage.getItem('guard_auth_token') || '';
+      }
+      if (typeof hooks.getGuardId === 'function') {
+        guardId = hooks.getGuardId();
+      }
+      if (!guardId && typeof localStorage !== 'undefined') {
+        var rawUser = localStorage.getItem('guard_user') || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('guard_user') : '');
+        if (rawUser) {
+          var parsedUser = JSON.parse(rawUser);
+          guardId = (parsedUser && (parsedUser.guard_id || parsedUser.user_id)) || null;
+        }
+      }
+      var apiOrigin = (rootScope.nativeConfig && typeof rootScope.nativeConfig.getApiOrigin === 'function')
+        ? (rootScope.nativeConfig.getApiOrigin() || 'https://corpsec.store')
+        : 'https://corpsec.store';
+      nativeSync.setSessionConfig({
+        authToken: token || '',
+        apiOrigin: apiOrigin,
+        guardId: guardId != null ? Number(guardId) : 0,
+        shiftActive: Boolean(shiftActive),
+        intervalMs: Number(intervalMs || DEFAULT_INTERVAL_MS),
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
   function getTrackingMode() {
     return isNativePlatform() && getBgGeolocationPlugin() ? 'native' : 'pwa';
   }
@@ -365,6 +405,25 @@
       source: srcTag,
       eventType: eventType || null,
     });
+    var savedRecord = res && res.record ? res.record : null;
+    try {
+      var nativeSync = getNativeSyncPlugin();
+      if (nativeSync && typeof nativeSync.enqueueLocation === 'function') {
+        syncNativeSessionConfig(true, typeof hooks.getIntervalMs === 'function' ? hooks.getIntervalMs() : DEFAULT_INTERVAL_MS);
+        nativeSync.enqueueLocation({
+          clientUuid: (savedRecord && savedRecord.clientUuid) || fix.clientUuid || '',
+          lat: Number(fix.latitude),
+          lng: Number(fix.longitude),
+          accuracy: fix.accuracy !== undefined && fix.accuracy !== null ? Math.round(Number(fix.accuracy)) : 0,
+          speed: fix.speed !== undefined && fix.speed !== null && Number.isFinite(Number(fix.speed)) ? Number(fix.speed) : -1,
+          heading: fix.heading !== undefined && fix.heading !== null && Number.isFinite(Number(fix.heading)) ? Number(fix.heading) : -1,
+          batteryLevel: (savedRecord && savedRecord.batteryLevel != null) ? Number(savedRecord.batteryLevel) : -1,
+          recordedAt: String(capturedAt || ''),
+          source: srcTag,
+          eventType: eventType || '',
+        }).catch(function () {});
+      }
+    } catch (e) {}
     if (srcTag === 'native') {
       lastNativeCaptureMs = Date.now();
       lastNativeCaptureIso = capturedAt;
@@ -396,6 +455,9 @@
       }
       return { mode: 'pwa', started: true };
     }
+
+    var intervalMs = typeof hooks.getIntervalMs === 'function' ? hooks.getIntervalMs() : DEFAULT_INTERVAL_MS;
+    syncNativeSessionConfig(true, intervalMs);
 
     if (activeWatcherId) {
       return { mode: 'native', started: true, watcherId: activeWatcherId };
@@ -468,6 +530,7 @@
   }
 
   async function stopShiftTracking() {
+    syncNativeSessionConfig(false, DEFAULT_INTERVAL_MS);
     if (activeWatcherId) {
       var bgGeo = getBgGeolocationPlugin();
       var wid = activeWatcherId;

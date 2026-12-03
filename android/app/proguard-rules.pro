@@ -24,6 +24,7 @@
 -keep class com.google.android.gms.tasks.** { *; }
 -keep class androidx.localbroadcastmanager.** { *; }
 -keep class androidx.core.splashscreen.** { *; }
+-keep class androidx.work.** { *; }
 -keep class org.json.** { *; }
 
 -dontwarn com.google.errorprone.annotations.**

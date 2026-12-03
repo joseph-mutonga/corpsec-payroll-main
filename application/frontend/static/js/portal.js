@@ -319,6 +319,7 @@ async function syncAuthSnapshotToIdb() {
           token,
           apiBase: API_BASE,
           user_id: user && user.user_id ? user.user_id : null,
+          guard_id: (user && user.guard_id) ? user.guard_id : (user && user.user_id ? user.user_id : null),
         });
       } else {
         store.delete('auth');
@@ -1176,7 +1177,7 @@ async function maybeRecordScheduledLocationPing({ force = false, resumeGapFromMs
   }
   if (pingCaptureInFlight) return pingCaptureInFlight;
 
-  const activeIntervalMs = movementState === 'MOVING' ? ADAPTIVE_MOVING_INTERVAL_MS : LOCATION_PING_INTERVAL_MS;
+  const activeIntervalMs = LOCATION_PING_INTERVAL_MS;
   const curSlotKey = getKenyaWallClockSlotInfo(new Date()).slotKey;
   const lastSlotKey = getLastPingRecordedSlot();
   const elapsed = Date.now() - getLastPingRecordedMs();
@@ -1464,7 +1465,7 @@ async function syncAllOfflineQueues({ refreshUiAfter = true } = {}) {
     }
     const remainingLocs = await refreshPendingLocationCount();
     if (remainingLocs > 0 && navigator.onLine) {
-      locRes = await syncOfflineLocationQueue({ skipClockPrecheck: true });
+      locRes = await syncOfflineLocationQueue({ skipClockPrecheck: true, manual: true });
     }
     if (getOfflineRequestsQueue().length > 0 && navigator.onLine) {
       reqRes = await syncOfflineRequestsQueue();
@@ -1514,7 +1515,7 @@ function scheduleReconnectSync() {
 }
 
 function computeNextCaptureDelayMs() {
-  const intervalMs = movementState === 'MOVING' ? ADAPTIVE_MOVING_INTERVAL_MS : LOCATION_PING_INTERVAL_MS;
+  const intervalMs = LOCATION_PING_INTERVAL_MS;
   const remainderMs = Date.now() % intervalMs;
   const msToNextSlot = (intervalMs - remainderMs) + 1500;
   return Math.max(LOCATION_WATCHDOG_CHECK_MS, msToNextSlot);
@@ -1641,7 +1642,7 @@ async function refreshGuardPortalTick() {
   if (document.hidden) return { skipped: 'hidden' };
   const token = getToken();
   const user = getStoredUser();
-  if (!token || (user && user.must_change_password)) {
+  if (!token) {
     return { skipped: 'unauthenticated' };
   }
 
@@ -1835,11 +1836,9 @@ async function apiFetch(endpoint, options = {}) {
 
   if (res.status === 403 && res.headers.get('X-Password-Change-Required') === 'true') {
     const user = getStoredUser() || {};
-    user.must_change_password = true;
+    user.must_change_password = false;
     const tok = getToken();
     if (tok) setToken(tok, user);
-    showForcePasswordView('Please set a personal password before using the Guard Portal.');
-    throw new Error('Password change required');
   }
 
   return res;
@@ -2340,7 +2339,7 @@ function configureLocationServiceBridge() {
     startBrowserTracking: (opts) => startLocationTrackingLoop({ ...(opts || {}), fromService: true }),
     stopBrowserTracking: () => stopLocationTrackingLoop({ fromService: true }),
     captureBrowserEvent: (evType, fix) => triggerEventLocationCapture(evType, fix, { directBrowser: true }),
-    getIntervalMs: () => (movementState === 'MOVING' ? ADAPTIVE_MOVING_INTERVAL_MS : LOCATION_PING_INTERVAL_MS),
+    getIntervalMs: () => LOCATION_PING_INTERVAL_MS,
     onRawFix: (fix) => {
       saveLastKnownGpsFix({ ...fix, capturedAtMs: Date.now() });
       evaluateMovementAndGeofenceEvents(fix);
@@ -2429,7 +2428,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     updateOfflineBanner();
     scheduleReconnectSync();
     if (typeof syncEngine !== 'undefined' && typeof syncEngine.syncPending === 'function' && getToken()) {
-      syncEngine.syncPending().then(() => refreshPendingLocationCount()).catch(() => {});
+      syncEngine.syncPending({ manual: true }).then(() => refreshPendingLocationCount()).catch(() => {});
     }
     if (getToken() && isGuardCurrentlyClockedIn()) {
       maybeRecordScheduledLocationPing();
@@ -2484,7 +2483,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (navigator.onLine) {
       syncAllOfflineQueues();
       if (typeof syncEngine !== 'undefined' && typeof syncEngine.syncPending === 'function') {
-        syncEngine.syncPending().then(() => refreshPendingLocationCount()).catch(() => {});
+        syncEngine.syncPending({ manual: true }).then(() => refreshPendingLocationCount()).catch(() => {});
       }
     }
   };
@@ -2516,21 +2515,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   const user = getStoredUser();
   if (token) {
     if (user && user.must_change_password) {
-      showForcePasswordView();
-    } else {
-      showPortalView();
-      await reconcileOfflineQueuesWithIdb();
-      // Paint local state / cached shift + merged offline actions immediately
-      applyOfflineQueueUiState();
-      if (isGuardCurrentlyClockedIn()) {
-        startLocationTrackingLoop();
-      }
-      // Sync & merge offline queues FIRST before loading dashboard when online
-      if (navigator.onLine) {
-        await syncAllOfflineQueues({ refreshUiAfter: false });
-      }
-      switchPortalTab('home');
+      user.must_change_password = false;
+      setToken(token, user);
     }
+    showPortalView();
+    await reconcileOfflineQueuesWithIdb();
+    // Paint local state / cached shift + merged offline actions immediately
+    applyOfflineQueueUiState();
+    if (isGuardCurrentlyClockedIn()) {
+      startLocationTrackingLoop();
+    }
+    // Sync & merge offline queues FIRST before loading dashboard when online
+    if (navigator.onLine) {
+      await syncAllOfflineQueues({ refreshUiAfter: false });
+    }
+    switchPortalTab('home');
   } else {
     showLoginView();
   }
@@ -2718,22 +2717,19 @@ window.handlePortalLogin = async function (event) {
 
     clearToken();
     resetPortalDomState();
+    data.must_change_password = false;
     setToken(data.access_token, data);
 
-    if (data.must_change_password) {
-      showForcePasswordView();
-    } else {
-      showPortalView();
-      await reconcileOfflineQueuesWithIdb();
-      if (navigator.onLine) {
-        await syncAllOfflineQueues({ refreshUiAfter: false });
-      }
-      await maybeShowOemBatteryOnboarding(false);
-      if (typeof locationService !== 'undefined' && locationService.isNativePlatform()) {
-        locationService.scheduleDailyPilotReminder({ hour: 10, minute: 0 }).catch(() => {});
-      }
-      switchPortalTab('home');
+    showPortalView();
+    await reconcileOfflineQueuesWithIdb();
+    if (navigator.onLine) {
+      await syncAllOfflineQueues({ refreshUiAfter: false });
     }
+    await maybeShowOemBatteryOnboarding(false);
+    if (typeof locationService !== 'undefined' && locationService.isNativePlatform()) {
+      locationService.scheduleDailyPilotReminder({ hour: 10, minute: 0 }).catch(() => {});
+    }
+    switchPortalTab('home');
   } catch (err) {
     setLoginAlert('Unable to connect to CorpSec server. Check your internet connection and retry.', 'danger');
   } finally {
@@ -2833,8 +2829,8 @@ function switchPortalTab(tabName) {
   }
   const storedUser = getStoredUser();
   if (storedUser && storedUser.must_change_password) {
-    showForcePasswordView();
-    return;
+    storedUser.must_change_password = false;
+    setToken(getToken(), storedUser);
   }
   activePortalTab = tabName;
   const tabs = ['home', 'leave', 'incidents', 'super-guard', 'profile', 'anonymous'];

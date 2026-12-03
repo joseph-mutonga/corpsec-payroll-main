@@ -29,13 +29,12 @@
     var attempts = Number(syncAttempts || 0);
     if (attempts <= 0) return 0;
     var base = Number.isFinite(baseMs) && baseMs > 0 ? baseMs : 1000;
-    return Math.min(32000, Math.pow(2, attempts) * base);
+    return Math.min(300000, Math.pow(2, Math.min(attempts, 9)) * base);
   }
 
   function isEligibleForRetry(record, nowMs, bypassBackoff) {
     if (!record || record.synced === true) return false;
     var attempts = Number(record.syncAttempts || 0);
-    if (attempts > MAX_RETRY_ATTEMPTS) return false;
     if (bypassBackoff || attempts === 0 || !record.lastAttemptAt) return true;
     var backoffMs = computeBackoffDelayMs(attempts);
     return (nowMs - Number(record.lastAttemptAt)) >= backoffMs;
@@ -247,6 +246,9 @@
       var permanentlyFailed = allUnsynced.filter(function (r) {
         return Number(r.syncAttempts || 0) > MAX_RETRY_ATTEMPTS;
       });
+      if (permanentlyFailed.length > 0) {
+        await reportExceededFailedSyncs(token, guardId);
+      }
       var uploadable = allUnsynced.filter(function (r) {
         return r.lat !== null && r.lat !== undefined && r.lng !== null && r.lng !== undefined
           && isEligibleForRetry(r, nowMs, bypassBackoff);
@@ -276,10 +278,29 @@
           if (res && res.status >= 200 && res.status < 300) {
             authPausedToken = null;
             var data = await res.json().catch(function () { return {}; });
-            var batchIds = Array.isArray(encoded.coveredIds) && encoded.coveredIds.length > 0
-              ? encoded.coveredIds
-              : batch.map(function (b) { return b.id; });
-            if (typeof markSynced === 'function') {
+            var confirmedUuids = Array.isArray(data.synced_uuids) ? new Set(data.synced_uuids.map(String)) : null;
+            var batchIds;
+            if (confirmedUuids && confirmedUuids.size > 0) {
+              // Only mark records confirmed persisted/deduplicated by main system DB
+              var idByUuid = {};
+              batch.forEach(function (b) {
+                var u = String(b.clientUuid || ('loc_' + b.id));
+                idByUuid[u] = b.id;
+              });
+              batchIds = Array.from(confirmedUuids).map(function (u) { return idByUuid[u]; }).filter(function (v) { return v !== undefined; });
+              if (batchIds.length === 0 && Array.isArray(encoded.coveredIds) && encoded.coveredIds.length > 0 && Number(data.saved || 0) + Number(data.duplicates_skipped || 0) >= encoded.simplifiedCount) {
+                batchIds = encoded.coveredIds;
+              }
+            } else if (data && data.status === 'ok' && (Number(data.saved || 0) + Number(data.duplicates_skipped || 0)) > 0) {
+              batchIds = Array.isArray(encoded.coveredIds) && encoded.coveredIds.length > 0
+                ? encoded.coveredIds
+                : batch.map(function (b) { return b.id; });
+            } else {
+              batchIds = (Array.isArray(encoded.coveredIds) && encoded.coveredIds.length > 0 && !data.status)
+                ? encoded.coveredIds
+                : (data.status === 'ok' ? batch.map(function (b) { return b.id; }) : []);
+            }
+            if (batchIds.length > 0 && typeof markSynced === 'function') {
               await markSynced(batchIds);
             }
             totalSynced += batchIds.length;
@@ -343,10 +364,17 @@
       }
 
       var remainingPending = await getPendingLocations(guardId);
-      var remainingSkipped = remainingPending.filter(function (r) {
-        return Number(r.syncAttempts || 0) > MAX_RETRY_ATTEMPTS;
-      }).length;
-      var remainingActive = remainingPending.length - remainingSkipped;
+      var remainingSkipped = 0;
+      var remainingActive = remainingPending.length;
+
+      try {
+        var nativeSync = (rootScope.Capacitor && rootScope.Capacitor.Plugins && rootScope.Capacitor.Plugins.NativeSync)
+          ? rootScope.Capacitor.Plugins.NativeSync
+          : null;
+        if (nativeSync && typeof nativeSync.flushNow === 'function') {
+          nativeSync.flushNow().catch(function () {});
+        }
+      } catch (e) {}
 
       if (!pausedAuth && (totalFailed > 0 || permanentlyFailed.length > 0)) {
         await registerBackgroundLocationSync();

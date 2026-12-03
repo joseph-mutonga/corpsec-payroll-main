@@ -9,7 +9,7 @@
 (function (rootScope) {
   'use strict';
 
-  var PRODUCTION_API_ORIGIN = 'https://guard.corpsec.store';
+  var PRODUCTION_API_ORIGIN = 'https://corpsec.store';
 
   function isNative() {
     try {

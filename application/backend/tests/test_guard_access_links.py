@@ -90,11 +90,12 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
     tok_1 = _extract_token(url_1)
     assert len(tok_1) >= 40  # >= 256-bit urlsafe token
 
-    # Verify DB stores ONLY SHA-256 hash, NEVER raw token
+    # Verify DB stores SHA-256 hash + server-sealed token_encrypted (NEVER plaintext raw token)
     db_link_1 = db.query(GuardAccessLink).filter(GuardAccessLink.guard_id == g1_data["id"]).first()
     assert db_link_1 is not None
     assert db_link_1.token_hash == hash_access_token(tok_1)
     assert tok_1 not in db_link_1.token_hash
+    assert db_link_1.token_encrypted and tok_1 not in db_link_1.token_encrypted
     # Verify AuditLog never contains raw token
     audit_rows = db.query(AuditLog).filter(AuditLog.target_id == str(g1_data["id"])).all()
     assert all(tok_1 not in (a.reason or "") and tok_1 not in (a.new_values or "") for a in audit_rows)
@@ -143,20 +144,20 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
     # Staff cannot access guard link management -> 403
     assert client.get("/api/v1/guard-access-links", headers=staff["headers"]).status_code == 403
 
-    # 4. Supervisor A tracks WhatsApp share + dispatches SMS (raw token redacted in DB SMS log!)
+    # 4. Supervisor A tracks WhatsApp share + dispatches SMS -> REUSES SAME personal link (no regeneration!)
     trk = client.post(f"/api/v1/guard-access-links/{db_link_1.id}/track-share", json={"channel": "WHATSAPP_SHARE"}, headers=sup_a["headers"])
     assert trk.status_code == 200
     assert trk.json()["sent_via"] == "WHATSAPP_SHARE"
 
-    # Send SMS via Supervisor A -> regenerates fresh token (invalidates tok_1) and sends SMS
     sms_res = client.post(f"/api/v1/guard-access-links/guard/{g1_data['id']}/send-sms", headers=sup_a["headers"])
     assert sms_res.status_code == 200, sms_res.text
     tok_after_sms = _extract_token(sms_res.json()["access_link"]["activation_url"])
-    assert tok_after_sms != tok_1
+    assert tok_after_sms == tok_1
 
-    # Confirm old tok_1 was automatically revoked on regeneration!
-    v_old = client.post("/api/v1/guard-access/verify-token", json={"token": tok_1})
-    assert v_old.status_code == 410
+    # Confirm ensure endpoint returns the exact same personal link
+    ens_res = client.post(f"/api/v1/guard-access-links/guard/{g1_data['id']}/ensure", headers=sup_a["headers"])
+    assert ens_res.status_code == 200
+    assert _extract_token(ens_res.json()["access_link"]["activation_url"]) == tok_1
 
     # Confirm stored GuardSMSMessage redacted raw token
     sms_msg = db.query(GuardSMSMessage).order_by(GuardSMSMessage.id.desc()).first()
@@ -173,55 +174,40 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
     assert ver_ok.status_code == 200
     assert ver_ok.json()["guard_name"] == "John Kamau"
     assert ver_ok.json()["employee_number"] == "GA-001"
-    # Sensitive financial/PII data not returned by verify-token
     assert "national_id" not in ver_ok.json()
     assert "basic_salary" not in ver_ok.json()
 
-    # 6. Prevent Guard B from using Guard A's activation link (wrong phone number rejected!)
-    wrong_phone = client.post(
-        "/api/v1/guard-access/activate",
-        json={
-            "token": tok_after_sms,
-            "phone": "0788100102",
-            "new_password": "GuardSecret2026!",
-            "confirm_password": "GuardSecret2026!",
-        },
-    )
-    assert wrong_phone.status_code == 403
-
-    # 7. Guard A verifies their phone and sets personal password -> activates & receives JWT
-    act_ok = client.post(
-        "/api/v1/guard-access/activate",
-        json={
-            "token": tok_after_sms,
-            "phone": "+254788100101",
-            "new_password": "GuardSecret2026!",
-            "confirm_password": "GuardSecret2026!",
-        },
-    )
-    assert act_ok.status_code == 200, act_ok.text
-    g1_jwt = act_ok.json()["access_token"]
-    assert act_ok.json()["role"] == UserRole.GUARD.value
-    assert act_ok.json()["must_change_password"] is False
+    # 6. Guard opens direct-login with personal link -> signs straight into Guard A's account ONLY
+    direct_ok = client.post("/api/v1/guard-access/direct-login", json={"token": tok_1})
+    assert direct_ok.status_code == 200, direct_ok.text
+    g1_jwt = direct_ok.json()["access_token"]
+    assert direct_ok.json()["role"] == UserRole.GUARD.value
+    assert direct_ok.json()["guard_id"] == g1_data["id"]
+    assert direct_ok.json()["employee_number"] == "GA-001"
+    assert direct_ok.json()["must_change_password"] is False
     g1_headers = {"Authorization": f"Bearer {g1_jwt}"}
 
-    # 8. Used link CANNOT be reused
-    reuse_res = client.post("/api/v1/guard-access/verify-token", json={"token": tok_after_sms})
-    assert reuse_res.status_code == 410
-    assert client.post(
-        "/api/v1/guard-access/activate",
-        json={"token": tok_after_sms, "phone": "0788100101", "new_password": "NewPass999!", "confirm_password": "NewPass999!"},
-    ).status_code == 410
+    # 7. Same personal link works repeatedly across sessions without regeneration or expiry
+    reuse_res = client.post("/api/v1/guard-access/direct-login", json={"token": tok_1})
+    assert reuse_res.status_code == 200, reuse_res.text
+    assert reuse_res.json()["guard_id"] == g1_data["id"]
+    assert reuse_res.json()["must_change_password"] is False
 
-    # 9. Guard A can log in normally afterward via /auth/login/guard
+    # Guard B link signs in ONLY to Guard B (strict single-guard isolation)
+    g2_direct = client.post("/api/v1/guard-access/direct-login", json={"token": tok_2})
+    assert g2_direct.status_code == 200
+    assert g2_direct.json()["guard_id"] == g2_data["id"]
+    assert g2_direct.json()["guard_id"] != g1_data["id"]
+
+    # 8. Standard phone login also never forces password change
     login_res = client.post(
         "/api/v1/auth/login/guard",
-        json={"phone": "0788100101", "password": "GuardSecret2026!"},
+        json={"phone": "0788100101", "password": "0788100101"},
     )
     assert login_res.status_code == 200, login_res.text
-    assert login_res.json()["access_token"]
+    assert login_res.json()["must_change_password"] is False
 
-    # 10. Guard dashboard & strict data/financial isolation
+    # 9. Guard dashboard & strict data/financial isolation
     assert client.get("/api/v1/guard-portal/dashboard", headers=g1_headers).status_code == 200
     ov = client.get("/api/v1/guard-portal/self-overview", headers=g1_headers)
     assert ov.status_code == 200
@@ -231,26 +217,17 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
     assert client.get("/api/v1/salary-advances", headers=g1_headers).status_code == 403
     assert client.get("/api/v1/guard-access-links", headers=g1_headers).status_code == 403
 
-    # Supervisor can NO LONGER reset/regenerate an already-activated guard
-    assert client.post(f"/api/v1/guard-access-links/guard/{g1_data['id']}/regenerate", headers=sup_a["headers"]).status_code == 403
+    # Supervisor still blocked from force-replacing guard links
+    assert client.post(f"/api/v1/guard-access-links/guard/{g1_data['id']}/regenerate?force=true", headers=sup_a["headers"]).status_code == 403
 
-    # 11. Expired link rejection + Revoked link rejection on Guard B
-    # Mark tok_2 expired in DB -> rejected with 410
-    db_link_2 = db.query(GuardAccessLink).filter(GuardAccessLink.token_hash == hash_access_token(tok_2)).first()
-    db_link_2.expires_at = now_eat() - timedelta(hours=1)
-    db.commit()
-    assert client.post("/api/v1/guard-access/verify-token", json={"token": tok_2}).status_code == 410
-
-    # Regenerate Guard B then revoke -> rejected with 410
-    reg_b = client.post(f"/api/v1/guard-access-links/guard/{g2_data['id']}/regenerate", headers=sup_b["headers"])
-    assert reg_b.status_code == 200
-    tok_b_fresh = _extract_token(reg_b.json()["access_link"]["activation_url"])
+    # 10. Revoked link rejection on Guard B
     rev_b = client.post(f"/api/v1/guard-access-links/guard/{g2_data['id']}/revoke", headers=sup_b["headers"])
     assert rev_b.status_code == 200
     assert rev_b.json()["revoked_count"] >= 1
-    assert client.post("/api/v1/guard-access/verify-token", json={"token": tok_b_fresh}).status_code == 410
+    assert client.post("/api/v1/guard-access/verify-token", json={"token": tok_2}).status_code == 410
+    assert client.post("/api/v1/guard-access/direct-login", json={"token": tok_2}).status_code == 410
 
-    # 12. Existing legacy unactivated guard + Bulk generation preserves already-activated Guard A!
+    # 11. Existing legacy guard + Bulk generation preserves existing Guard A link!
     legacy_guard = Guard(
         employee_number="GA-LEGACY",
         full_name="Legacy Guard Unactivated",
@@ -271,7 +248,7 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
         password_hash=get_password_hash("0788100199"),
         role=UserRole.GUARD.value,
         status=UserStatus.ACTIVE.value,
-        must_change_password=True,
+        must_change_password=False,
         guard_id=legacy_guard.id,
     )
     db.add(legacy_user)
@@ -281,7 +258,7 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
         "/api/v1/guard-access-links/bulk-generate",
         json={
             "guard_ids": [g1_data["id"], g2_data["id"], legacy_guard.id],
-            "only_unactivated": True,
+            "only_unactivated": False,
             "skip_with_active_link": True,
         },
         headers=opmgr["headers"],
@@ -291,11 +268,11 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
     gen_ids = [item["guard_id"] for item in bdata["generated_links"]]
     skip_ids = [item["guard_id"] for item in bdata["skipped"]]
     assert legacy_guard.id in gen_ids
-    assert g2_data["id"] in gen_ids  # Had only revoked/expired links -> gets fresh link
-    assert g1_data["id"] in skip_ids  # Already activated -> skipped safely!
+    assert g2_data["id"] in gen_ids  # Had only revoked link -> gets fresh persistent link
+    assert g1_data["id"] in skip_ids  # Already has persistent link -> skipped without regeneration!
 
-    # Guard A's existing password MUST still work unchanged!
-    assert client.post("/api/v1/auth/login/guard", json={"phone": "0788100101", "password": "GuardSecret2026!"}).status_code == 200
+    # Guard A's original persistent link STILL works!
+    assert client.post("/api/v1/guard-access/direct-login", json={"token": tok_1}).status_code == 200
 
     # Supervisor blocked from bulk-generate across firm
     assert client.post("/api/v1/guard-access-links/bulk-generate", json={}, headers=sup_a["headers"]).status_code == 403
@@ -353,5 +330,7 @@ def test_direct_guard_access_link_goes_straight_to_portal_without_verification(c
     )
     assert pw_login.status_code == 200
 
-    # Single-use link cannot be replayed
-    assert client.post("/api/v1/guard-access/direct-login", json={"token": tok}).status_code == 410
+    # Persistent personal link stays reusable across repeated visits for the same guard
+    reuse_direct = client.post("/api/v1/guard-access/direct-login", json={"token": tok})
+    assert reuse_direct.status_code == 200
+    assert reuse_direct.json()["guard_id"] == g_data["id"]

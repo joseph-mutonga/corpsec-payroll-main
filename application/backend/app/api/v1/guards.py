@@ -287,7 +287,7 @@ def create_guard_profile(
 
     explicit_pw = payload.initial_password.strip() if (payload.initial_password and len(payload.initial_password.strip()) >= 6) else None
     initial_pwd = explicit_pw if explicit_pw else norm_phone
-    must_change = (explicit_pw is None) or (normalize_kenyan_phone(initial_pwd) == norm_phone)
+    must_change = False
 
     user_account = User(
         full_name=guard.full_name,
@@ -867,7 +867,7 @@ def reset_guard_password_to_phone(
                 detail="New password and confirmation do not match."
             )
         target_password = custom_pw
-        must_change = bool(payload.must_change_password) if payload.must_change_password is not None else False
+        must_change = False
     else:
         if not valid_phone:
             raise HTTPException(
@@ -875,7 +875,7 @@ def reset_guard_password_to_phone(
                 detail=phone_err or "Guard does not have a valid registered Kenyan phone number."
             )
         target_password = norm_phone
-        must_change = True if (payload is None or payload.must_change_password is None) else bool(payload.must_change_password)
+        must_change = False
 
     if valid_phone and norm_phone:
         guard.phone = norm_phone

@@ -21,11 +21,13 @@ from application.backend.app.models.shift import Shift
 from application.backend.app.models.site import Site
 from application.backend.app.models.user import User, UserRole
 from application.backend.app.services.guard_access_service import (
+    LINK_STATUS_ACTIVE,
     LINK_STATUS_PENDING,
     activate_guard_account_with_token,
     build_whatsapp_share_payload,
     compute_effective_link_status,
     compute_guard_activation_state,
+    decrypt_access_token,
     direct_login_guard_with_token,
     issue_guard_access_link,
     revoke_guard_links,
@@ -97,6 +99,16 @@ def _load_guard_links_map(db: Session, guard_ids: List[int]) -> dict[int, List[G
     return grouped
 
 
+def _pick_preferred_link(links: List[GuardAccessLink]) -> Optional[GuardAccessLink]:
+    if not links:
+        return None
+    non_revoked = [l for l in links if (l.status or "").upper() != "REVOKED" and l.revoked_at is None]
+    for l in non_revoked:
+        if decrypt_access_token(getattr(l, "token_encrypted", None)):
+            return l
+    return non_revoked[0] if non_revoked else links[0]
+
+
 def _build_guard_access_summary(
     guard: Guard,
     user_acc: Optional[User],
@@ -104,7 +116,7 @@ def _build_guard_access_summary(
     request: Optional[Request] = None,
 ) -> dict:
     act_state = compute_guard_activation_state(guard, user_acc)
-    latest_link = links[0] if links else None
+    latest_link = _pick_preferred_link(links)
     latest_meta = serialize_access_link_metadata(
         latest_link,
         is_guard_activated=act_state["is_activated"],
@@ -114,7 +126,10 @@ def _build_guard_access_summary(
         latest_link,
         is_guard_activated=act_state["is_activated"],
     )
-    wa_template = build_whatsapp_share_payload(guard, activation_url=None)
+    wa_template = build_whatsapp_share_payload(
+        guard,
+        activation_url=latest_meta.get("activation_url") if latest_meta else None,
+    )
     return {
         "guard_id": guard.id,
         "guard_name": guard.full_name,
@@ -362,30 +377,66 @@ def get_single_guard_access_details(
     return summary
 
 
-@router.post("/guard-access-links/guard/{guard_id}/regenerate")
-def regenerate_guard_access_link_endpoint(
+@router.post("/guard-access-links/guard/{guard_id}/ensure")
+def ensure_guard_access_link_endpoint(
     guard_id: int,
     request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin_or_supervisor),
 ):
     """
-    Revoke previous unused activation tokens and generate a fresh single-use cryptographic link.
-    Supervisors may only regenerate links for unactivated guards in their operational scope.
+    Return the guard's existing persistent personal link URL without regenerating it,
+    or issue one permanent link if none exists or its sealed copy is unavailable.
     """
     guard = db.query(Guard).options(joinedload(Guard.site)).filter(Guard.id == guard_id).first()
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
     if (guard.status or "").upper() != "ACTIVE":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot issue an activation link for an inactive or suspended guard.")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot issue an access link for an inactive or suspended guard.")
 
     _authorize_guard_scope(db, current_user, guard)
-    user_acc = db.query(User).filter(User.guard_id == guard.id).first()
-    act_state = compute_guard_activation_state(guard, user_acc)
-    if is_supervisor_role(current_user.role) and act_state["is_activated"]:
+    meta = issue_guard_access_link(
+        db,
+        guard,
+        created_by_user=current_user,
+        request=request,
+        revoke_existing=False,
+        sent_via="MANUAL_COPY",
+        commit=True,
+        is_regeneration=False,
+        require_recoverable_url=True,
+    )
+    return {
+        "status": "SUCCESS",
+        "guard_id": guard.id,
+        "guard_name": guard.full_name,
+        "employee_number": guard.employee_number,
+        "access_link": meta,
+    }
+
+
+@router.post("/guard-access-links/guard/{guard_id}/regenerate")
+def regenerate_guard_access_link_endpoint(
+    guard_id: int,
+    request: Request,
+    force: bool = Query(False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin_or_supervisor),
+):
+    """
+    Return existing persistent guard link unless `force=true` is explicitly requested by Admin/HR/OpMgr.
+    """
+    guard = db.query(Guard).options(joinedload(Guard.site)).filter(Guard.id == guard_id).first()
+    if not guard:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
+    if (guard.status or "").upper() != "ACTIVE":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot issue an access link for an inactive or suspended guard.")
+
+    _authorize_guard_scope(db, current_user, guard)
+    if force and is_supervisor_role(current_user.role):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Guard account is already activated. Contact Admin or Operational Manager if re-activation is required.",
+            detail="Only Admin, HR, or Operational Manager can replace an existing guard access link.",
         )
 
     meta = issue_guard_access_link(
@@ -393,10 +444,11 @@ def regenerate_guard_access_link_endpoint(
         guard,
         created_by_user=current_user,
         request=request,
-        revoke_existing=True,
-        sent_via="REGENERATED",
+        revoke_existing=bool(force),
+        sent_via="REGENERATED" if force else "MANUAL_COPY",
         commit=True,
-        is_regeneration=True,
+        is_regeneration=bool(force),
+        require_recoverable_url=True,
     )
     return {
         "status": "SUCCESS",
@@ -436,7 +488,7 @@ def send_guard_access_link_via_sms(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_admin_or_supervisor),
 ):
-    """Generate a fresh single-use activation link and dispatch it via the SMS gateway to the guard's registered phone."""
+    """Send the guard's persistent personal portal access link via SMS without regenerating active links."""
     guard = db.query(Guard).filter(Guard.id == guard_id).first()
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
@@ -444,28 +496,21 @@ def send_guard_access_link_via_sms(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Guard is not active.")
     _authorize_guard_scope(db, current_user, guard)
 
-    user_acc = db.query(User).filter(User.guard_id == guard.id).first()
-    act_state = compute_guard_activation_state(guard, user_acc)
-    if is_supervisor_role(current_user.role) and act_state["is_activated"]:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Guard account is already activated.",
-        )
-
     meta = issue_guard_access_link(
         db,
         guard,
         created_by_user=current_user,
         request=request,
-        revoke_existing=True,
+        revoke_existing=False,
         sent_via="SMS",
         commit=True,
-        is_regeneration=True,
+        is_regeneration=False,
+        require_recoverable_url=True,
     )
     activation_url = meta["activation_url"]
     sms_text = (
-        f"Hello {guard.full_name}, activate your CorpSec Guard Portal account: {activation_url} "
-        f"(expires in 48h). Support: contact your supervisor."
+        f"Hello {guard.full_name}, open your CorpSec Guard Portal using your personal link: {activation_url} "
+        f"(for your account only, no password required). Support: contact your supervisor."
     )
     redacted_text = (
         f"Hello {guard.full_name}, CorpSec Guard activation link {meta['link_reference']} "
@@ -577,26 +622,25 @@ def bulk_generate_guard_access_links(
                 continue
 
             existing_links = links_map.get(g.id, [])
-            if payload.skip_with_active_link and existing_links:
-                eff_st, _ = compute_effective_link_status(existing_links[0], is_guard_activated=act_state["is_activated"])
-                if eff_st == LINK_STATUS_PENDING:
-                    skipped.append({
-                        "guard_id": g.id,
-                        "guard_name": g.full_name,
-                        "employee_number": g.employee_number,
-                        "reason": "Active unused activation link already exists.",
-                    })
-                    continue
+            non_revoked_links = [l for l in existing_links if (l.status or "").upper() != "REVOKED" and l.revoked_at is None]
+            if payload.skip_with_active_link and non_revoked_links:
+                skipped.append({
+                    "guard_id": g.id,
+                    "guard_name": g.full_name,
+                    "employee_number": g.employee_number,
+                    "reason": "Persistent personal access link already exists.",
+                })
+                continue
 
             meta = issue_guard_access_link(
                 db,
                 g,
                 created_by_user=current_user,
                 request=request,
-                revoke_existing=True,
+                revoke_existing=False,
                 sent_via="BULK_GENERATE",
                 commit=True,
-                is_regeneration=bool(existing_links),
+                is_regeneration=False,
             )
             generated_links.append({
                 "guard_id": g.id,

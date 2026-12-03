@@ -63,27 +63,22 @@ async function initDirectGuardPortalAccess() {
     const data = await res.json().catch(() => ({}));
 
     if (res.ok && data.access_token) {
+      data.must_change_password = false;
       sessionStorage.setItem('guard_auth_token', data.access_token);
       localStorage.setItem('guard_auth_token', data.access_token);
       sessionStorage.setItem('guard_user', JSON.stringify(data));
       localStorage.setItem('guard_user', JSON.stringify(data));
 
       if (subEl) {
-        subEl.textContent = `Welcome ${data.full_name || 'Guard'}! Redirecting straight to Guard Portal...`;
+        subEl.textContent = `Welcome ${data.full_name || 'Guard'}! Opening your Guard Dashboard...`;
       }
-      showAccessAlert('Account ready! Opening your Guard Dashboard...', 'success');
-      window.location.replace('/portal');
-      return;
-    }
-
-    // If link was already consumed in this same browser and Guard Portal session is active, proceed to /portal
-    if (res.status === 410 && (await hasActiveGuardPortalSession())) {
+      showAccessAlert('Signed in to your Guard Portal account. Redirecting...', 'success');
       window.location.replace('/portal');
       return;
     }
 
     if (subEl) subEl.textContent = 'Unable to open Guard Portal with this link.';
-    showAccessAlert(data.detail || 'This guard link is invalid, expired, revoked, or already used.');
+    showAccessAlert(data.detail || 'This personal guard link is invalid or revoked.');
     if (fallback) fallback.style.display = 'block';
   } catch (err) {
     if (subEl) subEl.textContent = 'Connection error.';

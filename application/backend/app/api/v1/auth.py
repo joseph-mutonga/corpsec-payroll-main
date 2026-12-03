@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
@@ -40,8 +40,8 @@ def check_user_credentials(user: User, password: str) -> bool:
         return True
 
     user_role = (user.role or "").upper()
-    if user_role in (UserRole.GUARD.value, "GUARD") and getattr(user, "must_change_password", False):
-        # Support equivalent Kenyan phone formats (+254..., 254..., 07...) as initial password verification
+    if user_role in (UserRole.GUARD.value, "GUARD"):
+        # Support equivalent Kenyan phone formats (+254..., 254..., 07...) when password hash matches normalized phone
         norm_pw = normalize_kenyan_phone(password)
         registered_phone = user.phone or (user.guard.phone if user.guard else None)
         norm_registered = normalize_kenyan_phone(registered_phone)
@@ -480,6 +480,7 @@ def guard_login(
     access_token = create_access_token(
         subject=user.id,
         role=user.role,
+        expires_delta=timedelta(days=90),
         data={"sub": str(user.id), "role": user.role, "email": user.email, "guard_id": user.guard_id}
     )
     user_name = user.full_name
@@ -502,7 +503,7 @@ def guard_login(
         email=user.email,
         full_name=user_name,
         session_id=user_session.id,
-        must_change_password=bool(getattr(user, "must_change_password", False))
+        must_change_password=False
     )
 
 
@@ -788,6 +789,38 @@ def update_session_location(
     db.add(audit)
     db.commit()
     return {"status": "SUCCESS", "message": "Location recorded", "location_name": loc_desc}
+
+
+@router.post("/refresh-guard-token")
+def refresh_guard_token(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Silently renew an active guard portal JWT so mobile sync never stalls mid-shift."""
+    if (current_user.role or "").upper() != UserRole.GUARD.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Guard role required for guard token refresh.",
+        )
+    new_token = create_access_token(
+        subject=current_user.id,
+        role=current_user.role,
+        expires_delta=timedelta(days=90),
+        data={
+            "sub": str(current_user.id),
+            "role": current_user.role,
+            "email": current_user.email,
+            "guard_id": current_user.guard_id,
+        },
+    )
+    return {
+        "access_token": new_token,
+        "token_type": "bearer",
+        "role": current_user.role,
+        "user_id": current_user.id,
+        "guard_id": current_user.guard_id,
+        "must_change_password": False,
+    }
 
 
 @router.post("/logout")

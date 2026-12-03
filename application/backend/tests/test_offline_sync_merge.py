@@ -945,14 +945,14 @@ def test_e2e_two_hours_offline_four_pings_reconnect_in_order(client, db):
 
 def test_offline_auto_sync_and_merge_frontend_hooks(client):
     portal_html = client.get("/portal").text
-    assert "native-config.js?v=20261202_v13" in portal_html
-    assert "dexie.min.js?v=20261202_v13" in portal_html
-    assert "error-reporter.js?v=20261202_v13" in portal_html
-    assert "guard-db.js?v=20261202_v13" in portal_html
-    assert "msgpack-trajectory.js?v=20261202_v13" in portal_html
-    assert "sync-engine.js?v=20261202_v13" in portal_html
-    assert "location-service.js?v=20261202_v13" in portal_html
-    assert "portal.js?v=20261202_v13" in portal_html
+    assert "native-config.js?v=20261203_v1" in portal_html
+    assert "dexie.min.js?v=20261203_v1" in portal_html
+    assert "error-reporter.js?v=20261203_v1" in portal_html
+    assert "guard-db.js?v=20261203_v1" in portal_html
+    assert "msgpack-trajectory.js?v=20261203_v1" in portal_html
+    assert "sync-engine.js?v=20261203_v1" in portal_html
+    assert "location-service.js?v=20261203_v1" in portal_html
+    assert "portal.js?v=20261203_v1" in portal_html
     assert 'id="modal-bg-permission-explain"' in portal_html
     assert 'id="modal-oem-battery-onboarding"' in portal_html
 
@@ -1058,7 +1058,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "saveLocation(" in portal_js[cap_start:cap_end]
 
     guard_sw = client.get("/guard-sw.js").text
-    assert "20261202_v13" in guard_sw
+    assert "20261203_v1" in guard_sw
     assert "ignoreSearch: true" in guard_sw
     assert "importScripts('/static/js/dexie.min.js', '/static/js/error-reporter.js', '/static/js/guard-db.js', '/static/js/msgpack-trajectory.js', '/static/js/sync-engine.js')" in guard_sw
     assert "syncEngine.syncPending" in guard_sw
@@ -1070,7 +1070,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     admin_html = client.get("/").text
     admin_js = client.get("/static/js/app.js").text
     mgmt_sw = client.get("/portal-sw.js").text
-    assert "app.js?v=20261202_v7" in admin_html
+    assert "app.js?v=20261203_v1" in admin_html
     assert "failed-sync-panel" in admin_html
     assert "coverage-completeness-panel" in admin_html
     assert "coverage-comparison-summary" in admin_html
@@ -1082,7 +1082,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "loadTrackingCompleteness" in admin_js
     assert "loadPilotSummary" in admin_js
     assert "&lt;95%" in admin_js
-    assert "INTERPOLATED_5MIN" in admin_js
+    assert "30-Min Shift Checkpoints" in admin_js
     assert "corpsec-auto-update-v65" in mgmt_sw
     assert "_syncMgmtAfterReconnect" in admin_js
 
@@ -1240,12 +1240,12 @@ def test_guard_db_runtime_behaviors_in_node():
       const permFailed = await sandbox.getFailedSyncLocations(15);
       assert.strictEqual(permFailed.length, 1);
 
-      // Subsequent manual sync with 200 OK uploads remaining 104 eligible records (skipping >5 attempts record)
+      // Subsequent manual/reconnect sync with 200 OK uploads ALL 105 buffered records (never abandoning >5-attempt records)
       mockStatus = 200;
       fetchCalls = [];
       sRes = await sandbox.syncEngine.syncPending({ token: 'tok', guardId: 15, manual: true });
-      assert.strictEqual(sRes.synced, 104);
-      assert.strictEqual(sRes.skippedFailed, 1);
+      assert.strictEqual(sRes.synced, 105);
+      assert.strictEqual(sRes.skippedFailed, 0);
       assert.ok(fetchCalls.some((c) => c.url === '/api/locations/failed-sync'));
     })().catch((e) => { console.error(e); process.exit(1); });
     """
@@ -1600,9 +1600,9 @@ def test_capacitor_native_config_and_cors_origins(client):
     capSb.window = capSb;
     vm.runInNewContext(code, capSb);
     assert.strictEqual(capSb.nativeConfig.isNative(), true);
-    assert.strictEqual(capSb.nativeConfig.getApiV1Base(), 'https://guard.corpsec.store/api/v1');
-    assert.strictEqual(capSb.nativeConfig.resolveApiUrl('/api/locations/batch'), 'https://guard.corpsec.store/api/locations/batch');
-    assert.strictEqual(capSb.nativeConfig.resolveApiUrl('/api/locations/client-errors'), 'https://guard.corpsec.store/api/locations/client-errors');
+    assert.strictEqual(capSb.nativeConfig.getApiV1Base(), 'https://corpsec.store/api/v1');
+    assert.strictEqual(capSb.nativeConfig.resolveApiUrl('/api/locations/batch'), 'https://corpsec.store/api/locations/batch');
+    assert.strictEqual(capSb.nativeConfig.resolveApiUrl('/api/locations/client-errors'), 'https://corpsec.store/api/locations/client-errors');
     assert.strictEqual(capSb.nativeConfig.shouldRegisterServiceWorker(), false);
     """
     proc = subprocess.run(["node", "-e", script], capture_output=True, text=True)
@@ -1751,7 +1751,7 @@ def test_location_service_native_and_pwa_paths_in_node():
       watcherCb({ latitude: -1.4912, longitude: 36.9554, accuracy: 8, speed: 0.4, bearing: 90, time: Date.now() }, null);
       await new Promise((r) => setTimeout(r, 40));
 
-      assert.ok(batchPosts.some((b) => b.url === 'https://guard.corpsec.store/api/locations/batch'));
+      assert.ok(batchPosts.some((b) => b.url === 'https://corpsec.store/api/locations/batch'));
       const savedMem = nativeSb.__guardTrackingDbInternals.getMemoryRecords();
       assert.strictEqual(savedMem.length, 1);
       assert.strictEqual(savedMem[0].source, 'native');

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import relationship
 
 from application.backend.app.core.database import Base
@@ -7,8 +7,9 @@ from application.backend.app.core.timezone import now_eat
 
 class GuardAccessLink(Base):
     """
-    Single-use, time-limited guard self-activation link registry.
-    Stores ONLY the SHA-256 cryptographic hash of the 256-bit token — never the raw token.
+    Personal guard portal access link registry bound strictly to a single guard account.
+    Stores the SHA-256 lookup hash alongside a server-sealed encrypted token so authorized
+    managers can share the guard's permanent personal link without regenerating it.
     """
 
     __tablename__ = "guard_access_links"
@@ -21,6 +22,7 @@ class GuardAccessLink(Base):
         index=True,
     )
     token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    token_encrypted = Column(Text, nullable=True)
     status = Column(String(32), default="PENDING_ACTIVATION", nullable=False, index=True)
 
     created_at = Column(DateTime, default=now_eat, nullable=False)

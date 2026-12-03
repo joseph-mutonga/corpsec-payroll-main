@@ -219,7 +219,7 @@ def test_new_guard_phone_login_normalization_and_forced_password_change(client, 
     assert user.id != created["id"]  # confirm we don't assume guard_id == user_id
     assert user.password_hash != "0799112233"
     assert verify_password("0799112233", user.password_hash)
-    assert user.must_change_password is True
+    assert user.must_change_password is False
 
     # 4. Guard can log in using all equivalent Kenyan formats (+254, 254, 07)
     for fmt in ("+254799112233", "254799112233", "0799112233"):
@@ -231,15 +231,15 @@ def test_new_guard_phone_login_normalization_and_forced_password_change(client, 
         ldata = login_resp.json()
         assert ldata["guard_id"] == created["id"]
         assert ldata["user_id"] == user.id
-        assert ldata["must_change_password"] is True
+        assert ldata["must_change_password"] is False
 
     token = login_resp.json()["access_token"]
     g_headers = {"Authorization": f"Bearer {token}"}
 
-    # 5. Guard cannot access protected Guard Portal API until password is changed
-    dash_blocked = client.get("/api/v1/guard-portal/dashboard", headers=g_headers)
-    assert dash_blocked.status_code == 403
-    assert dash_blocked.headers.get("X-Password-Change-Required") == "true"
+    # 5. Guard can access protected Guard Portal API immediately without forced password reset
+    dash_direct = client.get("/api/v1/guard-portal/dashboard", headers=g_headers)
+    assert dash_direct.status_code == 200
+    assert dash_direct.json()["guard_id"] == created["id"]
 
     # Cannot change password back to phone number
     same_pw_resp = client.post(
@@ -295,7 +295,7 @@ def test_new_guard_phone_login_normalization_and_forced_password_change(client, 
     )
     assert still_custom.status_code == 200
 
-    # 8. Admin/HR password reset restores initial phone password + requires change again
+    # 8. Admin/HR password reset restores initial phone password without forcing password change prompt
     reset_resp = client.post(f"/api/v1/guards/{created['id']}/reset-password", headers=headers)
     assert reset_resp.status_code == 200
     assert "0799112233" not in json.dumps(reset_resp.json())
@@ -305,7 +305,7 @@ def test_new_guard_phone_login_normalization_and_forced_password_change(client, 
         json={"phone": "254799112233", "password": "0799112233"},
     )
     assert post_reset_login.status_code == 200
-    assert post_reset_login.json()["must_change_password"] is True
+    assert post_reset_login.json()["must_change_password"] is False
 
     # 9. Admin sets a specific custom password -> persisted directly in database
     custom_reset = client.post(
@@ -411,7 +411,7 @@ def test_migration_preserves_custom_passwords_and_non_guard_accounts(db):
     assert linked_user is not None
     assert linked_user.phone == "0788112233"
     assert verify_password("0788112233", linked_user.password_hash)
-    assert linked_user.must_change_password is True
+    assert linked_user.must_change_password is False
 
     # Custom guard password NOT overwritten
     assert custom_guard.phone == "0788223344"

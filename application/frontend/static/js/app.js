@@ -4338,14 +4338,11 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
     const siteCoords = (entry.site_latitude != null && entry.site_longitude != null)
       ? `${Number(entry.site_latitude).toFixed(5)}, ${Number(entry.site_longitude).toFixed(5)}`
       : 'Not Configured';
-    const interpCount = Array.isArray(entry.interpolated_trail) ? entry.interpolated_trail.length : 0;
     const compPct = entry.completeness_pct != null ? `${entry.completeness_pct}%` : '—';
-    const gapCnt = entry.backfilled_gaps_count || 0;
     const qFlags = (entry.low_accuracy_count || 0) + (entry.drift_count || 0);
     sumEl.innerHTML = `
       <strong>Assigned Site Coordinates:</strong> ${siteCoords} &nbsp;|&nbsp;
-      <strong>Coverage:</strong> ${capturedSlots} / ${expectedSlots} (${compPct}) &nbsp;|&nbsp;
-      <strong>Pings:</strong> ${entry.total_pings} (Gaps: ${gapCnt}, Interp 5m: ${interpCount}) &nbsp;|&nbsp;
+      <strong>30-Min Shift Checkpoints:</strong> ${capturedSlots} / ${expectedSlots} (${compPct}) &nbsp;|&nbsp;
       <strong>Quality Flags:</strong> ${qFlags} &nbsp;|&nbsp;
       <strong>Out-of-Site (&gt;${thresh}m):</strong> ${entry.out_of_site_pings} (~${entry.out_of_site_duration_minutes} min)
     `;
@@ -4398,8 +4395,8 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
         `;
       });
 
-      // Append any extra pings outside the 24 checkpoint windows so all DB records remain visible
-      const extraLogs = (entry.logs || []).filter(p => !matchedLogIds.has(p.id));
+      // Append only essential real attendance/30-min events outside the checkpoint windows (excluding legacy 2-min / 5-min synthetic pings)
+      const extraLogs = (entry.logs || []).filter(p => !matchedLogIds.has(p.id) && (p.source || '').toUpperCase() !== 'AUTO_2MIN');
       extraLogs.forEach(p => {
         const isOut = p.geofence_status === 'OUT_OF_SITE';
         const qFlag = p.quality_flag || 'VALID';
@@ -4422,25 +4419,6 @@ function openGpsTrailModal(guardId, shiftDate, attendanceId) {
             <td><b>${distTxt}</b></td>
             <td>${badge}</td>
             <td>${srcTxt}</td>
-          </tr>
-        `);
-      });
-
-      // Render smooth constant-velocity 5-min interpolated waypoints between sparse captures
-      (entry.interpolated_trail || []).forEach(ip => {
-        const isOut = ip.geofence_status === 'OUT_OF_SITE';
-        const badge = isOut
-          ? `<span class="badge" style="background:#FEE2E2; color:#991B1B;">INTERP OUT OF SITE (${Math.round(ip.distance_meters || 0)}m)</span>`
-          : `<span class="badge" style="background:#EFF6FF; color:#1D4ED8;">SMOOTH 5m (${Math.round(ip.distance_meters || 0)}m)</span>`;
-        const distTxt = ip.distance_meters != null ? `${Math.round(ip.distance_meters)}m` : '—';
-        rowsHtml.push(`
-          <tr style="background:#F8FAFC; color:#475569;">
-            <td>${escapeHtml(formatKenyaTime(ip.recorded_at))} <span style="font-size:10px; color:#64748B;">(Est)</span></td>
-            <td style="font-family:monospace;">${Number(ip.latitude).toFixed(5)}, ${Number(ip.longitude).toFixed(5)}</td>
-            <td>Est</td>
-            <td>${distTxt}</td>
-            <td>${badge}</td>
-            <td>INTERPOLATED_5MIN</td>
           </tr>
         `);
       });
@@ -21881,10 +21859,9 @@ function _formatKenyanWhatsAppMsg(guardName, urlText) {
   return (
     `Hello ${guardName},\n\n` +
     `Welcome to CorpSec Security Services.\n\n` +
-    `Your personal guard account access link is ready.\n\n` +
-    `Click the link below to activate your account and access your guard dashboard:\n\n` +
+    `Your personal Guard Portal access link is ready (for your account only, no password or reset needed).\n\n` +
+    `Tap the link below anytime to open your Guard Dashboard:\n\n` +
     `${urlText}\n\n` +
-    `Please activate your account and create your password.\n\n` +
     `For assistance, contact your supervisor.\n\n` +
     `CorpSec Security Services.`
   );
@@ -21903,18 +21880,21 @@ async function _resolveFreshOrSessionLink(guardId) {
   const summary = res.ok ? await res.json() : null;
   if (!summary) throw new Error('Unable to load guard access profile');
   const latest = summary.latest_link || null;
+  if (latest && latest.activation_url && summary.link_status !== 'REVOKED') {
+    storeSessionGuardLink(guardId, latest);
+    return { summary, linkMeta: latest, wasRegenerated: false };
+  }
   const cached = latest ? getSessionGuardLink(guardId, latest.id) : null;
-  if (cached && cached.activation_url && summary.link_status === 'PENDING_ACTIVATION') {
+  if (cached && cached.activation_url && summary.link_status !== 'REVOKED') {
     return { summary, linkMeta: { ...latest, ...cached }, wasRegenerated: false };
   }
-  // Issue fresh single-use cryptographic link since raw tokens are never stored in DB
-  const regRes = await apiFetch(`/guard-access-links/guard/${guardId}/regenerate`, { method: 'POST' });
-  const regData = await regRes.json().catch(() => ({}));
-  if (!regRes.ok) {
-    throw new Error(regData.detail || 'Could not generate activation link');
+  const ensureRes = await apiFetch(`/guard-access-links/guard/${guardId}/ensure`, { method: 'POST' });
+  const ensureData = await ensureRes.json().catch(() => ({}));
+  if (!ensureRes.ok) {
+    throw new Error(ensureData.detail || 'Could not retrieve guard access link');
   }
-  if (regData.access_link) storeSessionGuardLink(guardId, regData.access_link);
-  return { summary, linkMeta: regData.access_link, wasRegenerated: true };
+  if (ensureData.access_link) storeSessionGuardLink(guardId, ensureData.access_link);
+  return { summary, linkMeta: ensureData.access_link, wasRegenerated: false };
 }
 
 async function loadSingleGuardLoginAccessCard(guardId) {
@@ -21931,11 +21911,10 @@ async function loadSingleGuardLoginAccessCard(guardId) {
     const d = await res.json();
     const l = d.latest_link || {};
     const cached = getSessionGuardLink(guardId, l.id);
-    const liveUrl = (cached && cached.activation_url && d.link_status === 'PENDING_ACTIVATION') ? cached.activation_url : '';
+    const liveUrl = (l.activation_url && d.link_status !== 'REVOKED')
+      ? l.activation_url
+      : ((cached && cached.activation_url && d.link_status !== 'REVOKED') ? cached.activation_url : '');
     const displayLink = liveUrl || (l.masked_url || 'No active link issued yet');
-    const curUser = getLoggedInUser();
-    const isSup = Boolean(curUser && (curUser.role || '').toUpperCase() === 'SUPERVISOR');
-    const disableSupActivated = isSup && d.is_activated;
 
     container.innerHTML = `
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-bottom:14px;">
@@ -21945,33 +21924,32 @@ async function loadSingleGuardLoginAccessCard(guardId) {
           <div style="font-size:11.5px; color:#475569;">ID: <b>${escapeHtml(d.employee_number)}</b> • ${escapeHtml(d.phone_e164 || d.phone)}</div>
         </div>
         <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px;">
-          <div style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase;">Account Activation &amp; Link Status</div>
+          <div style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase;">Account &amp; Link Status</div>
           <div style="margin-top:4px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
             ${d.is_activated
-        ? '<span class="badge" style="background:#DCFCE7; color:#166534;">Account Activated</span>'
-        : '<span class="badge" style="background:#FEF3C7; color:#92400E;">Pending Activation</span>'}
+        ? '<span class="badge" style="background:#DCFCE7; color:#166534;">Account Active</span>'
+        : '<span class="badge" style="background:#DBEAFE; color:#1E40AF;">Personal Link Ready</span>'}
             ${_buildAccessStatusBadge(d.link_status, d.is_activated)}
           </div>
           <div style="font-size:11px; color:#64748B; margin-top:4px;">Last Successful Login: <b>${escapeHtml(_formatAccessDateTime(d.last_login))}</b></div>
         </div>
         <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px;">
-          <div style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase;">Generation &amp; Expiration</div>
+          <div style="font-size:10.5px; font-weight:700; color:#64748B; text-transform:uppercase;">Generation &amp; Delivery</div>
           <div style="font-size:11.5px; color:#0F172A; margin-top:3px;"><b>Generated:</b> ${escapeHtml(_formatAccessDateTime(l.created_at))}</div>
-          <div style="font-size:11.5px; color:#0F172A;"><b>Expires:</b> ${escapeHtml(_formatAccessDateTime(l.expires_at))}</div>
+          <div style="font-size:11.5px; color:#0F172A;"><b>Validity:</b> Permanent (Guard Account Only)</div>
           <div style="font-size:11px; color:#64748B;"><b>Last Sent:</b> ${escapeHtml(l.last_sent_at ? (_formatAccessDateTime(l.last_sent_at) + (l.sent_via ? ' via ' + l.sent_via : '')) : 'Not sent yet')}</div>
         </div>
       </div>
 
       <div style="background:#F8FAFC; border:1px solid #CBD5E1; border-radius:8px; padding:10px 12px; margin-bottom:12px;">
-        <div style="font-size:11px; font-weight:700; color:#475569; margin-bottom:4px;">Personal Access Link (${liveUrl ? 'Ready to Copy/Share' : 'SHA-256 Protected — click Copy/Share/Regenerate to issue a fresh single-use link'})</div>
+        <div style="font-size:11px; font-weight:700; color:#475569; margin-bottom:4px;">Personal Guard Access Link (${liveUrl ? 'Permanent &amp; Non-Regenerating' : 'Click Copy/WhatsApp to retrieve link'})</div>
         <div style="font-family:monospace; font-size:12px; color:#1E40AF; word-break:break-all;">${escapeHtml(displayLink)}</div>
       </div>
 
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button type="button" class="btn btn-primary" style="font-size:12px; padding:6px 12px;" ${disableSupActivated ? 'disabled title="Guard already activated"' : ''} onclick="copyGuardAccessLink(${d.guard_id})">📋 Copy Login Link</button>
-        <button type="button" class="btn btn-primary" style="font-size:12px; padding:6px 12px; background:#16A34A; border-color:#16A34A;" ${disableSupActivated ? 'disabled title="Guard already activated"' : ''} onclick="openShareGuardLinkModal(${d.guard_id})">💬 Share via WhatsApp</button>
-        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;" ${disableSupActivated ? 'disabled title="Guard already activated"' : ''} onclick="sendGuardAccessLinkSms(${d.guard_id})">📩 Send via SMS</button>
-        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;" ${disableSupActivated ? 'disabled title="Guard already activated"' : ''} onclick="regenerateGuardAccessLinkAction(${d.guard_id})">🔄 Regenerate Link</button>
+        <button type="button" class="btn btn-primary" style="font-size:12px; padding:6px 12px;" onclick="copyGuardAccessLink(${d.guard_id})">📋 Copy Login Link</button>
+        <button type="button" class="btn btn-primary" style="font-size:12px; padding:6px 12px; background:#16A34A; border-color:#16A34A;" onclick="openShareGuardLinkModal(${d.guard_id})">💬 Share via WhatsApp</button>
+        <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;" onclick="sendGuardAccessLinkSms(${d.guard_id})">📩 Send via SMS</button>
         <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px; color:#B91C1C; border-color:#FCA5A5;" onclick="revokeGuardAccessLinkAction(${d.guard_id})">🛑 Revoke Link</button>
         <button type="button" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;" onclick="openGuardAccessHistoryModal(${d.guard_id})">🕒 View Access History</button>
       </div>
@@ -22015,11 +21993,7 @@ async function loadGuardLoginLinksTable() {
       return;
     }
 
-    const curUser = getLoggedInUser();
-    const isSup = Boolean(curUser && (curUser.role || '').toUpperCase() === 'SUPERVISOR');
-
     tbody.innerHTML = items.map(item => {
-      const disableShare = isSup && item.is_activated;
       const lastLoginTxt = item.last_login ? _formatAccessDateTime(item.last_login) : 'Never logged in';
       return `<tr>
         <td><b>${escapeHtml(item.guard_name)}</b><div style="font-size:11px; color:#64748B;">${escapeHtml(item.site_name || 'Unassigned')}</div></td>
@@ -22030,10 +22004,9 @@ async function loadGuardLoginLinksTable() {
         <td>
           <div style="display:flex; gap:5px; flex-wrap:wrap;">
             <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" onclick="viewGuardFile(${item.guard_id})">👁️ Profile</button>
-            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" ${disableShare ? 'disabled title="Guard already activated"' : ''} onclick="copyGuardAccessLink(${item.guard_id})">📋 Copy</button>
-            <button type="button" class="btn btn-primary" style="font-size:11px; padding:4px 8px; background:#16A34A; border-color:#16A34A;" ${disableShare ? 'disabled title="Guard already activated"' : ''} onclick="openShareGuardLinkModal(${item.guard_id})">💬 WhatsApp</button>
-            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" ${disableShare ? 'disabled title="Guard already activated"' : ''} onclick="sendGuardAccessLinkSms(${item.guard_id})">📩 SMS</button>
-            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" ${disableShare ? 'disabled title="Guard already activated"' : ''} onclick="regenerateGuardAccessLinkAction(${item.guard_id})">🔄 Resend</button>
+            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" onclick="copyGuardAccessLink(${item.guard_id})">📋 Copy</button>
+            <button type="button" class="btn btn-primary" style="font-size:11px; padding:4px 8px; background:#16A34A; border-color:#16A34A;" onclick="openShareGuardLinkModal(${item.guard_id})">💬 WhatsApp</button>
+            <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 8px;" onclick="sendGuardAccessLinkSms(${item.guard_id})">📩 SMS</button>
           </div>
         </td>
       </tr>`;
@@ -22108,8 +22081,8 @@ async function openShareGuardLinkModal(guardId, preloadedLinkMeta = null, justCr
     const msgEl = document.getElementById('ga-share-whatsapp-msg');
     if (msgEl) msgEl.value = _formatKenyanWhatsAppMsg(summary.guard_name, linkMeta.activation_url);
     const expEl = document.getElementById('ga-share-expiry-note');
-    if (expEl && linkMeta.expires_at) {
-      expEl.innerText = `Single-use link expires at ${_formatAccessDateTime(linkMeta.expires_at)}. Only SHA-256 hash is stored in the database.`;
+    if (expEl) {
+      expEl.innerText = `Personal access link for ${summary.guard_name}'s account only (no password required, never auto-regenerated).`;
     }
     modal.style.display = 'flex';
   } catch (err) {

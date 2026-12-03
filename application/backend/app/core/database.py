@@ -252,6 +252,12 @@ def sync_db_schema():
                     if "recording_content_type" not in cl_cols_sqlite:
                         cursor.execute("ALTER TABLE call_logs ADD COLUMN recording_content_type VARCHAR(50) DEFAULT 'audio/mpeg';")
 
+                # Guard persistent personal access links encrypted token storage
+                cursor.execute("PRAGMA table_info(guard_access_links);")
+                gal_cols_sqlite = [c[1] for c in cursor.fetchall()]
+                if gal_cols_sqlite and "token_encrypted" not in gal_cols_sqlite:
+                    cursor.execute("ALTER TABLE guard_access_links ADD COLUMN token_encrypted TEXT;")
+
                 conn.commit()
                 conn.close()
             except Exception as e:
@@ -422,6 +428,15 @@ def sync_db_schema():
                         db_conn.commit()
                     except Exception as m_err:
                         print(f"Notice making site_invoices.site_id nullable: {m_err}")
+
+            if "guard_access_links" in existing_tables:
+                gal_cols = [c["name"] for c in insp.get_columns("guard_access_links")]
+                if "token_encrypted" not in gal_cols:
+                    try:
+                        db_conn.execute(text("ALTER TABLE guard_access_links ADD COLUMN token_encrypted TEXT NULL;"))
+                        db_conn.commit()
+                    except Exception as g_err:
+                        print(f"Notice adding token_encrypted to guard_access_links: {g_err}")
 
         Base.metadata.create_all(bind=engine)
     except Exception as ge:

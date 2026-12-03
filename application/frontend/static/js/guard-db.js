@@ -13,7 +13,7 @@
   var DB_NAME = 'GuardTrackingDB';
   var MAX_PENDING_LOCATIONS = 500;
   var MAX_CAPTURE_ERRORS = 200;
-  var SYNCED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+  var SYNCED_RETENTION_MS = 3 * 24 * 60 * 60 * 1000; // Purge verified synced records after 3 days
   var DEFAULT_WARNING_MSG =
     'Private browsing or restricted storage detected: GPS tracking is running in temporary memory and unsynced fixes will be lost if you close this tab.';
 
@@ -355,7 +355,7 @@
   }
 
   /**
-   * Mark an array of location record IDs (or a single ID) as synced=true and run 7-day purge.
+   * Mark an array of server-verified location record IDs as synced=true and purge synced records older than 3 days.
    */
   async function markSynced(ids) {
     var idList = Array.isArray(ids) ? ids : (ids !== undefined && ids !== null ? [ids] : []);

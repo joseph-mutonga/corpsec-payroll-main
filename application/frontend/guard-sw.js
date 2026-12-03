@@ -12,7 +12,7 @@ try {
   importScripts('/static/js/dexie.min.js', '/static/js/error-reporter.js', '/static/js/guard-db.js', '/static/js/msgpack-trajectory.js', '/static/js/sync-engine.js');
 } catch (e) {}
 
-const GUARD_SW_VERSION = '20261202_v13';
+const GUARD_SW_VERSION = '20261203_v1';
 const GUARD_SHELL_CACHE = `corpsec-guard-shell-${GUARD_SW_VERSION}`;
 const GUARD_OFFLINE_DB_NAME = 'corpsec_guard_offline_v1';
 const GUARD_SYNC_TAG = 'corpsec-guard-sync';
@@ -236,7 +236,8 @@ async function flushOfflineQueuesInSW() {
     // 2. Upload offline 30-minute GPS pings from GuardTrackingDB via syncEngine.syncPending()
     if (typeof syncEngine !== 'undefined' && typeof syncEngine.syncPending === 'function') {
       try {
-        const engineRes = await syncEngine.syncPending({ token: auth.token, guardId: userId });
+        const targetGuardId = auth.guard_id || userId || null;
+        const engineRes = await syncEngine.syncPending({ token: auth.token, guardId: targetGuardId, manual: true });
         if (engineRes && Array.isArray(engineRes.syncedIds)) {
           syncedLocationIds.push(...engineRes.syncedIds);
         }

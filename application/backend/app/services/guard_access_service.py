@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
+import base64
 import hashlib
+import hmac
 import secrets
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
@@ -20,13 +22,64 @@ from application.backend.app.models.user_session import UserSession
 from application.backend.app.services.voice_service import format_e164
 
 LINK_STATUS_PENDING = "PENDING_ACTIVATION"
+LINK_STATUS_ACTIVE = "ACTIVE"
 LINK_STATUS_USED = "USED"
 LINK_STATUS_EXPIRED = "EXPIRED"
 LINK_STATUS_REVOKED = "REVOKED"
+PERSISTENT_LINK_DAYS = 3650
+GUARD_PORTAL_TOKEN_DAYS = 90
+
+
+def _derive_token_keys() -> Tuple[bytes, bytes]:
+    secret_bytes = (getattr(settings, "SECRET_KEY", None) or "corpsec-guard-access").encode("utf-8")
+    enc_key = hashlib.sha256(b"corpsec-gal-enc|" + secret_bytes).digest()
+    mac_key = hashlib.sha256(b"corpsec-gal-mac|" + secret_bytes).digest()
+    return enc_key, mac_key
+
+
+def encrypt_access_token(raw_token: str) -> str:
+    """Encrypt a raw access token with server SECRET_KEY so authorized staff can reuse the exact link."""
+    raw = (raw_token or "").strip().encode("utf-8")
+    enc_key, mac_key = _derive_token_keys()
+    nonce = secrets.token_bytes(16)
+    keystream = bytearray()
+    counter = 0
+    while len(keystream) < len(raw):
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+        keystream.extend(block)
+        counter += 1
+    cipher = bytes(b ^ keystream[i] for i, b in enumerate(raw))
+    tag = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()[:16]
+    return "v1:" + base64.urlsafe_b64encode(nonce + tag + cipher).decode("ascii")
+
+
+def decrypt_access_token(sealed: Optional[str]) -> Optional[str]:
+    """Decrypt a sealed guard access token back to its raw token if valid."""
+    if not sealed or not isinstance(sealed, str) or not sealed.startswith("v1:"):
+        return None
+    try:
+        blob = base64.urlsafe_b64decode(sealed[3:].encode("ascii"))
+        if len(blob) <= 32:
+            return None
+        nonce, tag, cipher = blob[:16], blob[16:32], blob[32:]
+        enc_key, mac_key = _derive_token_keys()
+        expected = hmac.new(mac_key, nonce + cipher, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return None
+        keystream = bytearray()
+        counter = 0
+        while len(keystream) < len(cipher):
+            block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+            keystream.extend(block)
+            counter += 1
+        plain = bytes(b ^ keystream[i] for i, b in enumerate(cipher)).decode("utf-8")
+        return plain if len(plain) >= 16 else None
+    except Exception:
+        return None
 
 
 def hash_access_token(raw_token: str) -> str:
-    """Compute irreversible SHA-256 hex digest of an access token."""
+    """Compute SHA-256 hex digest of an access token for constant DB lookup."""
     return hashlib.sha256((raw_token or "").strip().encode("utf-8")).hexdigest()
 
 
@@ -63,7 +116,7 @@ def build_masked_guard_access_url(link_id: Optional[int], request: Optional[Requ
 
 
 def compute_guard_activation_state(guard: Guard, user: Optional[User]) -> Dict[str, Any]:
-    """Determine activation state without invalidating existing active guard accounts."""
+    """Determine guard portal readiness state without requiring password resets."""
     if not user:
         return {
             "is_activated": False,
@@ -73,9 +126,8 @@ def compute_guard_activation_state(guard: Guard, user: Optional[User]) -> Dict[s
         }
 
     act_ts = getattr(user, "activated_at", None)
-    must_change = bool(getattr(user, "must_change_password", False))
     last_login = getattr(user, "last_login", None)
-    is_activated = bool(act_ts is not None or last_login is not None or not must_change)
+    is_activated = bool(act_ts is not None or last_login is not None)
 
     return {
         "is_activated": is_activated,
@@ -93,35 +145,30 @@ def compute_effective_link_status(
     is_guard_activated: bool = False,
     now_dt: Optional[datetime] = None,
 ) -> Tuple[str, str]:
-    """Return (canonical_status, display_label) for a guard access link."""
+    """Return (canonical_status, display_label) for a persistent personal guard access link."""
     if link is None:
         if is_guard_activated:
             return "ACTIVATED", "Activated"
         return "NOT_ISSUED", "Not Issued"
 
-    cur = now_dt or now_eat()
     st = (link.status or "").upper()
-    if st == LINK_STATUS_REVOKED:
+    if st == LINK_STATUS_REVOKED or link.revoked_at is not None:
         return LINK_STATUS_REVOKED, "Revoked"
-    if st == LINK_STATUS_USED:
-        return LINK_STATUS_USED, "Activated"
-    if link.expires_at and cur > to_eat_naive(link.expires_at):
-        return LINK_STATUS_EXPIRED, "Expired"
-    if st == LINK_STATUS_EXPIRED:
-        return LINK_STATUS_EXPIRED, "Expired"
-    return LINK_STATUS_PENDING, "Active (Pending Activation)"
+    if st in (LINK_STATUS_ACTIVE, LINK_STATUS_USED) or link.used_at is not None or is_guard_activated:
+        return LINK_STATUS_ACTIVE, "Active (Personal Link)"
+    return LINK_STATUS_PENDING, "Active (Ready to Open)"
 
 
 def build_whatsapp_share_payload(guard: Guard, activation_url: Optional[str] = None) -> Dict[str, Any]:
     """Prepare the Kenyan +254 WhatsApp click-to-chat message and URL for a guard."""
     e164 = format_e164(guard.phone) or ""
     wa_digits = e164.lstrip("+")
-    link_line = activation_url or "[PERSONAL GUARD ACTIVATION LINK]"
+    link_line = activation_url or "[PERSONAL GUARD PORTAL LINK]"
     message = (
         f"Hello {guard.full_name},\n\n"
         f"Welcome to CorpSec Security Services.\n\n"
-        f"Your Guard Portal account has been set up for you.\n\n"
-        f"Tap the link below to open your Guard Dashboard directly:\n\n"
+        f"Your personal Guard Portal access link is ready (for your account only, no password required).\n\n"
+        f"Tap the link below anytime to open your Guard Dashboard:\n\n"
         f"{link_line}\n\n"
         f"For assistance, contact your supervisor.\n\n"
         f"CorpSec Security Services."
@@ -142,9 +189,15 @@ def serialize_access_link_metadata(
     request: Optional[Request] = None,
     activation_url: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Serialize safe link metadata without ever exposing stored hash or guessing raw tokens."""
+    """Serialize link metadata including the persistent personal URL when sealed token exists."""
     if link is None:
         return None
+
+    resolved_url = activation_url
+    if not resolved_url:
+        raw_tok = decrypt_access_token(getattr(link, "token_encrypted", None))
+        if raw_tok:
+            resolved_url = build_guard_access_url(raw_tok, request=request)
 
     canon_status, display_status = compute_effective_link_status(link, is_guard_activated=is_guard_activated)
     return {
@@ -160,7 +213,7 @@ def serialize_access_link_metadata(
         "last_sent_at": link.last_sent_at.isoformat() if link.last_sent_at else None,
         "sent_via": link.sent_via,
         "masked_url": build_masked_guard_access_url(link.id, request=request),
-        "activation_url": activation_url,
+        "activation_url": resolved_url,
     }
 
 
@@ -172,21 +225,22 @@ def revoke_guard_links(
     reason: str = "Revoked by authorized administrator",
     commit: bool = True,
 ) -> int:
-    """Revoke all unused pending activation links for a guard without logging any token."""
+    """Revoke any non-revoked access links for a guard without logging any token."""
     now_dt = now_eat()
-    pending = (
+    active_links = (
         db.query(GuardAccessLink)
         .filter(
             GuardAccessLink.guard_id == guard_id,
-            GuardAccessLink.status == LINK_STATUS_PENDING,
+            GuardAccessLink.status != LINK_STATUS_REVOKED,
+            GuardAccessLink.revoked_at.is_(None),
         )
         .all()
     )
-    if not pending:
+    if not active_links:
         return 0
 
     actor_id = getattr(actor, "id", None)
-    for row in pending:
+    for row in active_links:
         row.status = LINK_STATUS_REVOKED
         row.revoked_at = now_dt
         row.revoked_by = actor_id
@@ -198,11 +252,34 @@ def revoke_guard_links(
         action="REVOKE_GUARD_ACCESS_LINK",
         target_entity="Guard",
         target_id=str(guard_id),
-        reason=f"{reason} (revoked {len(pending)} pending link(s))",
+        reason=f"{reason} (revoked {len(active_links)} link(s))",
     ))
     if commit:
         db.commit()
-    return len(pending)
+    return len(active_links)
+
+
+def get_existing_persistent_guard_link(
+    db: Session,
+    guard_id: int,
+) -> Optional[GuardAccessLink]:
+    """Return the latest non-revoked link for a guard (preferring one with sealed token_encrypted)."""
+    rows = (
+        db.query(GuardAccessLink)
+        .filter(
+            GuardAccessLink.guard_id == guard_id,
+            GuardAccessLink.status != LINK_STATUS_REVOKED,
+            GuardAccessLink.revoked_at.is_(None),
+        )
+        .order_by(GuardAccessLink.created_at.desc(), GuardAccessLink.id.desc())
+        .all()
+    )
+    if not rows:
+        return None
+    for row in rows:
+        if decrypt_access_token(getattr(row, "token_encrypted", None)):
+            return row
+    return rows[0]
 
 
 def issue_guard_access_link(
@@ -213,33 +290,51 @@ def issue_guard_access_link(
     created_by_user_id: Optional[int] = None,
     request: Optional[Request] = None,
     expire_hours: Optional[int] = None,
-    revoke_existing: bool = True,
+    revoke_existing: bool = False,
     sent_via: Optional[str] = "AUTO_ONBOARDING",
     commit: bool = True,
     is_regeneration: bool = False,
+    require_recoverable_url: bool = False,
 ) -> Dict[str, Any]:
     """
-    Create a cryptographically random >=256-bit single-use activation link for a guard.
-    Only SHA-256 hash is persisted in the DB; raw activation_url is returned ephemerally in response.
+    Return the guard's existing persistent personal link when available, or create one permanent
+    cryptographic >=256-bit link bound strictly to that single guard account.
+    Does NOT regenerate or invalidate existing links unless `is_regeneration=True` is explicitly requested.
     """
     now_dt = now_eat()
-    eff_hours = expire_hours if expire_hours is not None else int(getattr(settings, "GUARD_ACCESS_LINK_EXPIRE_HOURS", 48) or 48)
-    eff_hours = max(24, min(72, eff_hours))
+    user_acc = db.query(User).filter(User.guard_id == guard.id).first()
+    act_state = compute_guard_activation_state(guard, user_acc)
+
+    if not is_regeneration:
+        existing = get_existing_persistent_guard_link(db, guard.id)
+        if existing is not None:
+            raw_existing = decrypt_access_token(getattr(existing, "token_encrypted", None))
+            if raw_existing or not require_recoverable_url:
+                activation_url = build_guard_access_url(raw_existing, request=request) if raw_existing else None
+                meta = serialize_access_link_metadata(
+                    existing,
+                    is_guard_activated=act_state["is_activated"],
+                    request=request,
+                    activation_url=activation_url,
+                )
+                meta["whatsapp"] = build_whatsapp_share_payload(guard, activation_url=activation_url)
+                return meta
 
     actor_id = created_by_user.id if created_by_user else created_by_user_id
     actor_email = created_by_user.email if created_by_user else "System"
     actor_role = created_by_user.role if created_by_user else "SYSTEM"
 
-    if revoke_existing:
-        pending = (
+    if revoke_existing or is_regeneration:
+        revoke_rows = (
             db.query(GuardAccessLink)
             .filter(
                 GuardAccessLink.guard_id == guard.id,
-                GuardAccessLink.status == LINK_STATUS_PENDING,
+                GuardAccessLink.status != LINK_STATUS_REVOKED,
+                GuardAccessLink.revoked_at.is_(None),
             )
             .all()
         )
-        for old_row in pending:
+        for old_row in revoke_rows:
             old_row.status = LINK_STATUS_REVOKED
             old_row.revoked_at = now_dt
             old_row.revoked_by = actor_id
@@ -251,12 +346,14 @@ def issue_guard_access_link(
         raw_token = secrets.token_urlsafe(32)
         token_hash = hash_access_token(raw_token)
 
+    eff_expires = now_dt + timedelta(hours=expire_hours) if expire_hours else (now_dt + timedelta(days=PERSISTENT_LINK_DAYS))
     link = GuardAccessLink(
         guard_id=guard.id,
         token_hash=token_hash,
+        token_encrypted=encrypt_access_token(raw_token),
         status=LINK_STATUS_PENDING,
         created_at=now_dt,
-        expires_at=now_dt + timedelta(hours=eff_hours),
+        expires_at=eff_expires,
         created_by=actor_id,
         last_sent_at=now_dt if sent_via else None,
         sent_via=sent_via,
@@ -271,8 +368,8 @@ def issue_guard_access_link(
         action="REGENERATE_GUARD_ACCESS_LINK" if is_regeneration else "GENERATE_GUARD_ACCESS_LINK",
         target_entity="Guard",
         target_id=str(guard.id),
-        new_values=f"Issued LNK-{link.id:05d} (expires {link.expires_at.strftime('%Y-%m-%d %H:%M')} EAT)",
-        reason=f"Personal guard self-activation link {'regenerated' if is_regeneration else 'generated'} for {guard.employee_number}",
+        new_values=f"Issued permanent personal LNK-{link.id:05d}",
+        reason=f"Personal guard access link {'reissued' if is_regeneration else 'generated'} for {guard.employee_number}",
     ))
 
     if commit:
@@ -280,26 +377,23 @@ def issue_guard_access_link(
         db.refresh(link)
 
     activation_url = build_guard_access_url(raw_token, request=request)
-    user_acc = db.query(User).filter(User.guard_id == guard.id).first()
-    act_state = compute_guard_activation_state(guard, user_acc)
     meta = serialize_access_link_metadata(
         link,
         is_guard_activated=act_state["is_activated"],
         request=request,
         activation_url=activation_url,
     )
-    wa = build_whatsapp_share_payload(guard, activation_url=activation_url)
-    meta["whatsapp"] = wa
+    meta["whatsapp"] = build_whatsapp_share_payload(guard, activation_url=activation_url)
     return meta
 
 
 def verify_guard_access_token(db: Session, raw_token: str) -> Tuple[GuardAccessLink, Guard, Optional[User]]:
-    """Validate an incoming raw activation token via SHA-256 lookup."""
+    """Validate a personal guard access token via SHA-256 lookup without burning it on reuse."""
     clean = (raw_token or "").strip()
     if len(clean) < 16 or len(clean) > 256:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Invalid or unrecognized guard activation link.",
+            detail="Invalid or unrecognized guard access link.",
         )
 
     token_hash = hash_access_token(clean)
@@ -307,27 +401,13 @@ def verify_guard_access_token(db: Session, raw_token: str) -> Tuple[GuardAccessL
     if not link:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Invalid or unrecognized guard activation link.",
+            detail="Invalid or unrecognized guard access link.",
         )
 
-    cur = now_eat()
-    if link.status == LINK_STATUS_REVOKED:
+    if (link.status or "").upper() == LINK_STATUS_REVOKED or link.revoked_at is not None:
         raise HTTPException(
             status_code=status.HTTP_410_GONE,
-            detail="This activation link has been revoked or replaced by a newer link. Contact your supervisor for the latest link.",
-        )
-    if link.status == LINK_STATUS_USED or link.used_at is not None:
-        raise HTTPException(
-            status_code=status.HTTP_410_GONE,
-            detail="This activation link has already been used. Sign in normally on the Guard Portal using your phone number and password.",
-        )
-    if (link.expires_at and cur > to_eat_naive(link.expires_at)) or link.status == LINK_STATUS_EXPIRED:
-        if link.status != LINK_STATUS_EXPIRED:
-            link.status = LINK_STATUS_EXPIRED
-            db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_410_GONE,
-            detail="This activation link has expired. Ask your supervisor or Operational Manager to issue a new activation link.",
+            detail="This access link has been revoked by administration. Contact your supervisor for an active link.",
         )
 
     guard = db.query(Guard).filter(Guard.id == link.guard_id).first()
@@ -342,6 +422,11 @@ def verify_guard_access_token(db: Session, raw_token: str) -> Tuple[GuardAccessL
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This guard portal account is currently suspended or inactive.",
+        )
+    if user_acc and (user_acc.role or "").upper() != UserRole.GUARD.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access link is restricted exclusively to guard accounts.",
         )
 
     return link, guard, user_acc
@@ -402,30 +487,18 @@ def _complete_guard_link_session(
     user_acc.last_login = now_dt
     user_acc.updated_at = now_dt
 
-    # Mark link USED (single-use) and revoke any other pending links for this guard
-    link.status = LINK_STATUS_USED
-    link.used_at = now_dt
+    # Keep personal guard access link active & reusable for this exact guard without regenerating
+    link.status = LINK_STATUS_ACTIVE
+    if link.used_at is None:
+        link.used_at = now_dt
     link.access_ip = (ip_address or "")[:64] or None
     link.access_user_agent = (user_agent or "")[:255] or None
-
-    other_pending = (
-        db.query(GuardAccessLink)
-        .filter(
-            GuardAccessLink.guard_id == guard.id,
-            GuardAccessLink.id != link.id,
-            GuardAccessLink.status == LINK_STATUS_PENDING,
-        )
-        .all()
-    )
-    for other in other_pending:
-        other.status = LINK_STATUS_REVOKED
-        other.revoked_at = now_dt
 
     session = UserSession(
         user_id=user_acc.id,
         login_time=now_dt,
         last_activity=now_dt,
-        location_name="Guard Activation Portal",
+        location_name="Guard Personal Portal Link",
         ip_address=ip_address,
         user_agent=(user_agent or "")[:500] or None,
         duration_seconds=0,
@@ -437,10 +510,10 @@ def _complete_guard_link_session(
         user_id=user_acc.id,
         user_name=user_acc.email,
         role=UserRole.GUARD.value,
-        action="GUARD_ACCOUNT_ACTIVATED",
+        action="GUARD_LINK_ACCESS",
         target_entity="Guard",
         target_id=str(guard.id),
-        reason=audit_reason or f"Guard {guard.employee_number} accessed Guard Portal via LNK-{link.id:05d}",
+        reason=audit_reason or f"Guard {guard.employee_number} accessed Guard Portal via personal LNK-{link.id:05d}",
         ip_address=ip_address,
     ))
 
@@ -450,6 +523,7 @@ def _complete_guard_link_session(
     access_token = create_access_token(
         subject=user_acc.id,
         role=user_acc.role,
+        expires_delta=timedelta(days=GUARD_PORTAL_TOKEN_DAYS),
         data={"sub": str(user_acc.id), "role": user_acc.role, "email": user_acc.email, "guard_id": guard.id},
     )
 
