@@ -1,10 +1,13 @@
 package com.corpsec.guardportal;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+
+import java.util.List;
 
 /**
  * Capacitor bridge exposing durable native SQLite queueing, Doze-proof shift capture scheduling,
@@ -30,16 +33,19 @@ public class NativeSyncPlugin extends Plugin {
             intervalMs
         );
 
+        GuardNativeLocationDb db = GuardNativeLocationDb.getInstance(getContext());
+        int pending = db.getPendingCount();
+        int pendingClock = db.getPendingClockActionsCount();
+        boolean hasPending = (pending + pendingClock) > 0;
+
         if (shiftActive) {
             GuardLocationCaptureReceiver.scheduleNext(getContext(), GuardNativeLocationDb.getIntervalMs(getContext()));
-            GuardLocationSyncWorker.ensurePeriodicSync(getContext(), true);
         } else {
             GuardLocationCaptureReceiver.cancel(getContext());
-            GuardLocationSyncWorker.ensurePeriodicSync(getContext(), false);
         }
+        GuardLocationSyncWorker.ensurePeriodicSync(getContext(), shiftActive || hasPending);
 
-        int pending = GuardNativeLocationDb.getInstance(getContext()).getPendingCount();
-        if (pending > 0) {
+        if (hasPending) {
             GuardLocationSyncWorker.enqueueImmediateUpload(getContext());
         }
 
@@ -47,6 +53,7 @@ public class NativeSyncPlugin extends Plugin {
         ret.put("ok", true);
         ret.put("shiftActive", shiftActive);
         ret.put("pendingCount", pending);
+        ret.put("pendingClockCount", pendingClock);
         call.resolve(ret);
     }
 
@@ -92,21 +99,76 @@ public class NativeSyncPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void enqueueClockAction(PluginCall call) {
+        String actionUuid = call.getString("actionUuid", "");
+        String action = call.getString("action", "");
+        if (!"clock_in".equals(action) && !"clock_out".equals(action)) {
+            call.reject("Invalid clock action");
+            return;
+        }
+        Integer shiftIdInt = call.getInt("shiftId");
+        Long shiftId = (shiftIdInt != null && shiftIdInt > 0) ? shiftIdInt.longValue() : null;
+        Double lat = call.getDouble("lat");
+        Double lng = call.getDouble("lng");
+        Double accuracy = call.getDouble("accuracy");
+        String recordedAt = call.getString("recordedAt", "");
+
+        long guardId = GuardNativeLocationDb.getGuardId(getContext());
+        GuardNativeLocationDb db = GuardNativeLocationDb.getInstance(getContext());
+        String savedUuid = db.insertClockAction(
+            guardId,
+            actionUuid,
+            action,
+            shiftId,
+            lat,
+            lng,
+            accuracy,
+            recordedAt
+        );
+        boolean active = "clock_in".equals(action);
+        GuardNativeLocationDb.prefs(getContext()).edit().putBoolean("shift_active", active).apply();
+        if (active) {
+            GuardLocationCaptureReceiver.scheduleNext(getContext(), GuardNativeLocationDb.getIntervalMs(getContext()));
+        } else {
+            GuardLocationCaptureReceiver.cancel(getContext());
+        }
+        GuardLocationSyncWorker.ensurePeriodicSync(getContext(), true);
+        GuardLocationSyncWorker.enqueueImmediateUpload(getContext());
+
+        JSObject ret = new JSObject();
+        ret.put("ok", savedUuid != null);
+        ret.put("actionUuid", savedUuid);
+        ret.put("pendingClockCount", db.getPendingClockActionsCount());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void flushNow(PluginCall call) {
-        int pending = GuardNativeLocationDb.getInstance(getContext()).getPendingCount();
-        if (pending > 0) {
+        GuardNativeLocationDb db = GuardNativeLocationDb.getInstance(getContext());
+        int pending = db.getPendingCount();
+        int pendingClock = db.getPendingClockActionsCount();
+        if (pending > 0 || pendingClock > 0) {
             GuardLocationSyncWorker.enqueueImmediateUpload(getContext());
         }
         JSObject ret = new JSObject();
-        ret.put("enqueued", pending > 0);
+        ret.put("enqueued", (pending + pendingClock) > 0);
         ret.put("pendingCount", pending);
+        ret.put("pendingClockCount", pendingClock);
         call.resolve(ret);
     }
 
     @PluginMethod
     public void getPendingStatus(PluginCall call) {
+        GuardNativeLocationDb db = GuardNativeLocationDb.getInstance(getContext());
+        JSArray syncedClockIds = new JSArray();
+        List<String> syncedList = db.getSyncedClockActionUuids();
+        for (String id : syncedList) {
+            syncedClockIds.put(id);
+        }
         JSObject ret = new JSObject();
-        ret.put("pendingCount", GuardNativeLocationDb.getInstance(getContext()).getPendingCount());
+        ret.put("pendingCount", db.getPendingCount());
+        ret.put("pendingClockCount", db.getPendingClockActionsCount());
+        ret.put("syncedClockActionIds", syncedClockIds);
         ret.put("shiftActive", GuardNativeLocationDb.isShiftActive(getContext()));
         ret.put("lastCaptureMs", GuardNativeLocationDb.getLastCaptureMs(getContext()));
         call.resolve(ret);

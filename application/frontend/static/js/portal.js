@@ -514,10 +514,94 @@ function renderOfflineClockQueueBanner(syncNote = null, tone = 'warning') {
   el.textContent = '';
 }
 
+function setShiftButtonsState({
+  canStart = false,
+  canEnd = false,
+  startText = 'Start shift',
+  endText = 'End shift',
+  helperText = '',
+  onStart = null,
+  onEnd = null,
+} = {}) {
+  const startBtn = document.getElementById('btn-start-shift');
+  const endBtn = document.getElementById('btn-end-shift');
+  const helperEl = document.getElementById('shift-action-helper');
+  if (startBtn) {
+    startBtn.disabled = !canStart;
+    startBtn.textContent = startText;
+    startBtn.onclick = canStart ? (onStart || (() => handleClockIn(currentShiftId))) : null;
+  }
+  if (endBtn) {
+    endBtn.disabled = !canEnd;
+    endBtn.textContent = endText;
+    endBtn.onclick = canEnd ? (onEnd || handleClockOut) : null;
+  }
+  if (helperEl) {
+    helperEl.textContent = helperText || '';
+    helperEl.style.display = helperText ? 'block' : 'none';
+  }
+}
+
+function isPlaceholderDashText(val) {
+  const txt = String(val || '').trim();
+  return !txt || txt === '--' || txt.startsWith('Loading');
+}
+
+function hydrateDashFromCachedSnapshot(cachedSnap = null) {
+  const user = getStoredUser();
+  const snap = cachedSnap || (user && user.user_id ? getCachedShiftSnapshot(user.user_id) : null);
+  const empEl = document.getElementById('dash-emp-num');
+  const siteEl = document.getElementById('dash-site-name');
+  const shiftEl = document.getElementById('dash-shift-name');
+  if (empEl && isPlaceholderDashText(empEl.innerText)) {
+    const empVal = (snap && snap.employee_number) || (user && user.employee_number);
+    if (empVal) empEl.innerText = empVal;
+  }
+  const sh = snap && snap.today_shift;
+  if (sh) {
+    if (!currentShiftId && sh.shift_id) currentShiftId = sh.shift_id;
+    if (!currentShiftSite && sh.site_name) currentShiftSite = sh.site_name;
+    if (siteEl && isPlaceholderDashText(siteEl.innerText)) {
+      siteEl.innerText = sh.site_name || 'Assigned Site';
+    }
+    if (shiftEl && isPlaceholderDashText(shiftEl.innerText)) {
+      const tr = (sh.start_time && sh.end_time && sh.start_time !== '--:--') ? ` (${sh.start_time} - ${sh.end_time})` : '';
+      shiftEl.innerText = `${sh.shift_name || 'Shift'}${tr}`;
+    }
+  }
+  return snap;
+}
+
+function applyCachedOfflineShiftUiState(cachedSnap = null, { networkFailed = false } = {}) {
+  const snap = hydrateDashFromCachedSnapshot(cachedSnap);
+  const clockStatus = document.getElementById('dash-clock-status');
+  const isIn = isGuardCurrentlyClockedIn();
+  if (clockStatus) {
+    if (!navigator.onLine) {
+      clockStatus.className = isIn ? 'status-badge active' : 'status-badge warning';
+      clockStatus.innerText = isIn ? '🟢 Shift Active Offline' : '🟡 Offline Mode (GPS Ready)';
+    } else if (networkFailed) {
+      clockStatus.className = isIn ? 'status-badge active' : 'status-badge warning';
+      clockStatus.innerText = isIn ? '🟢 Shift Active (Reconnecting...)' : '⚠️ Reconnecting... (Ready)';
+    } else {
+      clockStatus.className = isIn ? 'status-badge active' : 'status-badge warning';
+      clockStatus.innerText = isIn ? '🟢 Shift Active (Cached)' : '🟡 Ready to Start Shift';
+    }
+  }
+  setShiftButtonsState({
+    canStart: !isIn,
+    canEnd: isIn,
+    onStart: () => handleClockIn(currentShiftId),
+    onEnd: handleClockOut,
+  });
+  updateTrackingStatusBanner();
+  return snap;
+}
+
 function applyOfflineQueueUiState() {
   const queue = getOfflineClockQueue();
   const clockStatus = document.getElementById('dash-clock-status');
-  const clockBtn = document.getElementById('btn-clock-action');
+  hydrateDashFromCachedSnapshot();
   renderOfflineClockQueueBanner();
   updateTrackingStatusBanner();
   if (!queue.length) return false;
@@ -526,27 +610,25 @@ function applyOfflineQueueUiState() {
   if (latest.action === 'clock_in') {
     if (clockStatus) {
       clockStatus.className = 'status-badge active';
-      clockStatus.innerText = `🟡 Clocked In Offline (${latest.captured_display})`;
+      clockStatus.innerText = `🟢 Shift Active Offline (${latest.captured_display})`;
     }
-    if (clockBtn) {
-      clockBtn.disabled = false;
-      clockBtn.className = 'btn-clock clock-out';
-      clockBtn.innerHTML = '🛑 Clock Out Now';
-      clockBtn.onclick = handleClockOut;
-    }
+    setShiftButtonsState({
+      canStart: false,
+      canEnd: true,
+      onEnd: handleClockOut,
+    });
     return true;
   }
   if (latest.action === 'clock_out') {
     if (clockStatus) {
       clockStatus.className = 'status-badge warning';
-      clockStatus.innerText = `🟡 Clocked Out Offline (${latest.captured_display})`;
+      clockStatus.innerText = `🟡 Shift Ended Offline (${latest.captured_display})`;
     }
-    if (clockBtn) {
-      clockBtn.disabled = false;
-      clockBtn.className = 'btn-clock clock-in';
-      clockBtn.innerHTML = '▶ Clock In Now';
-      clockBtn.onclick = () => handleClockIn(currentShiftId);
-    }
+    setShiftButtonsState({
+      canStart: true,
+      canEnd: false,
+      onStart: () => handleClockIn(currentShiftId),
+    });
     return true;
   }
   return false;
@@ -1368,13 +1450,19 @@ async function reconcileOfflineQueuesWithIdb() {
   const uid = user && user.user_id ? user.user_id : null;
   if (!uid) return;
   try {
-    const [syncedMeta, idbClock, idbLoc, idbReqs] = await Promise.all([
+    const [syncedMeta, idbClock, idbLoc, idbReqs, nativeStatus] = await Promise.all([
       idbReadMeta('recently_synced'),
       idbReadAll('clock_queue'),
       idbReadAll('location_queue'),
       idbReadAll('requests_queue'),
+      (typeof locationService !== 'undefined' && typeof locationService.getNativePendingStatus === 'function')
+        ? locationService.getNativePendingStatus().catch(() => null)
+        : Promise.resolve(null),
     ]);
-    const syncedSet = new Set((syncedMeta && Array.isArray(syncedMeta.ids)) ? syncedMeta.ids : []);
+    const syncedSet = new Set([
+      ...((syncedMeta && Array.isArray(syncedMeta.ids)) ? syncedMeta.ids : []),
+      ...((nativeStatus && Array.isArray(nativeStatus.syncedClockActionIds)) ? nativeStatus.syncedClockActionIds : []),
+    ]);
 
     const mergeQueue = (lsItems, idbItems, sortKey) => {
       const byId = new Map();
@@ -1657,7 +1745,12 @@ async function refreshGuardPortalTick() {
   }
 
   if (!navigator.onLine) {
-    return { refreshed: false, offline: true };
+    await refreshPendingLocationCount();
+    if (!applyOfflineQueueUiState()) {
+      applyCachedOfflineShiftUiState();
+    }
+    renderOfflineClockQueueBanner();
+    return { refreshed: true, offline: true };
   }
 
   if (portalRefreshInFlight) return portalRefreshInFlight;
@@ -2518,10 +2611,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       user.must_change_password = false;
       setToken(token, user);
     }
+    if (user && user.terms_accepted === false) {
+      showPortalTermsView();
+      return;
+    }
     showPortalView();
     await reconcileOfflineQueuesWithIdb();
     // Paint local state / cached shift + merged offline actions immediately
-    applyOfflineQueueUiState();
+    if (!applyOfflineQueueUiState()) {
+      applyCachedOfflineShiftUiState();
+    }
     if (isGuardCurrentlyClockedIn()) {
       startLocationTrackingLoop();
     }
@@ -2598,17 +2697,85 @@ function showLoginView(alertMessage = null, alertType = 'danger') {
   const main = document.getElementById('portal-main');
   const loginSec = document.getElementById('portal-login-section');
   const forceSec = document.getElementById('portal-force-password-section');
+  const termsSec = document.getElementById('portal-terms-section');
 
   if (header) header.style.display = 'none';
   if (nav) nav.style.display = 'none';
   if (main) main.style.display = 'none';
   if (forceSec) forceSec.style.display = 'none';
+  if (termsSec) termsSec.style.display = 'none';
   if (loginSec) loginSec.style.display = 'flex';
 
   const pwInput = document.getElementById('login-password');
   if (pwInput) pwInput.value = '';
   setLoginAlert(alertMessage, alertType);
   dismissGuardSplash();
+}
+
+function showPortalTermsView() {
+  document.body.classList.remove('portal-logged-in');
+  const header = document.getElementById('portal-header');
+  const nav = document.getElementById('portal-bottom-nav');
+  const main = document.getElementById('portal-main');
+  const loginSec = document.getElementById('portal-login-section');
+  const forceSec = document.getElementById('portal-force-password-section');
+  const termsSec = document.getElementById('portal-terms-section');
+  const scrollBox = document.getElementById('portal-terms-scroll-box');
+  const promptEl = document.getElementById('portal-terms-prompt');
+  const alertEl = document.getElementById('portal-terms-alert');
+  const btnAccept = document.getElementById('btn-portal-terms-accept');
+  const btnDecline = document.getElementById('btn-portal-terms-decline');
+
+  if (header) header.style.display = 'none';
+  if (nav) nav.style.display = 'none';
+  if (main) main.style.display = 'none';
+  if (loginSec) loginSec.style.display = 'none';
+  if (forceSec) forceSec.style.display = 'none';
+  if (termsSec) termsSec.style.display = 'flex';
+  if (alertEl) alertEl.style.display = 'none';
+  dismissGuardSplash();
+
+  if (scrollBox && window.CORPSEC_GUARD_TERMS && typeof window.CORPSEC_GUARD_TERMS.renderHtml === 'function') {
+    scrollBox.innerHTML = window.CORPSEC_GUARD_TERMS.renderHtml();
+  }
+  if (btnAccept) btnAccept.disabled = false;
+  if (promptEl) {
+    promptEl.textContent = 'You may now accept or decline.';
+    promptEl.style.color = '#CBD5E1';
+  }
+  if (btnDecline) {
+    btnDecline.onclick = () => {
+      if (alertEl) {
+        alertEl.textContent = 'You declined the Terms and Conditions. You cannot enter the Guard Portal without accepting.';
+        alertEl.style.display = 'block';
+      }
+    };
+  }
+  if (btnAccept) {
+    btnAccept.onclick = async () => {
+      btnAccept.disabled = true;
+      btnAccept.textContent = 'Opening Portal...';
+      try {
+        const res = await apiFetch('/auth/accept-terms', { method: 'POST' });
+        if (!res.ok) throw new Error('Failed to record acceptance');
+        const user = getStoredUser() || {};
+        user.terms_accepted = true;
+        const tok = getToken();
+        if (tok) setToken(tok, user);
+        showPortalView();
+        await reconcileOfflineQueuesWithIdb();
+        if (navigator.onLine) await syncAllOfflineQueues({ refreshUiAfter: false });
+        switchPortalTab('home');
+      } catch (e) {
+        btnAccept.disabled = false;
+        btnAccept.textContent = 'I Accept';
+        if (alertEl) {
+          alertEl.textContent = 'Connection error recording acceptance. Please retry.';
+          alertEl.style.display = 'block';
+        }
+      }
+    };
+  }
 }
 
 function showForcePasswordView(alertMessage = null) {
@@ -2618,11 +2785,13 @@ function showForcePasswordView(alertMessage = null) {
   const main = document.getElementById('portal-main');
   const loginSec = document.getElementById('portal-login-section');
   const forceSec = document.getElementById('portal-force-password-section');
+  const termsSec = document.getElementById('portal-terms-section');
 
   if (header) header.style.display = 'none';
   if (nav) nav.style.display = 'none';
   if (main) main.style.display = 'none';
   if (loginSec) loginSec.style.display = 'none';
+  if (termsSec) termsSec.style.display = 'none';
   if (forceSec) forceSec.style.display = 'flex';
 
   ['force-current-password', 'force-new-password', 'force-confirm-password'].forEach((id) => {
@@ -2636,8 +2805,10 @@ function showForcePasswordView(alertMessage = null) {
 function showPortalView() {
   const loginSec = document.getElementById('portal-login-section');
   const forceSec = document.getElementById('portal-force-password-section');
+  const termsSec = document.getElementById('portal-terms-section');
   if (loginSec) loginSec.style.display = 'none';
   if (forceSec) forceSec.style.display = 'none';
+  if (termsSec) termsSec.style.display = 'none';
 
   document.body.classList.add('portal-logged-in');
   document.getElementById('portal-header').style.display = 'flex';
@@ -2719,6 +2890,11 @@ window.handlePortalLogin = async function (event) {
     resetPortalDomState();
     data.must_change_password = false;
     setToken(data.access_token, data);
+
+    if (data.terms_accepted === false) {
+      showPortalTermsView();
+      return;
+    }
 
     showPortalView();
     await reconcileOfflineQueuesWithIdb();
@@ -2879,12 +3055,6 @@ function updateCachedClockedInState(isClockedIn) {
 
 function applyClockActionButtonState(isClockedIn, { unrostered = false } = {}) {
   const clockStatus = document.getElementById('dash-clock-status');
-  const clockBtn = document.getElementById('btn-clock-action');
-  if (clockBtn) {
-    clockBtn.disabled = false;
-    clockBtn.style.background = '';
-    clockBtn.style.color = '';
-  }
   if (clockStatus) {
     clockStatus.style.background = '';
     clockStatus.style.color = '';
@@ -2893,23 +3063,23 @@ function applyClockActionButtonState(isClockedIn, { unrostered = false } = {}) {
   if (isClockedIn) {
     if (clockStatus) {
       clockStatus.className = 'status-badge active';
-      clockStatus.innerText = unrostered ? '🟢 Clocked In (Unrostered)' : '🟢 Clocked In (On Duty)';
+      clockStatus.innerText = unrostered ? '🟢 Shift Active (Unrostered)' : '🟢 Shift Active (On Duty)';
     }
-    if (clockBtn) {
-      clockBtn.className = 'btn-clock clock-out';
-      clockBtn.innerHTML = '🛑 Clock Out Now';
-      clockBtn.onclick = handleClockOut;
-    }
+    setShiftButtonsState({
+      canStart: false,
+      canEnd: true,
+      onEnd: handleClockOut,
+    });
   } else {
     if (clockStatus) {
       clockStatus.className = 'status-badge warning';
-      clockStatus.innerText = '🟡 Not Clocked In';
+      clockStatus.innerText = '🟡 Shift Not Started';
     }
-    if (clockBtn) {
-      clockBtn.className = 'btn-clock clock-in';
-      clockBtn.innerHTML = '▶ Clock In Now';
-      clockBtn.onclick = () => handleClockIn(currentShiftId);
-    }
+    setShiftButtonsState({
+      canStart: true,
+      canEnd: false,
+      onStart: () => handleClockIn(currentShiftId),
+    });
   }
   updateCachedClockedInState(isClockedIn);
   updateTrackingStatusBanner();
@@ -2926,29 +3096,33 @@ async function loadDashboard({ force = false } = {}) {
   const myEpoch = ++dashboardFetchEpoch;
 
   const clockStatus = document.getElementById('dash-clock-status');
-  const clockBtn = document.getElementById('btn-clock-action');
   const storedUser = getStoredUser();
-  const cachedSnap = storedUser ? getCachedShiftSnapshot(storedUser.user_id) : null;
+  const cachedSnap = hydrateDashFromCachedSnapshot();
   if (cachedSnap) {
-    const empEl = document.getElementById('dash-emp-num');
-    const siteEl = document.getElementById('dash-site-name');
-    const shiftEl = document.getElementById('dash-shift-name');
-    if (empEl && empEl.innerText === '--') empEl.innerText = cachedSnap.employee_number || '--';
-    if (siteEl && cachedSnap.today_shift && siteEl.innerText === 'Loading...') {
-      siteEl.innerText = cachedSnap.today_shift.site_name || 'Assigned Site';
-    }
-    if (shiftEl && cachedSnap.today_shift && shiftEl.innerText === '--') {
-      const sh = cachedSnap.today_shift;
-      const tr = (sh.start_time && sh.end_time && sh.start_time !== '--:--') ? ` (${sh.start_time} - ${sh.end_time})` : '';
-      shiftEl.innerText = `${sh.shift_name || 'Shift'}${tr}`;
-    }
     dismissGuardSplash();
   }
-  if (clockStatus && clockStatus.innerText === 'Loading...') {
-    clockStatus.innerText = '⏳ Refreshing shift...';
+  if (!applyOfflineQueueUiState()) {
+    if (!navigator.onLine) {
+      applyCachedOfflineShiftUiState(cachedSnap);
+    } else if (cachedSnap) {
+      const cachedIn = isGuardCurrentlyClockedIn();
+      setShiftButtonsState({
+        canStart: !cachedIn,
+        canEnd: cachedIn,
+        onStart: () => handleClockIn(currentShiftId),
+        onEnd: handleClockOut,
+      });
+    } else {
+      // Fresh offline/cold session with no cache still allows attempting Start shift offline
+      setShiftButtonsState({
+        canStart: true,
+        canEnd: false,
+        onStart: () => handleClockIn(currentShiftId),
+      });
+    }
   }
-  if (clockBtn && !currentShiftId) {
-    clockBtn.disabled = true;
+  if (clockStatus && clockStatus.innerText === 'Loading...') {
+    clockStatus.innerText = navigator.onLine ? '⏳ Refreshing shift...' : '🟡 Offline Mode (GPS Ready)';
   }
 
   const runPromise = (async () => {
@@ -2995,15 +3169,8 @@ async function loadDashboard({ force = false } = {}) {
     currentShiftId = shift.shift_id || null;
     latestPayrollRecordId = data.latest_payroll_record_id || null;
 
-    // Clock In/Out button state
-    const clockBtn = document.getElementById('btn-clock-action');
+    // Shift button state
     const clockStatus = document.getElementById('dash-clock-status');
-
-    if (clockBtn) {
-      clockBtn.disabled = false;
-      clockBtn.style.background = '';
-      clockBtn.style.color = '';
-    }
     if (clockStatus) {
       clockStatus.style.background = '';
       clockStatus.style.color = '';
@@ -3018,24 +3185,19 @@ async function loadDashboard({ force = false } = {}) {
 
       if (shift.is_clocked_in) {
         clockStatus.className = 'status-badge active';
-        clockStatus.innerText = '🟢 Clocked In (Unrostered)';
-        clockBtn.className = 'btn-clock clock-out';
-        clockBtn.innerHTML = '🛑 Clock Out Now';
-        clockBtn.onclick = handleClockOut;
+        clockStatus.innerText = '🟢 Shift Active (Unrostered)';
+        setShiftButtonsState({ canStart: false, canEnd: true, onEnd: handleClockOut });
       } else if (data.is_on_leave_today) {
         clockStatus.className = 'status-badge inactive';
         clockStatus.style.background = '#EFF6FF';
         clockStatus.style.color = '#1E40AF';
         clockStatus.style.border = '1px solid #BFDBFE';
         clockStatus.innerText = `🏖️ ON APPROVED LEAVE (${data.active_leave_type || 'Leave'} until ${data.active_leave_end_date || '—'})`;
-        clockBtn.className = 'btn-clock';
-        clockBtn.style.background = '#64748B';
-        clockBtn.style.color = '#FFFFFF';
-        clockBtn.disabled = true;
-        clockBtn.innerHTML = '🔒 Approved Leave Active (Cancel Leave to Clock In)';
-        clockBtn.onclick = () => {
-          alert(`🏖️ You are on approved ${data.active_leave_type || 'leave'} until ${data.active_leave_end_date || ''}.\n\nAdmin/HR or your Supervisor must cancel the approved leave before you can clock in.`);
-        };
+        setShiftButtonsState({
+          canStart: false,
+          canEnd: false,
+          helperText: `Approved ${data.active_leave_type || 'leave'} until ${data.active_leave_end_date || ''}. Contact Admin/HR or Supervisor to cancel before starting shift.`,
+        });
       } else {
         clockStatus.className = 'status-badge inactive';
         if (data.is_today_off) {
@@ -3043,19 +3205,19 @@ async function loadDashboard({ force = false } = {}) {
           clockStatus.style.color = '#065F46';
           clockStatus.style.border = '1px solid #A7F3D0';
           clockStatus.innerText = '🏖️ TODAY IS YOUR SCHEDULED / APPROVED OFF DAY';
-          clockBtn.className = 'btn-clock';
-          clockBtn.style.background = '#059669';
-          clockBtn.style.color = '#FFFFFF';
-          clockBtn.disabled = true;
-          clockBtn.innerHTML = '🔒 Off Day Active (Cancel Off-Day to Clock In)';
-          clockBtn.onclick = () => {
-            alert('🏖️ You have an approved/scheduled off-day today.\n\nManagement or your Supervisor must cancel the off-day before you can clock in.');
-          };
+          setShiftButtonsState({
+            canStart: false,
+            canEnd: false,
+            helperText: 'You have an approved off-day today. Management or your Supervisor must cancel the off-day before starting shift.',
+          });
         } else {
           clockStatus.innerText = '⚪ Day Off (No Shift Scheduled)';
-          clockBtn.className = 'btn-clock clock-in';
-          clockBtn.innerHTML = '▶ Clock In (Unrostered)';
-          clockBtn.onclick = () => handleClockIn(null);
+          setShiftButtonsState({
+            canStart: true,
+            canEnd: false,
+            onStart: () => handleClockIn(null),
+            helperText: 'Unrostered shift start available if deployed on relief duty.',
+          });
         }
       }
     } else {
@@ -3067,23 +3229,20 @@ async function loadDashboard({ force = false } = {}) {
 
       if (shift.is_clocked_in) {
         clockStatus.className = 'status-badge active';
-        clockStatus.innerText = '🟢 Clocked In (On Duty)';
-        clockBtn.className = 'btn-clock clock-out';
-        clockBtn.innerHTML = '🛑 Clock Out Now';
-        clockBtn.onclick = handleClockOut;
+        clockStatus.innerText = '🟢 Shift Active (On Duty)';
+        setShiftButtonsState({ canStart: false, canEnd: true, onEnd: handleClockOut });
       } else if (shift.shift_completed) {
         clockStatus.className = 'status-badge inactive';
         clockStatus.innerText = '✅ Shift Ended (Off Until Evening)';
-        clockBtn.className = 'btn-clock';
-        clockBtn.disabled = true;
-        clockBtn.innerHTML = '🌙 Shift Ended — Evening Clock-In Opens Later';
-        clockBtn.onclick = null;
+        setShiftButtonsState({
+          canStart: false,
+          canEnd: false,
+          helperText: 'Shift Ended — next shift window opens later.',
+        });
       } else {
         clockStatus.className = 'status-badge warning';
-        clockStatus.innerText = '🟡 Not Clocked In';
-        clockBtn.className = 'btn-clock clock-in';
-        clockBtn.innerHTML = '▶ Clock In Now';
-        clockBtn.onclick = () => handleClockIn(currentShiftId);
+        clockStatus.innerText = '🟡 Shift Not Started';
+        setShiftButtonsState({ canStart: true, canEnd: false, onStart: () => handleClockIn(currentShiftId) });
       }
     }
 
@@ -3150,26 +3309,8 @@ async function loadDashboard({ force = false } = {}) {
       startLocationTrackingLoop();
     }
     const handledByQueue = applyOfflineQueueUiState();
-    const clockStatus = document.getElementById('dash-clock-status');
-    const clockBtn = document.getElementById('btn-clock-action');
     if (!handledByQueue) {
-      if (clockStatus) {
-        clockStatus.className = 'status-badge danger';
-        clockStatus.innerText = navigator.onLine ? '⚠️ Unable to load shift details' : '⚠️ Offline Mode (GPS Ready)';
-      }
-      if (clockBtn) {
-        clockBtn.disabled = false;
-        const isIn = Boolean(cachedSnap && cachedSnap.today_shift && cachedSnap.today_shift.is_clocked_in);
-        if (isIn) {
-          clockBtn.className = 'btn-clock clock-out';
-          clockBtn.innerHTML = '🛑 Clock Out Now';
-          clockBtn.onclick = handleClockOut;
-        } else {
-          clockBtn.className = 'btn-clock clock-in';
-          clockBtn.innerHTML = '▶ Clock In Now';
-          clockBtn.onclick = () => handleClockIn(currentShiftId);
-        }
-      }
+      applyCachedOfflineShiftUiState(cachedSnap, { networkFailed: true });
     }
   } finally {
     if (dashboardInFlight === runPromise) {
@@ -3189,14 +3330,79 @@ async function loadDashboard({ force = false } = {}) {
   return runPromise;
 }
 
+async function acquireShiftTapPosition({ highTimeoutMs = 12000, lowTimeoutMs = 10000 } = {}) {
+  const getSingleFix = (opts) => new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: Math.round(pos.coords.accuracy || 0),
+        speed: pos.coords.speed ?? null,
+        heading: pos.coords.heading ?? null,
+      }),
+      (err) => reject(err),
+      opts
+    );
+  });
+
+  if (navigator.geolocation) {
+    try {
+      const fix = await getSingleFix({ enableHighAccuracy: true, timeout: highTimeoutMs, maximumAge: 15000 });
+      saveLastKnownGpsFix({ ...fix, capturedAtMs: Date.now() });
+      return { fix, error: null };
+    } catch (highErr) {
+      try {
+        const lowFix = await getSingleFix({ enableHighAccuracy: false, timeout: lowTimeoutMs, maximumAge: 120000 });
+        saveLastKnownGpsFix({ ...lowFix, capturedAtMs: Date.now() });
+        return { fix: lowFix, error: null };
+      } catch (lowErr) {
+        if (!navigator.onLine) {
+          const cached = (latestWatchGps && (Date.now() - latestWatchGps.capturedAtMs) <= 600000)
+            ? latestWatchGps
+            : getLastKnownGpsFix(14 * 3600 * 1000);
+          if (cached) {
+            return {
+              fix: {
+                latitude: cached.latitude,
+                longitude: cached.longitude,
+                accuracy: Math.round(cached.accuracy || 0),
+                speed: cached.speed ?? null,
+                heading: cached.heading ?? null,
+              },
+              error: null,
+              fromCache: true,
+            };
+          }
+          return { fix: null, error: lowErr || highErr, offlineFallback: true };
+        }
+        return { fix: null, error: highErr || lowErr };
+      }
+    }
+  }
+  const persisted = getLastKnownGpsFix(14 * 3600 * 1000);
+  if (persisted) {
+    return {
+      fix: {
+        latitude: persisted.latitude,
+        longitude: persisted.longitude,
+        accuracy: Math.round(persisted.accuracy || 0),
+        speed: persisted.speed ?? null,
+        heading: persisted.heading ?? null,
+      },
+      error: null,
+      fromCache: true,
+    };
+  }
+  return { fix: null, error: { code: 2, message: 'Geolocation unavailable' }, offlineFallback: !navigator.onLine };
+}
+
 async function handleClockIn(shiftId) {
-  const clockBtn = document.getElementById('btn-clock-action');
-  const originalText = clockBtn ? clockBtn.innerHTML : 'Clock In';
+  const startBtn = document.getElementById('btn-start-shift');
   const tappedAt = new Date();
   const tappedAtIso = toKenyaISOString(tappedAt);
   const tappedDisplay = formatKenyaTimeLabel(tappedAt);
 
-  if (!navigator.geolocation && (typeof locationService === 'undefined' || locationService.getTrackingMode() !== 'native')) {
+  if (navigator.onLine && !navigator.geolocation && (typeof locationService === 'undefined' || locationService.getTrackingMode() !== 'native')) {
     alert('📍 Geolocation is not supported by your device browser.\n\nGuards without GPS-capable smartphones must be signed in by the Site Super Guard.');
     return;
   }
@@ -3206,141 +3412,144 @@ async function handleClockIn(shiftId) {
     const guardId = user ? (user.guard_id || user.user_id || null) : null;
     const permFlow = await locationService.runShiftClockInPermissionFlow(guardId);
     if (!permFlow.ok) {
-      alert('📍 Foreground location permission is required to clock in for your shift.');
+      alert('📍 Foreground location permission is required to start your shift.');
       return;
     }
   }
 
-  if (clockBtn) {
-    clockBtn.disabled = true;
-    clockBtn.innerHTML = '📡 Reading GPS Satellites...';
+  setShiftButtonsState({ canStart: false, canEnd: false, startText: '📡 Reading GPS...' });
+
+  const gpsResult = await acquireShiftTapPosition({
+    highTimeoutMs: navigator.onLine ? 12000 : 7000,
+    lowTimeoutMs: navigator.onLine ? 10000 : 5000,
+  });
+
+  if (!gpsResult.fix && navigator.onLine) {
+    const err = gpsResult.error || { code: 2, message: 'Clock-in GPS acquisition failed' };
+    const u = getStoredUser();
+    const gid = u ? (u.guard_id || u.user_id || null) : null;
+    if (typeof logCaptureError === 'function') {
+      logCaptureError({
+        guardId: gid,
+        code: err && typeof err.code === 'number' ? err.code : null,
+        reason: err,
+        message: (err && err.message) || 'Clock-in GPS acquisition failed',
+        stage: 'clock_in_gps',
+        capturedAt: toKenyaISOString(new Date()),
+      }).catch(() => {});
+    }
+    setShiftButtonsState({ canStart: true, canEnd: false, onStart: () => handleClockIn(shiftId) });
+    let explanation = 'Could not acquire GPS position.';
+    if (err.code === 1) explanation = 'GPS location permission was denied. Please allow location access in your browser settings to verify you are within 200m of the site.';
+    else if (err.code === 2) explanation = 'GPS satellite fix unavailable. Ensure device Location/GPS is ON and step outdoors if indoors.';
+    else if (err.code === 3) explanation = 'GPS satellite request timed out. Ensure device Location/GPS is switched ON and retry.';
+
+    alert(`📍 GPS Verification Required:\n\n${explanation}\n\nGuards stationed at this site without a smartphone can be clocked in directly by their Site Super Guard.`);
+    return;
   }
 
-  const geoOptions = {
-    enableHighAccuracy: true,
-    timeout: 15000,
-    maximumAge: 0
-  };
+  const lat = gpsResult.fix ? gpsResult.fix.latitude : null;
+  const lng = gpsResult.fix ? gpsResult.fix.longitude : null;
+  const accuracy = gpsResult.fix ? gpsResult.fix.accuracy : null;
+  wasInsideSiteGeofence = true;
 
-  navigator.geolocation.getCurrentPosition(
-    async (position) => {
-      const lat = position.coords.latitude;
-      const lng = position.coords.longitude;
-      const accuracy = Math.round(position.coords.accuracy || 0);
-      saveLastKnownGpsFix({ latitude: lat, longitude: lng, accuracy, capturedAtMs: Date.now() });
-      wasInsideSiteGeofence = true;
-      triggerEventLocationCapture('SHIFT_CLOCK_IN', {
+  if (gpsResult.fix) {
+    triggerEventLocationCapture('SHIFT_CLOCK_IN', {
+      latitude: lat,
+      longitude: lng,
+      accuracy: accuracy,
+      speed: gpsResult.fix.speed ?? null,
+      heading: gpsResult.fix.heading ?? null,
+      recorded_at: tappedAtIso,
+    });
+  }
+
+  const queueCurrentClockIn = () => {
+    const actionId = `clk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const resolvedShiftId = shiftId || currentShiftId || null;
+    enqueueOfflineClockAction({
+      id: actionId,
+      action: 'clock_in',
+      shift_id: resolvedShiftId,
+      latitude: lat,
+      longitude: lng,
+      accuracy: accuracy,
+      captured_at_iso: tappedAtIso,
+      captured_display: tappedDisplay,
+    });
+    if (typeof locationService !== 'undefined' && typeof locationService.enqueueNativeClockAction === 'function') {
+      locationService.enqueueNativeClockAction({
+        actionUuid: actionId,
+        action: 'clock_in',
+        shiftId: resolvedShiftId,
         latitude: lat,
         longitude: lng,
-        accuracy,
-        speed: position.coords.speed ?? null,
-        heading: position.coords.heading ?? null,
-        recorded_at: tappedAtIso,
-      });
+        accuracy: accuracy,
+        recordedAt: tappedAtIso,
+      }).catch(() => {});
+    }
+    updateCachedClockedInState(true);
+    applyOfflineQueueUiState();
+    updateOfflineBanner();
+    markLastPingRecordedMs(tappedAt.getTime());
+    markLastPingRecordedSlot(getKenyaWallClockSlotInfo(tappedAt).slotKey);
+    startLocationTrackingLoop({ captureImmediately: false });
+  };
 
-      const queueCurrentClockIn = () => {
-        enqueueOfflineClockAction({
-          id: `clk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          action: 'clock_in',
-          shift_id: shiftId || currentShiftId || null,
-          latitude: lat,
-          longitude: lng,
-          accuracy: accuracy,
-          captured_at_iso: tappedAtIso,
-          captured_display: tappedDisplay,
-        });
-        applyOfflineQueueUiState();
-        updateOfflineBanner();
-        markLastPingRecordedMs(tappedAt.getTime());
-        markLastPingRecordedSlot(getKenyaWallClockSlotInfo(tappedAt).slotKey);
-        startLocationTrackingLoop({ captureImmediately: false });
-      };
+  if (!navigator.onLine) {
+    queueCurrentClockIn();
+    const gpsNote = gpsResult.fix ? `GPS captured (±${accuracy}m).` : 'GPS tracking started in background.';
+    alert(`✅ Offline Shift Start Saved!\n\nTime: ${tappedDisplay}\n${gpsNote}\nYour shift and 30-min locations will sync automatically in the background when internet connects.`);
+    return;
+  }
 
-      if (!navigator.onLine) {
-        queueCurrentClockIn();
-        alert(`✅ Offline Clock-In Saved!\n\nTime: ${tappedDisplay}\nGPS captured (±${accuracy}m) at your current position.\nIt will automatically sync when your internet returns.`);
-        return;
+  try {
+    if (startBtn) startBtn.textContent = '⏳ Verifying Site...';
+
+    const params = new URLSearchParams({
+      latitude: String(lat),
+      longitude: String(lng),
+      accuracy: String(accuracy),
+      recorded_at: tappedAtIso,
+    });
+    if (shiftId) params.set('shift_id', String(shiftId));
+
+    const res = await apiFetch(`/attendance/clock-in?${params.toString()}`, { method: 'POST' });
+    const data = await res.json();
+
+    if (!res.ok) {
+      const errMsg = data.detail || 'Clock-in rejected';
+      const isGeofenceErr = errMsg.toLowerCase().includes('metres away') || errMsg.toLowerCase().includes('radius') || errMsg.toLowerCase().includes('geofence');
+      if (isGeofenceErr) {
+        alert(`❌ Start Shift Failed (Geofence Check):\n\n${errMsg}\n\nNote: If you do not have a smartphone or device GPS is inaccurate, please request your Site Super Guard to clock you in.`);
+      } else {
+        alert(`❌ Start Shift Failed:\n\n${errMsg}`);
       }
+      setShiftButtonsState({ canStart: true, canEnd: false, onStart: () => handleClockIn(shiftId) });
+      return;
+    }
 
-      try {
-        if (clockBtn) clockBtn.innerHTML = '⏳ Verifying Site Geofence...';
-
-        const params = new URLSearchParams({
-          latitude: String(lat),
-          longitude: String(lng),
-          accuracy: String(accuracy),
-          recorded_at: tappedAtIso,
-        });
-        if (shiftId) params.set('shift_id', String(shiftId));
-
-        const res = await apiFetch(`/attendance/clock-in?${params.toString()}`, { method: 'POST' });
-        const data = await res.json();
-
-        if (!res.ok) {
-          const errMsg = data.detail || 'Clock-in rejected';
-          const isGeofenceErr = errMsg.toLowerCase().includes('metres away') || errMsg.toLowerCase().includes('radius') || errMsg.toLowerCase().includes('geofence');
-          if (isGeofenceErr) {
-            alert(`❌ Clock-In Failed (Geofence Check):\n\n${errMsg}\n\nNote: If you do not have a smartphone or device GPS is inaccurate, please request your Site Super Guard to clock you in.`);
-          } else {
-            alert(`❌ Clock-In Failed:\n\n${errMsg}`);
-          }
-          if (clockBtn) {
-            clockBtn.disabled = false;
-            clockBtn.innerHTML = originalText;
-          }
-          return;
-        }
-
-        dashboardFetchEpoch += 1;
-        lastServerClockedInState = true;
-        markLastPingRecordedMs(tappedAt.getTime());
-        markLastPingRecordedSlot(getKenyaWallClockSlotInfo(tappedAt).slotKey);
-        applyClockActionButtonState(true);
-        startLocationTrackingLoop({ captureImmediately: false });
-        alert(`✅ Clocked In Successfully!\n\nDevice GPS verified within site perimeter (Accuracy: ±${accuracy}m). Have a safe shift!`);
-        await loadDashboard({ force: true });
-      } catch (err) {
-        if (err.message && (err.message.includes('Network error') || err.message.includes('Failed to fetch'))) {
-          queueCurrentClockIn();
-          alert(`✅ Offline Clock-In Saved!\n\nTime: ${tappedDisplay}\nGPS captured (±${accuracy}m) at your current position.\nIt will automatically sync when your connection returns.`);
-        } else {
-          alert('Clock-in error: ' + err.message);
-          if (clockBtn) {
-            clockBtn.disabled = false;
-            clockBtn.innerHTML = originalText;
-          }
-        }
-      }
-    },
-    (err) => {
-      const u = getStoredUser();
-      const gid = u ? (u.guard_id || u.user_id || null) : null;
-      if (typeof logCaptureError === 'function') {
-        logCaptureError({
-          guardId: gid,
-          code: err && typeof err.code === 'number' ? err.code : null,
-          reason: err,
-          message: (err && err.message) || 'Clock-in GPS acquisition failed',
-          stage: 'clock_in_gps',
-          capturedAt: toKenyaISOString(new Date()),
-        }).catch(() => {});
-      }
-      if (clockBtn) {
-        clockBtn.disabled = false;
-        clockBtn.innerHTML = originalText;
-      }
-      let explanation = 'Could not acquire GPS position.';
-      if (err.code === 1) explanation = 'GPS location permission was denied. Please allow location access in your browser settings to verify you are within 200m of the site.';
-      else if (err.code === 2) explanation = 'GPS satellite fix unavailable. Ensure device Location/GPS is ON and step outdoors if indoors.';
-      else if (err.code === 3) explanation = 'GPS satellite request timed out. Ensure device Location/GPS is switched ON and retry.';
-
-      alert(`📍 GPS Verification Required:\n\n${explanation}\n\nGuards stationed at this site without a smartphone can be clocked in directly by their Site Super Guard.`);
-    },
-    geoOptions
-  );
+    dashboardFetchEpoch += 1;
+    lastServerClockedInState = true;
+    markLastPingRecordedMs(tappedAt.getTime());
+    markLastPingRecordedSlot(getKenyaWallClockSlotInfo(tappedAt).slotKey);
+    applyClockActionButtonState(true);
+    startLocationTrackingLoop({ captureImmediately: false });
+    alert(`✅ Shift Started Successfully!\n\nDevice GPS verified within site perimeter (Accuracy: ±${accuracy}m). Have a safe shift!`);
+    await loadDashboard({ force: true });
+  } catch (err) {
+    if (err.message && (err.message.includes('Network error') || err.message.includes('Failed to fetch'))) {
+      queueCurrentClockIn();
+      alert(`✅ Offline Shift Start Saved!\n\nTime: ${tappedDisplay}\nGPS captured (±${accuracy}m) at your current position.\nIt will automatically sync when your connection returns.`);
+    } else {
+      alert('Start shift error: ' + err.message);
+      setShiftButtonsState({ canStart: true, canEnd: false, onStart: () => handleClockIn(shiftId) });
+    }
+  }
 }
 
 async function handleClockOut() {
+  setShiftButtonsState({ canStart: false, canEnd: false, endText: '⏳ Ending shift...' });
   const tappedAt = new Date();
   const tappedAtIso = toKenyaISOString(tappedAt);
   const tappedDisplay = formatKenyaTimeLabel(tappedAt);
@@ -3378,8 +3587,9 @@ async function handleClockOut() {
     });
   }
   const queueCurrentClockOut = () => {
+    const actionId = `clk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     enqueueOfflineClockAction({
-      id: `clk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      id: actionId,
       action: 'clock_out',
       shift_id: currentShiftId || null,
       latitude: gps ? gps.latitude : null,
@@ -3388,6 +3598,18 @@ async function handleClockOut() {
       captured_at_iso: tappedAtIso,
       captured_display: tappedDisplay,
     });
+    if (typeof locationService !== 'undefined' && typeof locationService.enqueueNativeClockAction === 'function') {
+      locationService.enqueueNativeClockAction({
+        actionUuid: actionId,
+        action: 'clock_out',
+        shiftId: currentShiftId || null,
+        latitude: gps ? gps.latitude : null,
+        longitude: gps ? gps.longitude : null,
+        accuracy: gps ? gps.accuracy : null,
+        recordedAt: tappedAtIso,
+      }).catch(() => {});
+    }
+    updateCachedClockedInState(false);
     applyOfflineQueueUiState();
     updateOfflineBanner();
     stopLocationTrackingLoop();
@@ -3409,21 +3631,23 @@ async function handleClockOut() {
     const res = await apiFetch(`/attendance/clock-out?${params.toString()}`, { method: 'POST' });
     const data = await res.json();
     if (!res.ok) {
-      alert(data.detail || 'Clock-out failed');
+      setShiftButtonsState({ canStart: false, canEnd: true, onEnd: handleClockOut });
+      alert(data.detail || 'End shift failed');
       return;
     }
     dashboardFetchEpoch += 1;
     lastServerClockedInState = false;
     stopLocationTrackingLoop();
     applyClockActionButtonState(false);
-    alert(`✅ Clocked out successfully! (Hours: ${data.regular_hours} hrs, OT: ${data.overtime_hours} hrs)`);
+    alert(`✅ Shift ended successfully! (Hours: ${data.regular_hours} hrs, OT: ${data.overtime_hours} hrs)`);
     await loadDashboard({ force: true });
   } catch (err) {
     if (err.message && (err.message.includes('Network error') || err.message.includes('Failed to fetch'))) {
       queueCurrentClockOut();
-      alert(`✅ Offline Clock-Out Saved!\n\nTime: ${tappedDisplay}\nIt will automatically sync once internet connection returns.`);
+      alert(`✅ Offline End Shift Saved!\n\nTime: ${tappedDisplay}\nIt will automatically sync once internet connection returns.`);
     } else {
-      alert('Clock-out error: ' + err.message);
+      setShiftButtonsState({ canStart: false, canEnd: true, onEnd: handleClockOut });
+      alert('End shift error: ' + err.message);
     }
   }
 }

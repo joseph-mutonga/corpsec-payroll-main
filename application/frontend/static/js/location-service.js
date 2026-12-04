@@ -609,6 +609,40 @@
     };
   }
 
+  async function enqueueNativeClockAction(params) {
+    var nativeSync = getNativeSyncPlugin();
+    if (!nativeSync || typeof nativeSync.enqueueClockAction !== 'function') return null;
+    var p = params || {};
+    try {
+      var intervalMs = typeof hooks.getIntervalMs === 'function' ? hooks.getIntervalMs() : DEFAULT_INTERVAL_MS;
+      syncNativeSessionConfig(p.action === 'clock_in', intervalMs);
+      var payload = {
+        actionUuid: String(p.actionUuid || p.id || ''),
+        action: String(p.action || ''),
+        recordedAt: String(p.recordedAt || p.captured_at_iso || ''),
+      };
+      if (p.shiftId != null) payload.shiftId = Number(p.shiftId);
+      if (p.latitude != null && p.longitude != null) {
+        payload.lat = Number(p.latitude);
+        payload.lng = Number(p.longitude);
+      }
+      if (p.accuracy != null) payload.accuracy = Number(p.accuracy);
+      return await nativeSync.enqueueClockAction(payload);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function getNativePendingStatus() {
+    var nativeSync = getNativeSyncPlugin();
+    if (!nativeSync || typeof nativeSync.getPendingStatus !== 'function') return null;
+    try {
+      return await nativeSync.getPendingStatus();
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function scheduleDailyPilotReminder(options) {
     if (!isNativePlatform()) {
       return { scheduled: false, mode: 'pwa' };
@@ -658,6 +692,9 @@
     captureImmediateEvent: captureImmediateEvent,
     persistCapturedFix: persistCapturedFix,
     getNativeDiagnosticsSnapshot: getNativeDiagnosticsSnapshot,
+    enqueueNativeClockAction: enqueueNativeClockAction,
+    getNativePendingStatus: getNativePendingStatus,
+    syncNativeSessionConfig: syncNativeSessionConfig,
     scheduleDailyPilotReminder: scheduleDailyPilotReminder,
     cancelDailyPilotReminder: cancelDailyPilotReminder,
     __resetForTests: function () {

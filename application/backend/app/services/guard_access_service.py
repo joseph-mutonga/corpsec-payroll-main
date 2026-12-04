@@ -28,6 +28,7 @@ LINK_STATUS_EXPIRED = "EXPIRED"
 LINK_STATUS_REVOKED = "REVOKED"
 PERSISTENT_LINK_DAYS = 3650
 GUARD_PORTAL_TOKEN_DAYS = 90
+GUARD_TERMS_VERSION = "2026-12-03-v1"
 
 
 def _derive_token_keys() -> Tuple[bytes, bytes]:
@@ -442,8 +443,9 @@ def _complete_guard_link_session(
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
     audit_reason: Optional[str] = None,
+    accept_terms: bool = False,
 ) -> Dict[str, Any]:
-    """Activate guard account, burn single-use link, create session & return Guard Portal JWT."""
+    """Ensure guard user exists, optionally record T&C acceptance, create session & return JWT."""
     now_dt = now_eat()
     norm_guard_phone = normalize_kenyan_phone(guard.phone)
 
@@ -464,6 +466,8 @@ def _complete_guard_link_session(
                 must_change_password=False,
                 guard_id=guard.id,
                 activated_at=now_dt,
+                terms_accepted_at=now_dt if accept_terms else None,
+                terms_version=GUARD_TERMS_VERSION if accept_terms else None,
                 last_login=now_dt,
                 created_at=now_dt,
                 updated_at=now_dt,
@@ -484,6 +488,19 @@ def _complete_guard_link_session(
     user_acc.status = UserStatus.ACTIVE.value
     if not getattr(user_acc, "activated_at", None):
         user_acc.activated_at = now_dt
+    if accept_terms and not getattr(user_acc, "terms_accepted_at", None):
+        user_acc.terms_accepted_at = now_dt
+        user_acc.terms_version = GUARD_TERMS_VERSION
+        db.add(AuditLog(
+            user_id=user_acc.id,
+            user_name=user_acc.email,
+            role=UserRole.GUARD.value,
+            action="GUARD_TERMS_ACCEPTED",
+            target_entity="Guard",
+            target_id=str(guard.id),
+            reason=f"Guard {guard.employee_number} accepted Terms and Conditions ({GUARD_TERMS_VERSION}) via LNK-{link.id:05d}",
+            ip_address=ip_address,
+        ))
     user_acc.last_login = now_dt
     user_acc.updated_at = now_dt
 
@@ -539,6 +556,8 @@ def _complete_guard_link_session(
         "session_id": session.id,
         "otp_required": False,
         "must_change_password": False,
+        "terms_accepted": bool(getattr(user_acc, "terms_accepted_at", None)),
+        "terms_version": getattr(user_acc, "terms_version", None) or GUARD_TERMS_VERSION,
         "message": "Your guard account is ready. Opening CorpSec Guard Portal.",
     }
 
@@ -549,9 +568,17 @@ def direct_login_guard_with_token(
     raw_token: str,
     ip_address: Optional[str] = None,
     user_agent: Optional[str] = None,
+    accept_terms: bool = False,
 ) -> Dict[str, Any]:
-    """Activate and sign a guard straight into /portal using their personal single-use link."""
+    """Sign a guard into /portal using their personal link (requires Terms & Conditions acceptance)."""
     link, guard, user_acc = verify_guard_access_token(db, raw_token)
+    has_accepted = bool(user_acc and getattr(user_acc, "terms_accepted_at", None) is not None)
+    if not has_accepted and not accept_terms:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please read and accept the Terms and Conditions before entering the Guard Portal.",
+            headers={"X-Terms-Acceptance-Required": "true"},
+        )
     return _complete_guard_link_session(
         db,
         link=link,
@@ -561,6 +588,7 @@ def direct_login_guard_with_token(
         ip_address=ip_address,
         user_agent=user_agent,
         audit_reason=f"Guard {guard.employee_number} opened Guard Portal directly via LNK-{link.id:05d}",
+        accept_terms=accept_terms,
     )
 
 

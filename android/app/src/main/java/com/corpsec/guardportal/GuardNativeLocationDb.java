@@ -21,8 +21,9 @@ import java.util.UUID;
  */
 public class GuardNativeLocationDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "corpsec_guard_native.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
     private static final String TABLE_LOCATIONS = "pending_locations";
+    private static final String TABLE_CLOCK_ACTIONS = "pending_clock_actions";
     private static final String PREFS_NAME = "corpsec_native_sync_prefs";
 
     public static final String DEFAULT_API_ORIGIN = "https://corpsec.store";
@@ -42,6 +43,19 @@ public class GuardNativeLocationDb extends SQLiteOpenHelper {
         public Double batteryLevel;
         public String source;
         public String eventType;
+        public String recordedAt;
+        public int attempts;
+    }
+
+    public static final class ClockActionRecord {
+        public long id;
+        public String actionUuid;
+        public long guardId;
+        public String action;
+        public Long shiftId;
+        public Double latitude;
+        public Double longitude;
+        public Double accuracy;
         public String recordedAt;
         public int attempts;
     }
@@ -84,6 +98,24 @@ public class GuardNativeLocationDb extends SQLiteOpenHelper {
             ")"
         );
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_pending_loc_synced ON " + TABLE_LOCATIONS + "(synced, id)");
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS " + TABLE_CLOCK_ACTIONS + " (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "action_uuid TEXT UNIQUE NOT NULL, " +
+                "guard_id INTEGER DEFAULT 0, " +
+                "action TEXT NOT NULL, " +
+                "shift_id INTEGER, " +
+                "latitude REAL, " +
+                "longitude REAL, " +
+                "accuracy REAL, " +
+                "recorded_at TEXT NOT NULL, " +
+                "synced INTEGER DEFAULT 0, " +
+                "attempts INTEGER DEFAULT 0, " +
+                "last_error TEXT, " +
+                "created_at_ms INTEGER NOT NULL" +
+            ")"
+        );
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_pending_clk_synced ON " + TABLE_CLOCK_ACTIONS + "(synced, id)");
     }
 
     @Override
@@ -290,5 +322,123 @@ public class GuardNativeLocationDb extends SQLiteOpenHelper {
         } finally {
             db.endTransaction();
         }
+    }
+
+    public synchronized String insertClockAction(
+        long guardId,
+        String actionUuid,
+        String action,
+        Long shiftId,
+        Double latitude,
+        Double longitude,
+        Double accuracy,
+        String recordedAtIso
+    ) {
+        if (!"clock_in".equals(action) && !"clock_out".equals(action)) {
+            return null;
+        }
+        long nowMs = System.currentTimeMillis();
+        String normUuid = (actionUuid != null && !actionUuid.trim().isEmpty())
+            ? actionUuid.trim()
+            : ("clk_" + UUID.randomUUID().toString());
+        String normRecAt = (recordedAtIso != null && !recordedAtIso.trim().isEmpty())
+            ? recordedAtIso.trim()
+            : formatKenyaIso(nowMs);
+
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("action_uuid", normUuid);
+        cv.put("guard_id", guardId);
+        cv.put("action", action);
+        if (shiftId != null && shiftId > 0) cv.put("shift_id", shiftId);
+        if (latitude != null && longitude != null) {
+            cv.put("latitude", latitude);
+            cv.put("longitude", longitude);
+        }
+        if (accuracy != null && accuracy >= 0) cv.put("accuracy", accuracy);
+        cv.put("recorded_at", normRecAt);
+        cv.put("synced", 0);
+        cv.put("attempts", 0);
+        cv.put("created_at_ms", nowMs);
+        db.insertWithOnConflict(TABLE_CLOCK_ACTIONS, null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+
+        long cutoffMs = nowMs - (3L * 24L * 3600L * 1000L);
+        db.delete(TABLE_CLOCK_ACTIONS, "synced = 1 AND created_at_ms < ?", new String[]{String.valueOf(cutoffMs)});
+        return normUuid;
+    }
+
+    public synchronized int getPendingClockActionsCount() {
+        SQLiteDatabase db = getReadableDatabase();
+        try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM " + TABLE_CLOCK_ACTIONS + " WHERE synced = 0", null)) {
+            if (c.moveToFirst()) {
+                return c.getInt(0);
+            }
+        }
+        return 0;
+    }
+
+    public synchronized List<ClockActionRecord> getPendingClockActions(String actionFilter) {
+        List<ClockActionRecord> out = new ArrayList<>();
+        SQLiteDatabase db = getReadableDatabase();
+        String sql = "SELECT id, action_uuid, guard_id, action, shift_id, latitude, longitude, accuracy, recorded_at, attempts " +
+            "FROM " + TABLE_CLOCK_ACTIONS + " WHERE synced = 0";
+        String[] args = null;
+        if (actionFilter != null && !actionFilter.isEmpty()) {
+            sql += " AND action = ?";
+            args = new String[]{actionFilter};
+        }
+        sql += " ORDER BY id ASC";
+        try (Cursor c = db.rawQuery(sql, args)) {
+            while (c.moveToNext()) {
+                ClockActionRecord r = new ClockActionRecord();
+                r.id = c.getLong(0);
+                r.actionUuid = c.getString(1);
+                r.guardId = c.getLong(2);
+                r.action = c.getString(3);
+                r.shiftId = c.isNull(4) ? null : c.getLong(4);
+                r.latitude = c.isNull(5) ? null : c.getDouble(5);
+                r.longitude = c.isNull(6) ? null : c.getDouble(6);
+                r.accuracy = c.isNull(7) ? null : c.getDouble(7);
+                r.recordedAt = c.getString(8);
+                r.attempts = c.getInt(9);
+                out.add(r);
+            }
+        }
+        return out;
+    }
+
+    public synchronized void markClockActionSynced(String actionUuid) {
+        if (actionUuid == null || actionUuid.trim().isEmpty()) return;
+        SQLiteDatabase db = getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("synced", 1);
+        cv.put("last_error", (String) null);
+        db.update(TABLE_CLOCK_ACTIONS, cv, "action_uuid = ?", new String[]{actionUuid.trim()});
+        long cutoffMs = System.currentTimeMillis() - (3L * 24L * 3600L * 1000L);
+        db.delete(TABLE_CLOCK_ACTIONS, "synced = 1 AND created_at_ms < ?", new String[]{String.valueOf(cutoffMs)});
+    }
+
+    public synchronized void recordClockActionFailure(String actionUuid, String errorMsg) {
+        if (actionUuid == null || actionUuid.trim().isEmpty()) return;
+        String safeErr = errorMsg != null ? errorMsg.substring(0, Math.min(240, errorMsg.length())) : "Sync error";
+        SQLiteDatabase db = getWritableDatabase();
+        db.execSQL(
+            "UPDATE " + TABLE_CLOCK_ACTIONS + " SET attempts = attempts + 1, last_error = ? WHERE action_uuid = ?",
+            new Object[]{safeErr, actionUuid.trim()}
+        );
+    }
+
+    public synchronized List<String> getSyncedClockActionUuids() {
+        List<String> out = new ArrayList<>();
+        SQLiteDatabase db = getReadableDatabase();
+        try (Cursor c = db.rawQuery(
+            "SELECT action_uuid FROM " + TABLE_CLOCK_ACTIONS + " WHERE synced = 1 ORDER BY id DESC LIMIT 100",
+            null
+        )) {
+            while (c.moveToNext()) {
+                out.add(c.getString(0));
+            }
+        }
+        return out;
     }
 }

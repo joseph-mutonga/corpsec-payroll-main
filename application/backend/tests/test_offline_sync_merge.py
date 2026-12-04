@@ -945,14 +945,15 @@ def test_e2e_two_hours_offline_four_pings_reconnect_in_order(client, db):
 
 def test_offline_auto_sync_and_merge_frontend_hooks(client):
     portal_html = client.get("/portal").text
-    assert "native-config.js?v=20261203_v1" in portal_html
-    assert "dexie.min.js?v=20261203_v1" in portal_html
-    assert "error-reporter.js?v=20261203_v1" in portal_html
-    assert "guard-db.js?v=20261203_v1" in portal_html
-    assert "msgpack-trajectory.js?v=20261203_v1" in portal_html
-    assert "sync-engine.js?v=20261203_v1" in portal_html
-    assert "location-service.js?v=20261203_v1" in portal_html
-    assert "portal.js?v=20261203_v1" in portal_html
+    assert "native-config.js?v=20261203_v4" in portal_html
+    assert "dexie.min.js?v=20261203_v4" in portal_html
+    assert "error-reporter.js?v=20261203_v4" in portal_html
+    assert "guard-db.js?v=20261203_v4" in portal_html
+    assert "msgpack-trajectory.js?v=20261203_v4" in portal_html
+    assert "sync-engine.js?v=20261203_v4" in portal_html
+    assert "location-service.js?v=20261203_v4" in portal_html
+    assert "guard-terms.js?v=20261203_v4" in portal_html
+    assert "portal.js?v=20261203_v4" in portal_html
     assert 'id="modal-bg-permission-explain"' in portal_html
     assert 'id="modal-oem-battery-onboarding"' in portal_html
 
@@ -1041,6 +1042,10 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "GEOFENCE_ENTRY" in portal_js
     assert "GEOFENCE_EXIT" in portal_js
     assert "SUDDEN_MOVEMENT" in portal_js
+    assert "GUARD_PORTAL_REFRESH_INTERVAL_MS = 5000" in portal_js
+    assert "applyCachedOfflineShiftUiState" in portal_js
+    assert "acquireShiftTapPosition" in portal_js
+    assert "enqueueNativeClockAction" in client.get("/static/js/location-service.js").text
     assert "SHIFT_CLOCK_IN" in portal_js
     assert "SHIFT_CLOCK_OUT" in portal_js
     assert "requestPersistentStorage" in portal_js
@@ -1058,7 +1063,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "saveLocation(" in portal_js[cap_start:cap_end]
 
     guard_sw = client.get("/guard-sw.js").text
-    assert "20261203_v1" in guard_sw
+    assert "20261203_v4" in guard_sw
     assert "ignoreSearch: true" in guard_sw
     assert "importScripts('/static/js/dexie.min.js', '/static/js/error-reporter.js', '/static/js/guard-db.js', '/static/js/msgpack-trajectory.js', '/static/js/sync-engine.js')" in guard_sw
     assert "syncEngine.syncPending" in guard_sw

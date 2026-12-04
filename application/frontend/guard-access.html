@@ -7,44 +7,138 @@
   <title>Personal Guard Access Activation - CorpSec</title>
   <link rel="icon" type="image/png" href="/static/images/guard_pwa_192.png?v=20261129_v6">
   <link rel="stylesheet" href="/static/css/portal.css?v=20261129_v1">
+  <style>
+    body.ga-dark-body {
+      margin: 0;
+      min-height: 100dvh;
+      background: #0B1120;
+      color: #F8FAFC;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      box-sizing: border-box;
+    }
+    .ga-terms-card {
+      width: 100%;
+      max-width: 560px;
+      background: #111827;
+      border: 1px solid #1E293B;
+      border-radius: 16px;
+      padding: 24px 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+      box-sizing: border-box;
+    }
+    .ga-terms-notice {
+      background: #0F172A;
+      border: 1px solid #1E293B;
+      border-left: 4px solid #38BDF8;
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: #E2E8F0;
+      margin: 14px 0 16px 0;
+    }
+    .ga-terms-scroll {
+      height: 330px;
+      max-height: 46dvh;
+      overflow-y: auto;
+      background: #0B1120;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 16px 16px 8px 16px;
+      scrollbar-width: thin;
+      scrollbar-color: #64748B #0F172A;
+    }
+    .ga-terms-scroll::-webkit-scrollbar { width: 8px; }
+    .ga-terms-scroll::-webkit-scrollbar-track { background: #0F172A; border-radius: 8px; }
+    .ga-terms-scroll::-webkit-scrollbar-thumb { background: #64748B; border-radius: 8px; }
+    .ga-btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .ga-btn-decline {
+      width: 100%;
+      min-height: 46px;
+      border-radius: 10px;
+      border: 1.5px solid #EF4444;
+      background: transparent;
+      color: #F87171;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .ga-btn-decline:hover { background: rgba(239, 68, 68, 0.08); }
+    .ga-btn-accept {
+      width: 100%;
+      min-height: 46px;
+      border-radius: 10px;
+      border: 0;
+      background: #60A5FA;
+      color: #FFFFFF;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.2s ease, background 0.2s ease;
+    }
+    .ga-btn-accept:hover:not(:disabled) { background: #3B82F6; }
+    .ga-btn-accept:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+  </style>
 </head>
-<body class="portal-body">
-  <section class="login-wrapper" style="min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:18px;">
-    <div class="login-card" style="max-width:440px; width:100%;">
-      <div class="login-card-header" style="text-align:center;">
-        <span class="login-badge-pill">CorpSec Security Services</span>
-        <h2 style="margin-top:8px;">Opening Your Guard Portal</h2>
-        <p id="ga-subtitle" style="color:#64748B;">Signing you directly into your Guard Dashboard...</p>
-      </div>
-
-      <div id="ga-status-box" class="alert-banner" style="display:none; margin-bottom:14px;"></div>
-
-      <div id="ga-guard-info-card" style="display:none; background:#F8FAFC; border:1px solid #CBD5E1; border-radius:10px; padding:12px 14px; margin-bottom:16px; font-size:13px;">
-        <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-          <span style="color:#64748B;">Guard Name:</span>
-          <strong id="ga-guard-name" style="color:#0F172A;">—</strong>
-        </div>
-        <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
-          <span style="color:#64748B;">Guard Number:</span>
-          <strong id="ga-guard-number" style="font-family:monospace; color:#1D4ED8;">—</strong>
-        </div>
-        <div style="display:flex; justify-content:space-between;">
-          <span style="color:#64748B;">Assigned Site / Shift:</span>
-          <strong id="ga-guard-site" style="color:#0F172A;">—</strong>
-        </div>
-      </div>
-
-      <div id="ga-fallback-actions" style="display:none; margin-top:14px; text-align:center;">
-        <a href="/portal" class="btn-submit" style="display:inline-block; text-decoration:none; text-align:center;">
-          Go to Guard Sign-In (/portal)
-        </a>
-        <div style="font-size:12px; color:#64748B; margin-top:10px;">
-          If your access link is revoked or invalid, please ask your supervisor for your personal portal link.
-        </div>
+<body class="ga-dark-body">
+  <div class="ga-terms-card">
+    <!-- Loading / Direct Sign-In Header -->
+    <div id="ga-loading-view">
+      <div style="text-align:center;">
+        <span style="display:inline-block; background:#1E293B; color:#38BDF8; border-radius:9999px; padding:4px 12px; font-size:11px; font-weight:700; letter-spacing:0.04em; text-transform:uppercase;">CorpSec Security Services</span>
+        <h2 style="margin:12px 0 6px 0; font-size:20px; font-weight:800; color:#F8FAFC;">Opening Your Guard Portal</h2>
+        <p id="ga-subtitle" style="margin:0; font-size:13.5px; color:#94A3B8;">Verifying your personal guard link...</p>
       </div>
     </div>
-  </section>
 
-  <script src="/static/js/guard-access.js?v=20261203_v1" defer></script>
+    <!-- Terms & Conditions View (Shown on First Link Access) -->
+    <div id="ga-terms-view" style="display:none;">
+      <h2 style="margin:0 0 6px 0; font-size:22px; font-weight:800; color:#F8FAFC;">Terms and Conditions</h2>
+      <p style="margin:0; font-size:13px; color:#94A3B8; line-height:1.45;">
+        Please read to the end before accepting. You cannot enter the guard portal without accepting.
+      </p>
+
+      <div class="ga-terms-notice">
+        <strong style="color:#F8FAFC;">Notice:</strong> this system captures your <strong style="color:#F8FAFC;">live location</strong> while you are on duty.
+      </div>
+
+      <div id="ga-terms-scroll-box" class="ga-terms-scroll" aria-label="Terms and Conditions document"></div>
+
+      <div id="ga-terms-prompt" style="text-align:center; font-size:12.5px; color:#CBD5E1; margin-top:12px;">
+        Please review the Terms &amp; Conditions above, then tap <b>I Accept</b> or <b>Decline</b>.
+      </div>
+
+      <div class="ga-btn-row">
+        <button type="button" id="btn-ga-decline" class="ga-btn-decline">Decline</button>
+        <button type="button" id="btn-ga-accept" class="ga-btn-accept">I Accept</button>
+      </div>
+    </div>
+
+    <div id="ga-status-box" style="display:none; margin-top:14px; padding:10px 12px; border-radius:8px; font-size:13px;"></div>
+
+    <div id="ga-fallback-actions" style="display:none; margin-top:14px; text-align:center;">
+      <a href="/portal" style="display:inline-block; padding:11px 18px; border-radius:10px; background:#38BDF8; color:#0F172A; font-weight:800; text-decoration:none; font-size:14px;">
+        Go to Guard Sign-In (/portal)
+      </a>
+      <div style="font-size:12px; color:#94A3B8; margin-top:10px;">
+        If your access link is revoked or invalid, please ask your supervisor for your personal portal link.
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/guard-terms.js?v=20261203_v3" defer></script>
+  <script src="/static/js/guard-access.js?v=20261203_v3" defer></script>
 </body>
 </html>

@@ -249,6 +249,28 @@
     </div>
   </section>
 
+  <!-- 1C. TERMS & CONDITIONS GATE (Shown prior to entering Guard Portal when not yet accepted) -->
+  <section id="portal-terms-section" style="display:none; min-height:100dvh; background:#0B1120; color:#F8FAFC; padding:16px; align-items:center; justify-content:center; box-sizing:border-box;">
+    <div style="width:100%; max-width:560px; background:#111827; border:1px solid #1E293B; border-radius:16px; padding:24px 22px; box-shadow:0 20px 50px rgba(0,0,0,0.55); box-sizing:border-box;">
+      <h2 style="margin:0 0 6px 0; font-size:22px; font-weight:800; color:#F8FAFC;">Terms and Conditions</h2>
+      <p style="margin:0; font-size:13px; color:#94A3B8; line-height:1.45;">
+        Please read to the end before accepting. You cannot enter the guard portal without accepting.
+      </p>
+      <div style="background:#0F172A; border:1px solid #1E293B; border-left:4px solid #38BDF8; border-radius:8px; padding:12px 14px; font-size:13px; line-height:1.5; color:#E2E8F0; margin:14px 0 16px 0;">
+        <strong style="color:#F8FAFC;">Notice:</strong> this system captures your <strong style="color:#F8FAFC;">live location</strong> while you are on duty.
+      </div>
+      <div id="portal-terms-scroll-box" style="height:330px; max-height:46dvh; overflow-y:auto; background:#0B1120; border:1px solid #334155; border-radius:10px; padding:16px 16px 8px 16px;"></div>
+      <div id="portal-terms-prompt" style="text-align:center; font-size:12.5px; color:#CBD5E1; margin-top:12px;">
+        You may now accept or decline.
+      </div>
+      <div id="portal-terms-alert" style="display:none; margin-top:10px; padding:10px 12px; border-radius:8px; font-size:13px; background:rgba(239,68,68,0.14); border:1px solid #EF4444; color:#FCA5A5;"></div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px;">
+        <button type="button" id="btn-portal-terms-decline" style="width:100%; min-height:46px; border-radius:10px; border:1.5px solid #EF4444; background:transparent; color:#F87171; font-size:15px; font-weight:700; cursor:pointer;">Decline</button>
+        <button type="button" id="btn-portal-terms-accept" style="width:100%; min-height:46px; border-radius:10px; border:0; background:#60A5FA; color:#FFFFFF; font-size:15px; font-weight:700; cursor:pointer;">I Accept</button>
+      </div>
+    </div>
+  </section>
+
   <!-- 2. PORTAL HEADER (Shown when logged in — Zero CorpSec logo image) -->
 
   <header id="portal-header" class="portal-header" style="display:none;">
@@ -351,11 +373,17 @@
 
 
 
-        <!-- Clock In/Out Large Action Button -->
+        <!-- Shift Action Buttons (Start shift / End shift) -->
         <div class="clock-container">
-          <button id="btn-clock-action" class="btn-clock clock-in" disabled>
-            ⏳ Loading clock status...
-          </button>
+          <div class="shift-actions-row">
+            <button type="button" id="btn-start-shift" class="btn-shift btn-shift-start" disabled>
+              Start shift
+            </button>
+            <button type="button" id="btn-end-shift" class="btn-shift btn-shift-end" disabled>
+              End shift
+            </button>
+          </div>
+          <div id="shift-action-helper" style="font-size:11.5px; color:#64748B; margin-top:8px;"></div>
         </div>
 
         <!-- Offline GPS Queue & Sync Banner -->
@@ -1002,14 +1030,15 @@
     </div>
   </div>
 
-  <script src="/static/js/native-config.js?v=20261203_v1" defer></script>
-  <script src="/static/js/dexie.min.js?v=20261203_v1" defer></script>
-  <script src="/static/js/error-reporter.js?v=20261203_v1" defer></script>
-  <script src="/static/js/guard-db.js?v=20261203_v1" defer></script>
-  <script src="/static/js/msgpack-trajectory.js?v=20261203_v1" defer></script>
-  <script src="/static/js/sync-engine.js?v=20261203_v1" defer></script>
-  <script src="/static/js/location-service.js?v=20261203_v1" defer></script>
-  <script src="/static/js/portal.js?v=20261203_v1" defer></script>
+  <script src="/static/js/native-config.js?v=20261203_v4" defer></script>
+  <script src="/static/js/dexie.min.js?v=20261203_v4" defer></script>
+  <script src="/static/js/error-reporter.js?v=20261203_v4" defer></script>
+  <script src="/static/js/guard-db.js?v=20261203_v4" defer></script>
+  <script src="/static/js/msgpack-trajectory.js?v=20261203_v4" defer></script>
+  <script src="/static/js/sync-engine.js?v=20261203_v4" defer></script>
+  <script src="/static/js/location-service.js?v=20261203_v4" defer></script>
+  <script src="/static/js/guard-terms.js?v=20261203_v4" defer></script>
+  <script src="/static/js/portal.js?v=20261203_v4" defer></script>
 
 </body>
 

@@ -21,6 +21,7 @@ from application.backend.app.models.shift import Shift
 from application.backend.app.models.site import Site
 from application.backend.app.models.user import User, UserRole
 from application.backend.app.services.guard_access_service import (
+    GUARD_TERMS_VERSION,
     LINK_STATUS_ACTIVE,
     LINK_STATUS_PENDING,
     activate_guard_account_with_token,
@@ -42,6 +43,13 @@ router = APIRouter(tags=["Guard Personal Access Links"])
 
 class VerifyTokenPayload(BaseModel):
     token: str = Field(..., min_length=16, max_length=256)
+    accept_terms: bool = False
+
+
+class AcceptTermsPayload(BaseModel):
+    token: str = Field(..., min_length=16, max_length=256)
+    accepted: bool = True
+    terms_version: Optional[str] = None
 
 
 class ActivateAccountPayload(BaseModel):
@@ -176,7 +184,9 @@ def verify_guard_access_link_token(
         "link_reference": f"LNK-{link.id:05d}",
         "expires_at": link.expires_at.isoformat() if link.expires_at else None,
         "is_already_activated": act_state["is_activated"],
-        "requires_phone_verification": True,
+        "terms_accepted": bool(user_acc and getattr(user_acc, "terms_accepted_at", None) is not None),
+        "terms_version": GUARD_TERMS_VERSION,
+        "requires_phone_verification": False,
     }
 
 
@@ -187,7 +197,7 @@ def direct_guard_portal_login_via_link(
     payload: VerifyTokenPayload,
     db: Session = Depends(get_db),
 ):
-    """Consume single-use guard link directly and return Guard Portal JWT without verification prompts."""
+    """Sign a guard into /portal with their personal link once Terms & Conditions have been accepted."""
     ip_addr = request.client.host if request.client else None
     user_agent = request.headers.get("user-agent", "") if request.headers else None
     return direct_login_guard_with_token(
@@ -195,6 +205,31 @@ def direct_guard_portal_login_via_link(
         raw_token=payload.token,
         ip_address=ip_addr,
         user_agent=user_agent,
+        accept_terms=bool(payload.accept_terms),
+    )
+
+
+@router.post("/guard-access/accept-terms")
+@limiter.limit("15/1minute")
+def accept_guard_portal_terms_via_link(
+    request: Request,
+    payload: AcceptTermsPayload,
+    db: Session = Depends(get_db),
+):
+    """Record first-time Terms & Conditions acceptance for the personal guard link and open Guard Portal."""
+    if not payload.accepted:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You must accept the Terms and Conditions to enter the Guard Portal.",
+        )
+    ip_addr = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent", "") if request.headers else None
+    return direct_login_guard_with_token(
+        db,
+        raw_token=payload.token,
+        ip_address=ip_addr,
+        user_agent=user_agent,
+        accept_terms=True,
     )
 
 

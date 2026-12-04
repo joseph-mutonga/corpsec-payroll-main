@@ -258,6 +258,14 @@ def sync_db_schema():
                 if gal_cols_sqlite and "token_encrypted" not in gal_cols_sqlite:
                     cursor.execute("ALTER TABLE guard_access_links ADD COLUMN token_encrypted TEXT;")
 
+                cursor.execute("PRAGMA table_info(users);")
+                user_cols_sqlite = [c[1] for c in cursor.fetchall()]
+                if user_cols_sqlite:
+                    if "terms_accepted_at" not in user_cols_sqlite:
+                        cursor.execute("ALTER TABLE users ADD COLUMN terms_accepted_at DATETIME;")
+                    if "terms_version" not in user_cols_sqlite:
+                        cursor.execute("ALTER TABLE users ADD COLUMN terms_version VARCHAR(64);")
+
                 conn.commit()
                 conn.close()
             except Exception as e:
@@ -283,6 +291,18 @@ def sync_db_schema():
                         db_conn.commit()
                     except Exception as ae:
                         print(f"Notice adding column activated_at to users: {ae}")
+                if "terms_accepted_at" not in existing_user_cols:
+                    try:
+                        db_conn.execute(text("ALTER TABLE users ADD COLUMN terms_accepted_at DATETIME NULL;"))
+                        db_conn.commit()
+                    except Exception as te:
+                        print(f"Notice adding column terms_accepted_at to users: {te}")
+                if "terms_version" not in existing_user_cols:
+                    try:
+                        db_conn.execute(text("ALTER TABLE users ADD COLUMN terms_version VARCHAR(64) NULL;"))
+                        db_conn.commit()
+                    except Exception as tve:
+                        print(f"Notice adding column terms_version to users: {tve}")
 
         if "payroll_records" in existing_tables:
             existing_cols = [c["name"] for c in insp.get_columns("payroll_records")]

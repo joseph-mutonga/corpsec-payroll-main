@@ -22,6 +22,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,7 +61,8 @@ public class GuardLocationSyncWorker extends Worker {
     public static void ensurePeriodicSync(Context context, boolean enable) {
         try {
             WorkManager wm = WorkManager.getInstance(context.getApplicationContext());
-            if (!enable && GuardNativeLocationDb.getInstance(context).getPendingCount() == 0) {
+            GuardNativeLocationDb db = GuardNativeLocationDb.getInstance(context);
+            if (!enable && db.getPendingCount() == 0 && db.getPendingClockActionsCount() == 0) {
                 wm.cancelUniqueWork(PERIODIC_UPLOAD_WORK);
                 return;
             }
@@ -83,12 +85,63 @@ public class GuardLocationSyncWorker extends Worker {
         } catch (Exception ignored) {}
     }
 
+    private int uploadClockActionGroup(
+        GuardNativeLocationDb db,
+        String origin,
+        String token,
+        String actionFilter
+    ) {
+        List<GuardNativeLocationDb.ClockActionRecord> items = db.getPendingClockActions(actionFilter);
+        for (GuardNativeLocationDb.ClockActionRecord rec : items) {
+            HttpURLConnection conn = null;
+            try {
+                String path = "clock_in".equals(rec.action) ? "/api/v1/attendance/clock-in" : "/api/v1/attendance/clock-out";
+                StringBuilder qs = new StringBuilder("offline_queued=true");
+                if (rec.latitude != null && rec.longitude != null) {
+                    qs.append("&latitude=").append(URLEncoder.encode(String.valueOf(rec.latitude), "UTF-8"));
+                    qs.append("&longitude=").append(URLEncoder.encode(String.valueOf(rec.longitude), "UTF-8"));
+                }
+                if (rec.accuracy != null) {
+                    qs.append("&accuracy=").append(URLEncoder.encode(String.valueOf(rec.accuracy), "UTF-8"));
+                }
+                if (rec.shiftId != null && rec.shiftId > 0) {
+                    qs.append("&shift_id=").append(URLEncoder.encode(String.valueOf(rec.shiftId), "UTF-8"));
+                }
+                if (rec.recordedAt != null && !rec.recordedAt.isEmpty()) {
+                    qs.append("&recorded_at=").append(URLEncoder.encode(rec.recordedAt, "UTF-8"));
+                }
+                URL url = new URL(origin + path + "?" + qs);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+                int code = conn.getResponseCode();
+                if ((code >= 200 && code < 300) || code == 400 || code == 409 || code == 422) {
+                    db.markClockActionSynced(rec.actionUuid);
+                } else if (code == 401 || code == 403) {
+                    db.recordClockActionFailure(rec.actionUuid, "Auth HTTP " + code);
+                    return -1;
+                } else {
+                    db.recordClockActionFailure(rec.actionUuid, "HTTP " + code);
+                    return 1;
+                }
+            } catch (Exception ex) {
+                db.recordClockActionFailure(rec.actionUuid, ex.getClass().getSimpleName() + ": " + ex.getMessage());
+                return 1;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return 0;
+    }
+
     @NonNull
     @Override
     public Result doWork() {
         Context ctx = getApplicationContext();
         GuardNativeLocationDb db = GuardNativeLocationDb.getInstance(ctx);
-        if (db.getPendingCount() == 0) {
+        if (db.getPendingClockActionsCount() == 0 && db.getPendingCount() == 0) {
             return Result.success();
         }
 
@@ -97,11 +150,19 @@ public class GuardLocationSyncWorker extends Worker {
             return Result.retry();
         }
         String origin = GuardNativeLocationDb.getApiOrigin(ctx);
+
+        int inStatus = uploadClockActionGroup(db, origin, token, "clock_in");
+        if (inStatus < 0) return Result.failure();
+        if (inStatus > 0) return Result.retry();
+
         String endpointUrl = origin + "/api/locations/batch";
 
         while (true) {
             List<GuardNativeLocationDb.LocationRecord> batch = db.getPendingBatch(100);
             if (batch.isEmpty()) {
+                int outStatus = uploadClockActionGroup(db, origin, token, "clock_out");
+                if (outStatus < 0) return Result.failure();
+                if (outStatus > 0) return Result.retry();
                 return Result.success();
             }
 

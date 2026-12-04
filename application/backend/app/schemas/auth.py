@@ -61,6 +61,7 @@ class Token(BaseModel):
     session_id: Optional[int] = None
     otp_required: bool = False
     must_change_password: bool = False
+    terms_accepted: Optional[bool] = None
     message: Optional[str] = None
 
 

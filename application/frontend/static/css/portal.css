@@ -324,10 +324,73 @@ body.portal-logged-in .install-app-banner {
   color: #991B1B;
 }
 
-/* Clock In / Out Large Button Container */
+/* Start Shift / End Shift Side-by-Side Action Buttons */
 .clock-container {
   text-align: center;
-  padding: 12px 0;
+  padding: 10px 0 4px 0;
+}
+
+.shift-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.btn-shift {
+  width: 100%;
+  min-height: 48px;
+  padding: 13px 14px;
+  font-size: 15px;
+  font-weight: 800;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: transform 0.14s ease, background-color 0.2s ease, opacity 0.2s ease, border-color 0.2s ease;
+}
+
+.btn-shift:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-shift-start {
+  background-color: #60A5FA;
+  color: #FFFFFF;
+  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.28);
+}
+
+.btn-shift-start:hover:not(:disabled) {
+  background-color: #3B82F6;
+}
+
+.btn-shift-start:disabled {
+  background-color: #334155;
+  color: #94A3B8;
+  border-color: #475569;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.btn-shift-end {
+  background-color: #EF4444;
+  color: #FFFFFF;
+  box-shadow: 0 4px 14px rgba(239, 68, 68, 0.28);
+}
+
+.btn-shift-end:hover:not(:disabled) {
+  background-color: #DC2626;
+}
+
+.btn-shift-end:disabled {
+  background-color: #334155;
+  color: #94A3B8;
+  border-color: #475569;
+  box-shadow: none;
+  cursor: not-allowed;
 }
 
 .btn-clock {

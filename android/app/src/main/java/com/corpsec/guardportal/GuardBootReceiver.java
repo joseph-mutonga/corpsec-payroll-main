@@ -12,11 +12,15 @@ public class GuardBootReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (intent == null || intent.getAction() == null) return;
         Context appCtx = context.getApplicationContext();
-        if (GuardNativeLocationDb.isShiftActive(appCtx)) {
-            GuardLocationCaptureReceiver.scheduleNext(appCtx, GuardNativeLocationDb.getIntervalMs(appCtx));
+        GuardNativeLocationDb db = GuardNativeLocationDb.getInstance(appCtx);
+        boolean hasPending = db.getPendingCount() > 0 || db.getPendingClockActionsCount() > 0;
+        if (GuardNativeLocationDb.isShiftActive(appCtx) || hasPending) {
+            if (GuardNativeLocationDb.isShiftActive(appCtx)) {
+                GuardLocationCaptureReceiver.scheduleNext(appCtx, GuardNativeLocationDb.getIntervalMs(appCtx));
+            }
             GuardLocationSyncWorker.ensurePeriodicSync(appCtx, true);
         }
-        if (GuardNativeLocationDb.getInstance(appCtx).getPendingCount() > 0) {
+        if (hasPending) {
             GuardLocationSyncWorker.enqueueImmediateUpload(appCtx);
         }
     }

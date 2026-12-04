@@ -164,37 +164,60 @@ def test_full_guard_access_links_lifecycle_and_security(client, db: Session):
     assert sms_msg is not None
     assert tok_after_sms not in sms_msg.message_text
 
-    # 5. Guard access page & verify-token
+    # 5. Guard access page & verify-token + First-Time Terms & Conditions Gate
     page = client.get(f"/guard-access/{tok_after_sms}")
     assert page.status_code == 200
     assert "Personal Guard Access Activation" in page.text
+    assert "Terms and Conditions" in page.text
+    assert "live location" in page.text
+    assert "btn-ga-decline" in page.text
+    assert "btn-ga-accept" in page.text
+    assert "guard-terms.js" in page.text
     assert page.headers.get("referrer-policy") == "no-referrer"
+
+    terms_js = client.get("/static/js/guard-terms.js").text
+    assert "START SHIFT" in terms_js.upper()
+    assert "END SHIFT" in terms_js.upper()
+    assert "live" in terms_js.lower() and "duty" in terms_js.lower()
 
     ver_ok = client.post("/api/v1/guard-access/verify-token", json={"token": tok_after_sms})
     assert ver_ok.status_code == 200
     assert ver_ok.json()["guard_name"] == "John Kamau"
     assert ver_ok.json()["employee_number"] == "GA-001"
+    assert ver_ok.json()["terms_accepted"] is False
     assert "national_id" not in ver_ok.json()
     assert "basic_salary" not in ver_ok.json()
 
-    # 6. Guard opens direct-login with personal link -> signs straight into Guard A's account ONLY
-    direct_ok = client.post("/api/v1/guard-access/direct-login", json={"token": tok_1})
+    # Before accepting Terms & Conditions: direct-login is blocked and declining stays blocked
+    blocked_login = client.post("/api/v1/guard-access/direct-login", json={"token": tok_1})
+    assert blocked_login.status_code == 403
+    assert blocked_login.headers.get("X-Terms-Acceptance-Required") == "true"
+
+    decline_res = client.post("/api/v1/guard-access/accept-terms", json={"token": tok_1, "accepted": False})
+    assert decline_res.status_code == 400
+
+    # 6. Guard clicks "I Accept" -> records acceptance and enters Guard A's account ONLY
+    direct_ok = client.post("/api/v1/guard-access/accept-terms", json={"token": tok_1, "accepted": True})
     assert direct_ok.status_code == 200, direct_ok.text
     g1_jwt = direct_ok.json()["access_token"]
     assert direct_ok.json()["role"] == UserRole.GUARD.value
     assert direct_ok.json()["guard_id"] == g1_data["id"]
     assert direct_ok.json()["employee_number"] == "GA-001"
     assert direct_ok.json()["must_change_password"] is False
+    assert direct_ok.json()["terms_accepted"] is True
     g1_headers = {"Authorization": f"Bearer {g1_jwt}"}
 
-    # 7. Same personal link works repeatedly across sessions without regeneration or expiry
+    # 7. Returning visit: verify-token shows terms_accepted=True & same link opens portal directly without re-prompting
+    ver_after = client.post("/api/v1/guard-access/verify-token", json={"token": tok_1})
+    assert ver_after.status_code == 200
+    assert ver_after.json()["terms_accepted"] is True
     reuse_res = client.post("/api/v1/guard-access/direct-login", json={"token": tok_1})
     assert reuse_res.status_code == 200, reuse_res.text
     assert reuse_res.json()["guard_id"] == g1_data["id"]
     assert reuse_res.json()["must_change_password"] is False
 
-    # Guard B link signs in ONLY to Guard B (strict single-guard isolation)
-    g2_direct = client.post("/api/v1/guard-access/direct-login", json={"token": tok_2})
+    # Guard B link signs in ONLY to Guard B after accepting terms (strict single-guard isolation)
+    g2_direct = client.post("/api/v1/guard-access/accept-terms", json={"token": tok_2, "accepted": True})
     assert g2_direct.status_code == 200
     assert g2_direct.json()["guard_id"] == g2_data["id"]
     assert g2_direct.json()["guard_id"] != g1_data["id"]
@@ -309,15 +332,25 @@ def test_direct_guard_access_link_goes_straight_to_portal_without_verification(c
     assert page.status_code == 200
     assert 'id="ga-activation-form"' not in page.text
     assert "guard-access.js" in page.text
+    assert "guard-terms.js" in page.text
 
-    # Single-use direct-login endpoint issues JWT immediately without phone or password input
-    direct_res = client.post("/api/v1/guard-access/direct-login", json={"token": tok})
+    # Before accepting terms, direct-login blocks cleanly; accept-terms grants JWT immediately
+    assert client.post("/api/v1/guard-access/direct-login", json={"token": tok}).status_code == 403
+    direct_res = client.post("/api/v1/guard-access/accept-terms", json={"token": tok, "accepted": True})
     assert direct_res.status_code == 200, direct_res.text
     d_body = direct_res.json()
     assert d_body["access_token"]
     assert d_body["role"] == UserRole.GUARD.value
     assert d_body["guard_id"] == g_data["id"]
     assert d_body["must_change_password"] is False
+    assert d_body["terms_accepted"] is True
+
+    # Verify Start shift / End shift buttons present on /portal
+    portal_html = client.get("/portal").text
+    assert 'id="btn-start-shift"' in portal_html
+    assert 'id="btn-end-shift"' in portal_html
+    assert "Start shift" in portal_html
+    assert "End shift" in portal_html
 
     # Token gives immediate access to Guard Portal endpoints
     dash = client.get("/api/v1/guard-portal/dashboard", headers={"Authorization": f"Bearer {d_body['access_token']}"})

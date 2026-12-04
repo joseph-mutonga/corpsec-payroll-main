@@ -503,7 +503,8 @@ def guard_login(
         email=user.email,
         full_name=user_name,
         session_id=user_session.id,
-        must_change_password=False
+        must_change_password=False,
+        terms_accepted=bool(getattr(user, "terms_accepted_at", None) is not None),
     )
 
 
@@ -820,6 +821,36 @@ def refresh_guard_token(
         "user_id": current_user.id,
         "guard_id": current_user.guard_id,
         "must_change_password": False,
+        "terms_accepted": bool(getattr(current_user, "terms_accepted_at", None) is not None),
+    }
+
+
+@router.post("/accept-terms")
+def accept_guard_terms_authenticated(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Record Terms & Conditions acceptance for an already-signed-in guard account."""
+    if not getattr(current_user, "terms_accepted_at", None):
+        current_user.terms_accepted_at = now_eat()
+        current_user.terms_version = "2026-12-03-v1"
+        db.add(AuditLog(
+            user_id=current_user.id,
+            user_name=current_user.email,
+            role=current_user.role,
+            action="GUARD_TERMS_ACCEPTED",
+            target_entity="User",
+            target_id=str(current_user.id),
+            reason=f"Accepted Terms & Conditions ({current_user.terms_version})",
+            ip_address=request.client.host if request.client else None,
+        ))
+        db.commit()
+    return {
+        "status": "ACCEPTED",
+        "terms_accepted": True,
+        "terms_accepted_at": current_user.terms_accepted_at.isoformat() if current_user.terms_accepted_at else None,
+        "terms_version": current_user.terms_version,
     }
 
 
