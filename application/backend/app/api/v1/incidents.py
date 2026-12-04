@@ -11,7 +11,7 @@ from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
 from application.backend.app.models.incident import Incident
 from application.backend.app.models.audit import AuditLog
-from application.backend.app.api.deps import require_admin, require_admin_or_supervisor, get_current_user
+from application.backend.app.api.deps import require_admin, require_admin_or_supervisor, get_current_user, is_supervisor_role
 
 router = APIRouter()
 
@@ -60,7 +60,7 @@ def list_admin_incidents(
     """List all reported incidents with guard and site names for Admin & Supervisor dashboard."""
     query = db.query(Incident)
 
-    if admin_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(admin_user.role):
         sup_site_ids = [s.id for s in db.query(Site.id).filter(Site.supervisor_id == admin_user.id).all()]
         filters = [Guard.supervisor_id == admin_user.id]
         if sup_site_ids:
@@ -124,7 +124,7 @@ def create_admin_incident(
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Specified guard not found.")
 
-    if admin_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(admin_user.role):
         is_sup = guard.supervisor_id == admin_user.id or (guard.site and guard.site.supervisor_id == admin_user.id)
         if not is_sup:
             raise HTTPException(
@@ -206,7 +206,7 @@ def get_incident_detail(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident record not found.")
 
     guard = db.query(Guard).filter(Guard.id == inc.guard_id).first()
-    if admin_user.role == UserRole.SUPERVISOR.value and guard:
+    if is_supervisor_role(admin_user.role) and guard:
         is_sup = guard.supervisor_id == admin_user.id or (guard.site and guard.site.supervisor_id == admin_user.id)
         if not is_sup:
             raise HTTPException(
@@ -246,7 +246,7 @@ def update_incident_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident record not found.")
 
     guard = db.query(Guard).filter(Guard.id == inc.guard_id).first()
-    if admin_user.role == UserRole.SUPERVISOR.value and guard:
+    if is_supervisor_role(admin_user.role) and guard:
         is_sup = guard.supervisor_id == admin_user.id or (guard.site and guard.site.supervisor_id == admin_user.id)
         if not is_sup:
             raise HTTPException(

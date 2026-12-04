@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from application.backend.app.api.deps import (
     get_db, require_admin, require_guard, get_current_user,
-    require_admin_or_supervisor
+    require_admin_or_supervisor, is_supervisor_role
 )
 from application.backend.app.core.security import decode_access_token
 from application.backend.app.core.timezone import EAT_TZ, now_eat, today_eat, to_eat_naive
@@ -717,7 +717,7 @@ def manual_log_attendance(
     check_period_not_locked(db, payload.shift_date)
 
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         if not is_guard_under_supervisor(db, payload.guard_id, current_user.id, payload.site_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -737,7 +737,7 @@ def manual_log_attendance(
         guard = db.query(Guard).filter(Guard.id == payload.guard_id).first()
         site_id = guard.primary_site_id if guard and guard.primary_site_id else 1
 
-    actor_label = "Supervisor" if role_upper == UserRole.SUPERVISOR.value else "Admin"
+    actor_label = "Supervisor" if is_supervisor_role(role_upper) else "Admin"
     user_name_display = current_user.full_name or current_user.email
     notes_val = f"Logged by {actor_label} ({user_name_display}): {payload.notes}" if payload.notes else f"Logged by {actor_label} ({user_name_display})"
 
@@ -793,7 +793,7 @@ def get_attendance_anomalies(
     """Pre-payroll anomaly scanner matching Screen 9."""
     role_upper = (current_user.role or "").upper()
     guard_ids = None
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         sup_site_ids = [s[0] for s in db.query(Site.id).filter(Site.supervisor_id == current_user.id).all()]
         guard_ids = [g[0] for g in db.query(Guard.id).filter(
             (Guard.supervisor_id == current_user.id) | (Guard.primary_site_id.in_(sup_site_ids))
@@ -979,7 +979,7 @@ def list_attendance_notifications(
         query = query.filter(SystemNotification.is_read.is_(False))
 
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         query = query.filter(SystemNotification.notification_type != "HABITUAL_LATENESS")
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if assigned_gids:
@@ -1001,7 +1001,7 @@ def mark_all_attendance_notifications_read(
     """Mark visible notifications as read for Admin, HR, or Supervisor."""
     query = db.query(SystemNotification).filter(SystemNotification.is_read.is_(False))
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         query = query.filter(SystemNotification.notification_type != "HABITUAL_LATENESS")
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if assigned_gids:
@@ -1269,7 +1269,7 @@ def list_guard_location_logs(
         joinedload(GuardLocationLog.site),
     )
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if not assigned_gids:
             return []
@@ -1312,7 +1312,7 @@ def get_tracking_data_completeness(
         joinedload(Attendance.shift),
     ).filter(Attendance.actual_clock_in.isnot(None))
 
-    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if not assigned_gids:
             return []
@@ -1415,7 +1415,7 @@ def get_tracking_pilot_summary(
             Attendance.shift_date <= eff_end,
         )
     )
-    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if not assigned_gids:
             return {
@@ -1855,7 +1855,7 @@ def get_geofence_audit_queue(
         joinedload(GuardLocationLog.attendance).joinedload(Attendance.shift),
     )
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if not assigned_gids:
             return []
@@ -2082,7 +2082,7 @@ def decide_geofence_audit(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Decision must be APPROVED or FLAGGED.")
 
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         if not is_guard_under_supervisor(db, payload.guard_id, current_user.id):
             raise HTTPException(status_code=403, detail="Not authorized to audit this guard.")
 
@@ -2141,7 +2141,7 @@ def correct_attendance_record(
     check_period_not_locked(db, att.shift_date)
 
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         if not is_guard_under_supervisor(db, att.guard_id, current_user.id, att.site_id):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -2152,7 +2152,7 @@ def correct_attendance_record(
     att.actual_clock_out = payload.actual_clock_out
     att.status = payload.status
 
-    actor_label = "Supervisor" if role_upper == UserRole.SUPERVISOR.value else "Admin"
+    actor_label = "Supervisor" if is_supervisor_role(role_upper) else "Admin"
     user_name_display = current_user.full_name or current_user.email
     att.notes = f"Corrected by {actor_label} ({user_name_display}): {payload.reason}"
 
@@ -2214,7 +2214,7 @@ def list_attendance_records(
 
     if current_user.role == UserRole.GUARD.value:
         query = query.filter(Attendance.guard_id == current_user.guard_id)
-    elif current_user.role == UserRole.SUPERVISOR.value:
+    elif is_supervisor_role(current_user.role):
         sup_site_ids = [s[0] for s in db.query(Site.id).filter(Site.supervisor_id == current_user.id).all()]
         assigned_guard_ids = [g[0] for g in db.query(Guard.id).filter(
             (Guard.supervisor_id == current_user.id) | (Guard.primary_site_id.in_(sup_site_ids))
@@ -2268,7 +2268,7 @@ def list_attendance_records(
 
 def _resolve_super_guard(db: Session, current_user: User):
     """Helper to verify caller is a Super Guard and get their assigned site."""
-    if current_user.role in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.OPERATIONAL_MANAGER.value]:
+    if current_user.role in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.EXPENSE_ADMIN.value, UserRole.OPERATIONAL_MANAGER.value]:
         first_site = db.query(Site).first()
         acting_guard = db.query(Guard).first()
         return (acting_guard, first_site)
@@ -2367,7 +2367,7 @@ def super_guard_mandate_clock_in(
     if not target_guard:
         raise HTTPException(status_code=404, detail="Guard not found")
 
-    if site and target_guard.primary_site_id != site.id and current_user.role not in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.OPERATIONAL_MANAGER.value]:
+    if site and target_guard.primary_site_id != site.id and current_user.role not in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.EXPENSE_ADMIN.value, UserRole.OPERATIONAL_MANAGER.value]:
         raise HTTPException(
             status_code=403,
             detail=f"Guard '{target_guard.full_name}' is stationed at another site. You only have mandate for {site.site_name}."
@@ -2470,7 +2470,7 @@ def super_guard_mandate_clock_out(
     if not target_guard:
         raise HTTPException(status_code=404, detail="Guard not found")
 
-    if site and target_guard.primary_site_id != site.id and current_user.role not in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.OPERATIONAL_MANAGER.value]:
+    if site and target_guard.primary_site_id != site.id and current_user.role not in [UserRole.ADMIN.value, UserRole.SUPERVISOR.value, UserRole.EXPENSE_ADMIN.value, UserRole.OPERATIONAL_MANAGER.value]:
         raise HTTPException(
             status_code=403,
             detail=f"Guard '{target_guard.full_name}' is stationed at another site. You only have mandate for {site.site_name}."
@@ -2875,7 +2875,7 @@ def list_failed_location_syncs(
     """Admin/HR/Supervisor Failed Sync queue showing guard location records skipped after >5 retries."""
     query = db.query(FailedLocationSync).options(joinedload(FailedLocationSync.guard))
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if not assigned_gids:
             return []
@@ -2918,7 +2918,7 @@ def resolve_failed_location_sync(
     if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Failed sync record not found")
 
-    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         assigned_gids = _get_supervisor_guard_ids(db, current_user.id)
         if row.guard_id not in assigned_gids:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Guard is outside your supervision scope")
@@ -2950,7 +2950,7 @@ def check_silent_active_guards(
     """Evaluate active clocked-in shifts with zero GPS pings beyond silence_minutes (default 90m)."""
     alerts = monitor_silent_active_shifts(db, silence_minutes=silence_minutes)
     role_upper = (current_user.role or "").upper()
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         allowed_ids = set(_get_supervisor_guard_ids(db, current_user.id))
         alerts = [a for a in alerts if a["guard_id"] in allowed_ids]
     return {
@@ -3053,7 +3053,7 @@ def list_client_error_reports(
 ):
     """List recent guard PWA telemetry errors (sync failures, capture errors, unhandled exceptions)."""
     query = db.query(ClientErrorReport).options(joinedload(ClientErrorReport.guard))
-    if (current_user.role or "").upper() == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         allowed_gids = _get_supervisor_guard_ids(db, current_user.id)
         if not allowed_gids:
             return []

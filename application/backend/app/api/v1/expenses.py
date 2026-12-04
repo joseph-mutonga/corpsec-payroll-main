@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, extract
 
-from application.backend.app.api.deps import get_db, require_admin_or_hr
+from application.backend.app.api.deps import get_db, require_expenses_access
 from application.backend.app.models.user import User
 from application.backend.app.models.expense import Expense, PettyCashTransaction
 from application.backend.app.models.audit import AuditLog
@@ -68,7 +68,7 @@ def list_expenses(
     month: Optional[str] = Query(None),  # YYYY-MM, 'this_month', 'last_month'
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """List firm and shop operational expenses with optional filtering."""
     query = db.query(Expense)
@@ -134,7 +134,7 @@ def list_expenses(
 def record_expense(
     payload: ExpenseCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Record a firm expense or petty cash payout."""
     exp_date = payload.expense_date or datetime.date.today()
@@ -227,7 +227,7 @@ def record_expense(
 def get_expenses_summary(
     month: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Summary KPI metrics for firm expenses, petty cash, and recurring commitments with month inspection."""
     today = datetime.date.today()
@@ -373,7 +373,7 @@ def get_expenses_summary(
 @router.get("/petty-cash")
 def list_petty_cash_transactions(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Get petty cash transactions ledger and current float balance."""
     txs = db.query(PettyCashTransaction).order_by(PettyCashTransaction.id.desc()).all()
@@ -403,7 +403,7 @@ def list_petty_cash_transactions(
 def top_up_petty_cash(
     payload: PettyCashTopUpRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Top up / replenish the petty cash float."""
     tx_date = payload.transaction_date or datetime.date.today()
@@ -481,7 +481,7 @@ def _advance_due_date(base_date: datetime.date, interval: str) -> datetime.date:
 @router.get("/recurring")
 def list_recurring_expenditures(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """List recurring expenditures with payment tracking, payee details, and due dates."""
     items = db.query(Expense).filter(Expense.is_recurring == True).order_by(Expense.next_due_date.asc()).all()
@@ -542,7 +542,7 @@ def list_recurring_expenditures(
 def create_recurring_expenditure(
     payload: RecurringExpenseCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Add a new recurrent expenditure obligation."""
     interval = (payload.recurrence_interval or "MONTHLY").upper()
@@ -590,7 +590,7 @@ def create_recurring_expenditure(
 def get_recurring_expenditure_detail(
     recurring_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Get full details and payment audit history for a recurrent expenditure."""
     r = db.query(Expense).filter(Expense.id == recurring_id, Expense.is_recurring == True).first()
@@ -652,7 +652,7 @@ def update_recurring_expenditure(
     recurring_id: int,
     payload: RecurringExpenseUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Edit recurrent expenditure obligation (Admin/HR only)."""
     r = db.query(Expense).filter(Expense.id == recurring_id, Expense.is_recurring == True).first()
@@ -707,7 +707,7 @@ def record_recurring_payment(
     recurring_id: int,
     payload: RecordRecurringPaymentRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Record that a recurring expenditure was paid, identify when paid and to whom, and advance due date."""
     r = db.query(Expense).filter(Expense.id == recurring_id, Expense.is_recurring == True).first()
@@ -802,7 +802,7 @@ def record_recurring_payment(
 def delete_recurring_expenditure(
     recurring_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Remove a recurrent expenditure obligation (Admin/HR only)."""
     r = db.query(Expense).filter(Expense.id == recurring_id, Expense.is_recurring == True).first()
@@ -829,7 +829,7 @@ def delete_recurring_expenditure(
 def delete_expense(
     expense_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin_or_hr)
+    current_user: User = Depends(require_expenses_access)
 ):
     """Delete an expense record."""
     exp = db.query(Expense).filter(Expense.id == expense_id).first()

@@ -287,6 +287,7 @@ def list_call_center_agents(
         User.role.in_([
             UserRole.ADMIN.value,
             UserRole.OPERATIONAL_MANAGER.value,
+            UserRole.EXPENSE_ADMIN.value,
             UserRole.SUPERVISOR.value,
             UserRole.STAFF.value,
             UserRole.HR.value,

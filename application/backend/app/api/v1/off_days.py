@@ -3,7 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from application.backend.app.api.deps import get_db, require_admin, require_admin_or_supervisor, require_operations_access, get_current_user
+from application.backend.app.api.deps import get_db, require_admin, require_admin_or_supervisor, require_operations_access, get_current_user, is_supervisor_role
 from pydantic import BaseModel
 from application.backend.app.models.off_day import OffDayAllowance, OffDayRequest, RelieverAssignment, GuardOffDaySchedule
 from application.backend.app.models.attendance import Attendance
@@ -196,7 +196,7 @@ def list_off_day_requests(
     query = db.query(OffDayRequest)
     if current_user.role == "GUARD":
         query = query.filter(OffDayRequest.guard_id == current_user.guard_id)
-    elif current_user.role == "SUPERVISOR":
+    elif is_supervisor_role(current_user.role):
         assigned_guard_ids = db.query(Guard.id).filter(Guard.supervisor_id == current_user.id).subquery()
         query = query.filter(OffDayRequest.guard_id.in_(assigned_guard_ids))
     elif guard_id:
@@ -225,7 +225,7 @@ def approve_off_day_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Off-day request not found")
 
     guard = db.query(Guard).filter(Guard.id == req.guard_id).first()
-    if admin.role == "SUPERVISOR" and guard and guard.supervisor_id != admin.id:
+    if is_supervisor_role(admin.role) and guard and guard.supervisor_id != admin.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: This guard is not assigned to you."
@@ -319,7 +319,7 @@ def reject_off_day_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Off-day request not found")
 
     guard = db.query(Guard).filter(Guard.id == req.guard_id).first()
-    if admin.role == "SUPERVISOR" and guard and guard.supervisor_id != admin.id:
+    if is_supervisor_role(admin.role) and guard and guard.supervisor_id != admin.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: This guard is not assigned to you."
@@ -469,7 +469,7 @@ def cancel_off_day_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Off-day request not found")
 
     guard = db.query(Guard).filter(Guard.id == req.guard_id).first()
-    if (admin.role or "").strip().upper() == "SUPERVISOR" and guard and guard.supervisor_id != admin.id:
+    if is_supervisor_role(admin.role) and guard and guard.supervisor_id != admin.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: This guard is not assigned to you.")
 
     if req.status == "CANCELLED":
@@ -520,7 +520,7 @@ def list_scheduled_off_days(
 ):
     """List supervisor-scheduled rest days so Admin/HR/OpMgr/Supervisor can inspect or cancel any off date."""
     query = db.query(GuardOffDaySchedule)
-    if (current_user.role or "").strip().upper() == "SUPERVISOR":
+    if is_supervisor_role(current_user.role):
         sup_guard_ids = [g[0] for g in db.query(Guard.id).filter(Guard.supervisor_id == current_user.id).all()]
         if not sup_guard_ids:
             return []
@@ -569,7 +569,7 @@ def cancel_scheduled_off_day(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scheduled off-day not found")
 
     guard = db.query(Guard).filter(Guard.id == sched.guard_id).first()
-    if (current_user.role or "").strip().upper() == "SUPERVISOR" and guard and guard.supervisor_id != current_user.id:
+    if is_supervisor_role(current_user.role) and guard and guard.supervisor_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: This guard is not assigned to you.")
 
     off_d = sched.off_date

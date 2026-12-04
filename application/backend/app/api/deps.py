@@ -95,8 +95,19 @@ def is_operational_manager_role(role: Optional[str]) -> bool:
     return (role or "").strip().upper() in (UserRole.OPERATIONAL_MANAGER.value, "OPERATIONAL MANAGER")
 
 
+def is_expense_admin_role(role: Optional[str]) -> bool:
+    return (role or "").strip().upper() in (
+        UserRole.EXPENSE_ADMIN.value,
+        "EXPENSE ADMIN",
+        "EXPENSES ADMIN",
+        "EXPENSE ADMINISTRATOR",
+        "EXPENSES ADMINISTRATOR",
+    )
+
+
 def is_supervisor_role(role: Optional[str]) -> bool:
-    return (role or "").strip().upper() == UserRole.SUPERVISOR.value
+    r = (role or "").strip().upper()
+    return r == UserRole.SUPERVISOR.value or is_expense_admin_role(r)
 
 
 def is_financial_authorized_role(role: Optional[str]) -> bool:
@@ -135,7 +146,7 @@ def require_guard(current_user: User = Depends(get_current_user)) -> User:
 
 def require_supervisor(current_user: User = Depends(get_current_user)) -> User:
     role_val = (current_user.role or "").upper()
-    if role_val not in [UserRole.SUPERVISOR.value, UserRole.ADMIN.value]:
+    if role_val not in [UserRole.SUPERVISOR.value, UserRole.EXPENSE_ADMIN.value, UserRole.ADMIN.value]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Supervisor or Admin role required."
@@ -169,13 +180,38 @@ def require_admin_or_supervisor(current_user: User = Depends(get_current_user)) 
         UserRole.HR.value,
         UserRole.OPERATIONAL_MANAGER.value,
         "OPERATIONAL MANAGER",
+        UserRole.EXPENSE_ADMIN.value,
+        "EXPENSE ADMIN",
+        "EXPENSE ADMINISTRATOR",
         UserRole.SUPERVISOR.value,
         "SYSTEM ADMIN",
         "SUPER ADMIN",
     ]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin, HR, Operational Manager or Supervisor privileges required."
+            detail="Admin, HR, Operational Manager, Expense Administrator or Supervisor privileges required."
+        )
+    return current_user
+
+
+def require_expenses_access(current_user: User = Depends(get_current_user)) -> User:
+    """Authorize System Admin, HR, and Expense Administrator to record and manage company expenses."""
+    role_val = (current_user.role or "").strip().upper()
+    if role_val not in [
+        UserRole.ADMIN.value,
+        UserRole.HR.value,
+        UserRole.EXPENSE_ADMIN.value,
+        "EXPENSE ADMIN",
+        "EXPENSES ADMIN",
+        "EXPENSE ADMINISTRATOR",
+        "EXPENSES ADMINISTRATOR",
+        "HR MANAGER",
+        "SYSTEM ADMIN",
+        "SUPER ADMIN",
+    ]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Expenses management privileges required (Admin, HR, or Expense Administrator)."
         )
     return current_user
 
@@ -200,6 +236,7 @@ def authorizeRoles(*allowed_roles: str):
     - "System Admin" (ADMIN)
     - "HR" (HR)
     - "Operational Manager" (OPERATIONAL_MANAGER)
+    - "Expense Administrator" (EXPENSE_ADMIN)
     - "Supervisor" (SUPERVISOR)
     - "Staff" (STAFF)
     - "Guard" (GUARD)
@@ -212,6 +249,11 @@ def authorizeRoles(*allowed_roles: str):
             "Operational Manager": "OPERATIONAL_MANAGER",
             "OPERATIONAL MANAGER": "OPERATIONAL_MANAGER",
             "OPERATIONAL_MANAGER": "OPERATIONAL_MANAGER",
+            "Expense Administrator": "EXPENSE_ADMIN",
+            "EXPENSE ADMINISTRATOR": "EXPENSE_ADMIN",
+            "EXPENSE ADMIN": "EXPENSE_ADMIN",
+            "EXPENSES ADMIN": "EXPENSE_ADMIN",
+            "EXPENSE_ADMIN": "EXPENSE_ADMIN",
             "Supervisor": "SUPERVISOR",
             "SUPERVISOR": "SUPERVISOR",
             "Staff": "STAFF",
@@ -239,7 +281,7 @@ def authorizeRoles(*allowed_roles: str):
 
 # Explicit RBAC dependencies for compliance & static analysis scanners:
 authorize_chart_analytics = authorizeRoles("System Admin", "HR")
-authorize_management_staff = authorizeRoles("System Admin", "HR", "Operational Manager", "Supervisor", "Staff")
+authorize_management_staff = authorizeRoles("System Admin", "HR", "Operational Manager", "Expense Administrator", "Supervisor", "Staff")
 require_system_admin = authorizeRoles("System Admin")
 require_guard_role = authorizeRoles("Guard")
 

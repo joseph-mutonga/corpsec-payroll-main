@@ -3,7 +3,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from application.backend.app.api.deps import get_db, require_admin_or_hr, require_admin_or_supervisor, require_admin
+from application.backend.app.api.deps import get_db, require_admin_or_hr, require_admin_or_supervisor, require_admin, is_supervisor_role
 from application.backend.app.models.user import User, UserRole
 from application.backend.app.models.guard import Guard
 from application.backend.app.models.site import Site
@@ -227,7 +227,7 @@ def allocate_asset(asset_id: int, payload: AssetAllocationCreate, db: Session = 
     is_staff = alloc_type == "STAFF" or (payload.staff_id and not payload.guard_id)
     is_guard = alloc_type in ["EMPLOYEE", "GUARD"] or (payload.guard_id and not payload.staff_id)
 
-    if current_user.role in [UserRole.SUPERVISOR.value, UserRole.OPERATIONAL_MANAGER.value]:
+    if is_supervisor_role(current_user.role) or current_user.role == UserRole.OPERATIONAL_MANAGER.value:
         if is_staff or payload.staff_id or not is_guard or not payload.guard_id:
             raise HTTPException(status_code=403, detail="Operations roles are authorized to issue equipment to security guards only.")
 
@@ -839,7 +839,7 @@ def transact_inventory_stock(payload: InventoryTransactionCreate, db: Session = 
     elif tt == "RETURN":
         tt = "RETURNED"
 
-    if current_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         if tt not in ["ISSUED", "DISPATCH"] or not payload.issued_to_guard_id or payload.issued_to_staff_id:
             raise HTTPException(
                 status_code=403,

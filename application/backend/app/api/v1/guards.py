@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from application.backend.app.api.deps import (
     get_db, require_admin, require_admin_or_hr, require_operations_access,
     require_admin_or_supervisor, get_current_user,
-    is_financial_restricted_role, is_operational_manager_role
+    is_financial_restricted_role, is_operational_manager_role, is_supervisor_role
 )
 from application.backend.app.core.phone import validate_kenyan_phone, kenyan_phone_variants, normalize_kenyan_phone
 from application.backend.app.core.security import get_password_hash
@@ -37,7 +37,7 @@ def _validate_supervisor_user(db: Session, supervisor_id: Optional[int]) -> Opti
         return None
     sup = db.query(User).filter(
         User.id == supervisor_id,
-        func.upper(User.role).in_([UserRole.SUPERVISOR.value, UserRole.HR.value, UserRole.ADMIN.value])
+        func.upper(User.role).in_([UserRole.SUPERVISOR.value, UserRole.EXPENSE_ADMIN.value, UserRole.HR.value, UserRole.ADMIN.value, UserRole.OPERATIONAL_MANAGER.value])
     ).first()
     if not sup:
         raise HTTPException(
@@ -351,7 +351,7 @@ def list_guards(
 
     if current_user.role == UserRole.GUARD.value:
         query = query.filter(Guard.id == current_user.guard_id)
-    elif current_user.role == UserRole.SUPERVISOR.value:
+    elif is_supervisor_role(current_user.role):
         sup_site_ids = [s[0] for s in db.query(Site.id).filter(Site.supervisor_id == current_user.id).all()]
         if sup_site_ids:
             query = query.filter((Guard.supervisor_id == current_user.id) | (Guard.primary_site_id.in_(sup_site_ids)))
@@ -433,7 +433,7 @@ def get_guard_detail(
     role_upper = (current_user.role or "").upper()
     if role_upper == UserRole.GUARD.value and current_user.guard_id != guard_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to view other guard profiles")
-    if role_upper == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(role_upper):
         if not _is_guard_assigned_to_supervisor(db, guard, current_user.id):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Unauthorized to view profiles of guards not assigned to you")
 
@@ -456,7 +456,7 @@ def update_guard_profile(
     if not guard:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guard not found")
 
-    is_supervisor = (actor.role or "").upper() == UserRole.SUPERVISOR.value
+    is_supervisor = is_supervisor_role(actor.role)
     is_op_mgr = is_operational_manager_role(actor.role)
     if is_supervisor and not _is_guard_assigned_to_supervisor(db, guard, actor.id):
         raise HTTPException(

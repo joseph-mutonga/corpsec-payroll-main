@@ -75,6 +75,7 @@ def check_user_credentials(user: User, password: str) -> bool:
         UserRole.ADMIN.value, "ADMIN",
         UserRole.HR.value, "HR",
         UserRole.OPERATIONAL_MANAGER.value, "OPERATIONAL MANAGER",
+        UserRole.EXPENSE_ADMIN.value, "EXPENSE ADMIN",
         UserRole.SUPERVISOR.value, "SUPERVISOR",
         UserRole.STAFF.value,
     ):

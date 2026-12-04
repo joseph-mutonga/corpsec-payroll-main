@@ -1170,9 +1170,10 @@ function updateUserProfileDisplay(userData) {
   const roleUpperBadge = (userData.role || '').toUpperCase();
   const roleTitle = roleUpperBadge === 'ADMIN' ? 'System Admin' :
     (roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER' ? 'Operational Manager' :
-      (roleUpperBadge === 'SUPERVISOR' ? 'Field Supervisor' :
-        (roleUpperBadge === 'HR' ? 'HR Manager' :
-          (roleUpperBadge === 'GUARD' ? 'Security Guard' : (userData.role || 'Personnel')))));
+      (isExpenseAdminUser(userData) ? 'Expense Administrator' :
+        (roleUpperBadge === 'SUPERVISOR' ? 'Field Supervisor' :
+          (roleUpperBadge === 'HR' ? 'HR Manager' :
+            (roleUpperBadge === 'GUARD' ? 'Security Guard' : (userData.role || 'Personnel'))))));
 
   const avatarRoles = document.querySelectorAll('.avatar-role');
   avatarRoles.forEach(el => {
@@ -1200,9 +1201,10 @@ function updateUserProfileDisplay(userData) {
   if (profTitle) {
     profTitle.innerText = roleUpperBadge === 'ADMIN' ? 'CorpSec System Administrator' :
       ((roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') ? 'CorpSec Senior Operational Manager' :
-        (roleUpperBadge === 'HR' ? 'CorpSec Human Resources Manager' :
-          (roleUpperBadge === 'SUPERVISOR' ? 'CorpSec Field Operations Supervisor' :
-            (roleUpperBadge === 'GUARD' ? 'CorpSec Security Guard' : 'CorpSec Security Personnel'))));
+        (isExpenseAdminUser(userData) ? 'CorpSec Expense Administrator & Field Supervisor' :
+          (roleUpperBadge === 'HR' ? 'CorpSec Human Resources Manager' :
+            (roleUpperBadge === 'SUPERVISOR' ? 'CorpSec Field Operations Supervisor' :
+              (roleUpperBadge === 'GUARD' ? 'CorpSec Security Guard' : 'CorpSec Security Personnel')))));
   }
 
   const profEmail = document.getElementById('profile-modal-email');
@@ -1215,25 +1217,28 @@ function updateUserProfileDisplay(userData) {
   if (profRole) {
     profRole.innerText = roleUpperBadge === 'ADMIN' ? 'System Administrator (ADMIN)' :
       ((roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') ? 'Operational Manager (OPERATIONAL_MANAGER)' :
-        (roleUpperBadge === 'HR' ? 'Human Resources Manager (HR)' :
-          (roleUpperBadge === 'SUPERVISOR' ? 'Field Supervisor (SUPERVISOR)' :
-            (roleUpperBadge === 'GUARD' ? 'Security Guard (GUARD)' : userData.role))));
+        (isExpenseAdminUser(userData) ? 'Expense Administrator (EXPENSE_ADMIN)' :
+          (roleUpperBadge === 'HR' ? 'Human Resources Manager (HR)' :
+            (roleUpperBadge === 'SUPERVISOR' ? 'Field Supervisor (SUPERVISOR)' :
+              (roleUpperBadge === 'GUARD' ? 'Security Guard (GUARD)' : userData.role)))));
   }
 
   const profDept = document.getElementById('profile-modal-dept') || document.getElementById('profile-modal-department');
   if (profDept) {
     profDept.innerText = roleUpperBadge === 'ADMIN' ? 'Executive & Information Security' :
       ((roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') ? 'Global Guard & Security Operations' :
-        (roleUpperBadge === 'HR' ? 'Human Capital & Statutory Payroll' :
-          (roleUpperBadge === 'SUPERVISOR' ? 'Field Security & Guard Operations' : 'Guarding Services Division')));
+        (isExpenseAdminUser(userData) ? 'Company Expenditure & Field Supervision' :
+          (roleUpperBadge === 'HR' ? 'Human Capital & Statutory Payroll' :
+            (roleUpperBadge === 'SUPERVISOR' ? 'Field Security & Guard Operations' : 'Guarding Services Division'))));
   }
 
   const profClearance = document.getElementById('profile-modal-clearance');
   if (profClearance) {
     profClearance.innerText = roleUpperBadge === 'ADMIN' ? 'Tier 1 - Master System Administrator' :
       ((roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') ? 'Tier 2 - Global Guard Operations Manager' :
-        (roleUpperBadge === 'HR' ? 'Tier 2 - Personnel & Payroll Controller' :
-          (roleUpperBadge === 'SUPERVISOR' ? 'Tier 3 - Field Supervision Operations' : 'Tier 4 - Duty Guard Access')));
+        (isExpenseAdminUser(userData) ? 'Tier 2 - Company Expenses & Guard Supervision' :
+          (roleUpperBadge === 'HR' ? 'Tier 2 - Personnel & Payroll Controller' :
+            (roleUpperBadge === 'SUPERVISOR' ? 'Tier 3 - Field Supervision Operations' : 'Tier 4 - Duty Guard Access'))));
   }
 
   const profLastLogin = document.getElementById('profile-modal-last-login');
@@ -1258,6 +1263,7 @@ function updateUserProfileDisplay(userData) {
   if (profileOption) {
     if (roleUpperBadge === 'ADMIN') profileOption.innerText = 'Admin Profile';
     else if (roleUpperBadge === 'OPERATIONAL_MANAGER' || roleUpperBadge === 'OPERATIONAL MANAGER') profileOption.innerText = 'Operational Manager Profile';
+    else if (isExpenseAdminUser(userData)) profileOption.innerText = 'Expense Administrator Profile';
     else if (roleUpperBadge === 'HR') profileOption.innerText = 'HR Profile';
     else if (roleUpperBadge === 'SUPERVISOR') profileOption.innerText = 'Supervisor Profile';
     else if (userData.role === 'GUARD') profileOption.innerText = 'Guard Profile';
@@ -1371,7 +1377,9 @@ function updateUserProfileDisplay(userData) {
 
   const roleUpper = (userData.role || '').toUpperCase();
   const isOpMgrRole = (roleUpper === 'OPERATIONAL_MANAGER' || roleUpper === 'OPERATIONAL MANAGER');
-  const isFinRestricted = (roleUpper === 'SUPERVISOR' || isOpMgrRole);
+  const isExpAdminRole = isExpenseAdminUser(userData);
+  const isGuardSupRole = isGuardScopedSupervisorUser(userData);
+  const isFinRestricted = (isGuardSupRole || isOpMgrRole);
 
   const opMgrDashEl = document.getElementById('dash-op-mgr-view');
   const stdDashEl = document.getElementById('dash-standard-view');
@@ -1382,7 +1390,7 @@ function updateUserProfileDisplay(userData) {
   const thGuardsSal = document.getElementById('th-guards-salary');
   if (thGuardsSal) thGuardsSal.style.display = isFinRestricted ? 'none' : '';
   const sitesAdminActs = document.getElementById('sites-admin-actions');
-  if (sitesAdminActs) sitesAdminActs.style.display = (roleUpper === 'SUPERVISOR') ? 'none' : 'flex';
+  if (sitesAdminActs) sitesAdminActs.style.display = isGuardSupRole ? 'none' : 'flex';
   const btnManageRegions = document.getElementById('btn-sites-manage-regions');
   if (btnManageRegions) btnManageRegions.style.display = isFinRestricted ? 'none' : '';
   const btnBulkSal = document.getElementById('btn-sites-bulk-salary');
@@ -1424,16 +1432,19 @@ function updateUserProfileDisplay(userData) {
     try { setPayrollMetricsZero(); } catch (e) { }
   }
 
-  // Adjust for SUPERVISOR
-  if (roleUpper === 'SUPERVISOR') {
-    const adminOnlyTabs = ['ai-assistant', 'reports', 'habitual-lateness', 'payroll', 'payments', 'salary-advances', 'statutory', 'settings', 'audit', 'documents', 'staff', 'sites', 'shifts', 'invoices', 'clients', 'assets', 'company-history', 'expenses'];
+  // Adjust for SUPERVISOR & EXPENSE_ADMIN
+  if (isGuardSupRole) {
+    const adminOnlyTabs = ['ai-assistant', 'reports', 'habitual-lateness', 'payroll', 'payments', 'salary-advances', 'statutory', 'settings', 'audit', 'documents', 'staff', 'sites', 'shifts', 'invoices', 'clients', 'assets', 'company-history'];
+    if (!isExpAdminRole) {
+      adminOnlyTabs.push('expenses');
+    }
     adminOnlyTabs.forEach(tab => {
       const navItem = document.querySelector(`.nav-item[onclick="switchTab('${tab}')"]`);
       if (navItem) navItem.style.display = 'none';
     });
     if (btnUploadAdvTop) btnUploadAdvTop.style.display = 'none';
     if (btnRunPayrollTop) btnRunPayrollTop.style.display = 'none';
-    if (finSectionTitle) finSectionTitle.style.display = 'none';
+    if (finSectionTitle) finSectionTitle.style.display = isExpAdminRole ? '' : 'none';
     if (attNav) attNav.innerHTML = '⏰ Attendance &amp; Location Audit';
     if (scanAnomBtn) scanAnomBtn.innerText = '🔍 Scan Shift & Location Anomalies';
     if (supNav) supNav.innerHTML = '🛡️ My Guard Team & Attendance';
@@ -1441,26 +1452,32 @@ function updateUserProfileDisplay(userData) {
     if (promoCard) promoCard.style.display = 'none';
     currentRollCallSupervisorFilter = userData.id;
 
-    // Supervisor Dashboard customization - strictly hide all financial, payroll, and petty cash cards
-    if (gpCard) gpCard.style.display = 'none'; // Supervisors cannot see corporate payroll gross
+    // Dashboard customization - hide payroll/billing/assets; Expense Admin keeps Expenses & Petty Cash
+    if (gpCard) gpCard.style.display = 'none';
     if (cCard) cCard.style.display = 'none';
     if (invCard) invCard.style.display = 'none';
     if (astCard) astCard.style.display = 'none';
     if (invWatchCard) invWatchCard.style.display = 'none';
-    if (expCard) expCard.style.display = 'none'; // Strictly hide expenses and petty cash from supervisor dashboard
+    if (expCard) expCard.style.display = isExpAdminRole ? 'flex' : 'none';
     if (qaAdmin) qaAdmin.style.display = 'none';
     if (qaSup) qaSup.style.display = 'flex';
+    const qaExpBtn = document.getElementById('dash-quick-action-expenses');
+    if (qaExpBtn) qaExpBtn.style.display = isExpAdminRole ? 'flex' : 'none';
 
     if (gLbl) gLbl.innerText = 'My Assigned Guards';
     if (aLbl) aLbl.innerText = 'My Team Incidents';
     if (lLbl) lLbl.innerText = 'My Team Pending Leave';
 
-  } else if (roleUpper === 'HR') {
-    const hrHiddenTabs = ['ai-assistant', 'settings', 'audit', 'statutory', 'staff'];
-    hrHiddenTabs.forEach(tab => {
-      const navItem = document.querySelector(`.nav-item[onclick="switchTab('${tab}')"]`);
-      if (navItem) navItem.style.display = 'none';
-    });
+  } else {
+    const qaExpBtn = document.getElementById('dash-quick-action-expenses');
+    if (qaExpBtn) qaExpBtn.style.display = 'none';
+    if (roleUpper === 'HR') {
+      const hrHiddenTabs = ['ai-assistant', 'settings', 'audit', 'statutory', 'staff'];
+      hrHiddenTabs.forEach(tab => {
+        const navItem = document.querySelector(`.nav-item[onclick="switchTab('${tab}')"]`);
+        if (navItem) navItem.style.display = 'none';
+      });
+    }
   }
 
   // Supervisor reports navigation & panel setup
@@ -1475,7 +1492,7 @@ function updateUserProfileDisplay(userData) {
     if (supReportsHeaderTitle) supReportsHeaderTitle.innerText = '📋 Field Supervisor Reports (PDF)';
     if (supReportsHeaderSub) supReportsHeaderSub.innerText = 'Operational site inspections, patrol summaries, and incident dossiers dispatched by Field Supervisors in PDF format.';
     try { populateSupervisorFilterOptions(); } catch (e) { }
-  } else if (userData.role === 'SUPERVISOR') {
+  } else if (isGuardSupRole) {
     if (supReportsFilterWrap) supReportsFilterWrap.style.display = 'none';
     if (supReportsHeaderTitle) supReportsHeaderTitle.innerText = '📋 My Field Operational Reports (PDF)';
     if (supReportsHeaderSub) supReportsHeaderSub.innerText = 'Submit operational inspection reports directly to System Admin in PDF format and view past submissions.';
@@ -1605,6 +1622,18 @@ function isOperationalManagerUser(user = null) {
   return r === 'OPERATIONAL_MANAGER' || r === 'OPERATIONAL MANAGER';
 }
 
+function isExpenseAdminUser(user = null) {
+  const u = user || getLoggedInUser();
+  const r = (u && u.role ? u.role : '').toUpperCase().trim();
+  return r === 'EXPENSE_ADMIN' || r === 'EXPENSE ADMIN' || r === 'EXPENSES ADMIN' || r === 'EXPENSE ADMINISTRATOR' || r === 'EXPENSES ADMINISTRATOR';
+}
+
+function isGuardScopedSupervisorUser(user = null) {
+  const u = user || getLoggedInUser();
+  const r = (u && u.role ? u.role : '').toUpperCase().trim();
+  return r === 'SUPERVISOR' || isExpenseAdminUser(u);
+}
+
 function isFinancialRestrictedUser(user = null) {
   const u = user || getLoggedInUser();
   const r = (u && u.role ? u.role : '').toUpperCase();
@@ -1624,7 +1653,8 @@ function switchTab(tabId, updateHistory = true) {
     tabId = 'dashboard';
   }
   const finRestrictedTabs = ['reports', 'payroll', 'payments', 'salary-advances', 'statutory', 'staff', 'audit', 'documents', 'invoices', 'clients', 'assets', 'company-history', 'expenses', 'settings'];
-  if (user && (userRoleUp === 'SUPERVISOR' || isOperationalManagerUser(user)) && finRestrictedTabs.includes(tabId)) {
+  const effectiveRestrictedTabs = isExpenseAdminUser(user) ? finRestrictedTabs.filter(t => t !== 'expenses') : finRestrictedTabs;
+  if (user && (isGuardScopedSupervisorUser(user) || isOperationalManagerUser(user)) && effectiveRestrictedTabs.includes(tabId)) {
     showToast('Access Denied: Financial, payroll, and system-admin modules are restricted.', 'danger');
     tabId = 'dashboard';
   }
@@ -1845,7 +1875,8 @@ async function refreshDashboard(forceReload = false) {
 
 async function loadDashboardData(forceReload = false) {
   const user = getLoggedInUser();
-  const isSupervisor = user && (user.role || '').toUpperCase() === 'SUPERVISOR';
+  const isSupervisor = isGuardScopedSupervisorUser(user);
+  const isExpenseAdmin = isExpenseAdminUser(user);
   const isOpMgr = isOperationalManagerUser(user);
   if (isOpMgr) {
     await loadOperationalManagerDashboard(forceReload);
@@ -1914,11 +1945,12 @@ async function loadDashboardData(forceReload = false) {
 
     await Promise.allSettled(fetchPromises);
 
-    // 3. If Admin or HR, fetch enterprise analytics, invoices, and asset KPIs
+    // 3. If Admin or HR, fetch enterprise analytics, invoices, and asset KPIs; Expense Admin fetches expenses summary
     let analyticsData = null;
     let assetKpis = null;
     let inventoryItems = [];
     let invoicesList = [];
+    let expensesSummary = null;
 
     if (!isSupervisor) {
       const enterprisePromises = [
@@ -1934,11 +1966,13 @@ async function loadDashboardData(forceReload = false) {
       assetKpis = resAssets.status === 'fulfilled' ? resAssets.value : null;
       invoicesList = (resInvoices.status === 'fulfilled' && Array.isArray(resInvoices.value)) ? resInvoices.value : [];
       inventoryItems = (resInventory.status === 'fulfilled' && Array.isArray(resInventory.value)) ? resInventory.value : [];
-      var expensesSummary = resExpenses.status === 'fulfilled' ? resExpenses.value : null;
+      expensesSummary = resExpenses.status === 'fulfilled' ? resExpenses.value : null;
+    } else if (isExpenseAdmin) {
+      expensesSummary = await apiFetch('/expenses/summary').then(r => r.ok ? r.json() : null).catch(() => null);
     }
 
     // 4. Update KPI Card values & trend footers
-    renderDashboardKPIs({ analyticsData, assetKpis, invoicesList, expensesSummary: typeof expensesSummary !== 'undefined' ? expensesSummary : null, isSupervisor, user });
+    renderDashboardKPIs({ analyticsData, assetKpis, invoicesList, expensesSummary, isSupervisor, isExpenseAdmin, user });
 
     // 5. Render Site Deployment & Coverage Table
     renderDashboardSiteDeployment();
@@ -1958,7 +1992,7 @@ async function loadDashboardData(forceReload = false) {
   }
 }
 
-function renderDashboardKPIs({ analyticsData, assetKpis, invoicesList, expensesSummary, isSupervisor, user }) {
+function renderDashboardKPIs({ analyticsData, assetKpis, invoicesList, expensesSummary, isSupervisor, isExpenseAdmin = false, user }) {
   // 1. Guards
   const allGuards = cachedGuards || [];
   let displayGuards = allGuards.filter(g => g.status === 'ACTIVE');
@@ -2064,10 +2098,10 @@ function renderDashboardKPIs({ analyticsData, assetKpis, invoicesList, expensesS
     subLeave.innerText = pendingLeaves.length === 0 ? 'All Reviewed' : `${pendingLeaves.length} Awaiting Review`;
   }
 
-  // 9. Expenses & Petty Cash (Admin/HR)
+  // 9. Expenses & Petty Cash (Admin/HR & Expense Administrator)
   const cardExpenses = document.getElementById('dash-card-expenses');
   if (cardExpenses) {
-    if (isSupervisor) {
+    if (isSupervisor && !isExpenseAdmin) {
       cardExpenses.style.display = 'none';
     } else {
       cardExpenses.style.display = 'flex';
@@ -2281,7 +2315,7 @@ async function loadGuards() {
         activeTbody.innerHTML = '<tr id="empty-active-guards-row"><td colspan="8" style="text-align:center; padding:32px; color:#64748B;">No active security personnel registered. Click "+ Add New Guard" to recruit guards.</td></tr>';
       } else {
         const activeDirUser = getLoggedInUser();
-        const isSupDirUser = Boolean(activeDirUser && (activeDirUser.role || '').toUpperCase() === 'SUPERVISOR');
+        const isSupDirUser = isGuardScopedSupervisorUser(activeDirUser);
         const hideSalCol = isSupDirUser || isOperationalManagerUser(activeDirUser);
         activeGuards.forEach(g => {
           const tr = document.createElement('tr');
@@ -2329,7 +2363,7 @@ async function loadGuards() {
         inactiveTbody.innerHTML = '<tr id="empty-inactive-guards-row"><td colspan="7" style="text-align:center; padding:32px; color:#64748B;">No deactivated guards in archive. All security personnel are currently in active service.</td></tr>';
       } else {
         const archiveDirUser = getLoggedInUser();
-        const isSupArchiveUser = Boolean(archiveDirUser && (archiveDirUser.role || '').toUpperCase() === 'SUPERVISOR');
+        const isSupArchiveUser = isGuardScopedSupervisorUser(archiveDirUser);
         inactiveGuards.forEach(g => {
           const tr = document.createElement('tr');
           const safeName = (g.full_name || '').replace(/'/g, "\\'");
@@ -2530,7 +2564,7 @@ function generateGuardFileHTML(g, attendanceRecords = [], sitesList = [], shifts
   const nextOfKin = g.next_of_kin || '—';
 
   const currentUser = getLoggedInUser();
-  const isSupervisor = currentUser && (currentUser.role || '').toUpperCase() === 'SUPERVISOR';
+  const isSupervisor = isGuardScopedSupervisorUser(currentUser);
   const isFinancialHidden = isSupervisor || isOperationalManagerUser(currentUser);
   const isInactive = g.status === 'INACTIVE';
   const safeName = (g.full_name || '').replace(/'/g, "\\'");
@@ -3056,7 +3090,7 @@ async function viewGuardFile(guardId) {
   const body = document.getElementById('guard-file-body');
 
   const currentUser = getLoggedInUser();
-  const isSupervisor = currentUser && (currentUser.role || '').toUpperCase() === 'SUPERVISOR';
+  const isSupervisor = isGuardScopedSupervisorUser(currentUser);
   const isFinancialHidden = isSupervisor || isOperationalManagerUser(currentUser);
 
   // Ensure modal popup is permanently closed (no "small files" popups)
@@ -3202,7 +3236,7 @@ function closeGuardFileModal() {
 
 async function openAmendGuardModal(guardId) {
   const activeUser = getLoggedInUser();
-  const isSupervisor = Boolean(activeUser && (activeUser.role || '').toUpperCase() === 'SUPERVISOR');
+  const isSupervisor = isGuardScopedSupervisorUser(activeUser);
   const isOpMgr = isOperationalManagerUser(activeUser);
   const hideFinancialModal = isSupervisor || isOpMgr;
 
@@ -3405,7 +3439,7 @@ async function handleAmendGuardSubmit(e) {
   const next_of_kin = document.getElementById('amend-guard-next-of-kin')?.value.trim() || null;
 
   const activeUser = getLoggedInUser();
-  const isSupervisor = Boolean(activeUser && (activeUser.role || '').toUpperCase() === 'SUPERVISOR');
+  const isSupervisor = isGuardScopedSupervisorUser(activeUser);
   const isOpMgr = isOperationalManagerUser(activeUser);
 
   const payload = isSupervisor
@@ -3631,7 +3665,7 @@ function renderSiteGuardsTable(guards) {
     const salCell = hideRates ? '' : `<td>KES ${Number(g.basic_salary || 0).toLocaleString()}</td>`;
 
     const sgUser = getLoggedInUser();
-    const isSupSgUser = Boolean(sgUser && (sgUser.role || '').toUpperCase() === 'SUPERVISOR');
+    const isSupSgUser = isGuardScopedSupervisorUser(sgUser);
     const sgSafeName = (g.full_name || '').replace(/'/g, "\\'");
     const sgSafeEmp = (g.employee_number || '').replace(/'/g, "\\'");
     const sgDeleteBtn = isSupSgUser
@@ -4966,7 +5000,7 @@ async function loadAttendance() {
       } else {
         const user = getLoggedInUser();
         let displayAtts = atts;
-        if (user && user.role === 'SUPERVISOR') {
+        if (isGuardScopedSupervisorUser(user)) {
           const assignedIds = new Set(cachedGuards.filter(g => g.supervisor_id === user.id).map(g => g.id));
           displayAtts = atts.filter(a => assignedIds.has(a.guard_id));
         }
@@ -7395,7 +7429,7 @@ async function openAddIncidentModal() {
   const guardSelect = document.getElementById('inc-form-guard');
   if (guardSelect) {
     let guardsToShow = allGuards || [];
-    if (user && user.role === 'SUPERVISOR') {
+    if (isGuardScopedSupervisorUser(user)) {
       guardsToShow = guardsToShow.filter(g => g.supervisor_id === user.id);
     }
     guardSelect.innerHTML = '<option value="">Select Reporting Guard...</option>' +
@@ -9613,7 +9647,7 @@ async function openSetGuardOffDaysModal(guardId = null) {
   if (guardSelect) {
     let guardsList = [];
     const currentUser = JSON.parse(localStorage.getItem('corpsec_user') || '{}');
-    if (currentUser.role === 'SUPERVISOR') {
+    if (isGuardScopedSupervisorUser(currentUser)) {
       try {
         const res = await apiFetch('/supervisors/my-guards');
         if (res.ok) guardsList = await res.json();
@@ -9949,12 +9983,15 @@ function renderSupervisorsTable() {
     const rCode = String(sup.role || '').toUpperCase();
     const isHR = rCode === 'HR';
     const isOpMgr = rCode === 'OPERATIONAL_MANAGER';
+    const isExpAdm = rCode === 'EXPENSE_ADMIN';
     const roleSubtitle = isOpMgr
       ? '<span class="badge" style="background:#EDE9FE; color:#5B21B6; font-size:10px; font-weight:700; margin-left:6px;">🧭 Operational Manager</span>'
-      : (isHR
-        ? '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-size:10px; font-weight:700; margin-left:6px;">💼 HR Manager</span>'
-        : '<span class="badge" style="background:#DCFCE7; color:#166534; font-size:10px; font-weight:700; margin-left:6px;">👨‍💼 Supervisor</span>');
-    const roleDesc = isOpMgr ? 'Operational Manager' : (isHR ? 'Human Resources Manager' : 'Operations Supervisor');
+      : (isExpAdm
+        ? '<span class="badge" style="background:#ECFDF5; color:#065F46; font-size:10px; font-weight:700; margin-left:6px;">💳 Expense Administrator</span>'
+        : (isHR
+          ? '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-size:10px; font-weight:700; margin-left:6px;">💼 HR Manager</span>'
+          : '<span class="badge" style="background:#DCFCE7; color:#166534; font-size:10px; font-weight:700; margin-left:6px;">👨‍💼 Supervisor</span>'));
+    const roleDesc = isOpMgr ? 'Operational Manager' : (isExpAdm ? 'Expenses Admin & Guard Supervisor' : (isHR ? 'Human Resources Manager' : 'Operations Supervisor'));
     const canChangeRole = isAdminViewer && Number(sup.id) !== Number(curUser.id || curUser.user_id || 0);
     const changeRoleBtn = canChangeRole
       ? `<button class="btn btn-secondary" style="padding:4px 8px; font-size:12px; background:#EEF2FF; color:#3730A3; border-color:#C7D2FE; font-weight:700;" onclick="openChangeStaffRoleModal(${sup.id})" title="Change role (Supervisor / HR / Operational Manager)">🔄 Role</button>`
@@ -10948,6 +10985,7 @@ async function loadStaffMembers() {
     const totalActiveCount = activeStaff.length;
     const hrCount = activeStaff.filter(s => s.role === 'HR').length;
     const opMgrCount = activeStaff.filter(s => s.role === 'OPERATIONAL_MANAGER').length;
+    const expAdmCount = activeStaff.filter(s => s.role === 'EXPENSE_ADMIN').length;
     const supCount = activeStaff.filter(s => s.role === 'SUPERVISOR').length;
     const adminCount = activeStaff.filter(s => s.role === 'ADMIN').length;
     const suspendedCount = suspendedStaff.length;
@@ -10976,6 +11014,8 @@ async function loadStaffMembers() {
     const cHr = document.getElementById('staff-count-hr');
     const cOpMgr = document.getElementById('staff-count-opmgr');
     if (cOpMgr) cOpMgr.innerText = opMgrCount;
+    const cExpAdm = document.getElementById('staff-count-expadmin');
+    if (cExpAdm) cExpAdm.innerText = expAdmCount;
     const cSup = document.getElementById('staff-count-supervisor');
     const cAdmin = document.getElementById('staff-count-admin');
 
@@ -11008,12 +11048,14 @@ function filterStaffList(role) {
   const btnAll = document.getElementById('staff-filter-all');
   const btnHr = document.getElementById('staff-filter-hr');
   const btnOpMgr = document.getElementById('staff-filter-opmgr');
+  const btnExpAdm = document.getElementById('staff-filter-expadmin');
   const btnSup = document.getElementById('staff-filter-supervisor');
   const btnAdmin = document.getElementById('staff-filter-admin');
 
   if (btnAll) btnAll.className = role === 'ALL' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnHr) btnHr.className = role === 'HR' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnOpMgr) btnOpMgr.className = role === 'OPERATIONAL_MANAGER' ? 'btn btn-primary' : 'btn btn-secondary';
+  if (btnExpAdm) btnExpAdm.className = role === 'EXPENSE_ADMIN' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnSup) btnSup.className = role === 'SUPERVISOR' ? 'btn btn-primary' : 'btn btn-secondary';
   if (btnAdmin) btnAdmin.className = role === 'ADMIN' ? 'btn btn-primary' : 'btn btn-secondary';
 
@@ -11062,6 +11104,8 @@ function renderStaffTable() {
       roleBadge = '<span class="badge" style="background:#FEE2E2; color:#991B1B; font-weight:700;">⚙️ System Admin</span>';
     } else if (staff.role === 'OPERATIONAL_MANAGER') {
       roleBadge = '<span class="badge" style="background:#EDE9FE; color:#5B21B6; font-weight:700;">🧭 Operational Manager</span>';
+    } else if (staff.role === 'EXPENSE_ADMIN') {
+      roleBadge = '<span class="badge" style="background:#ECFDF5; color:#065F46; font-weight:700;">💳 Expense Administrator</span>';
     } else if (staff.role === 'HR') {
       roleBadge = '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-weight:700;">💼 HR Manager</span>';
     } else {
@@ -11160,6 +11204,8 @@ function renderSuspendedStaffTable() {
       roleBadge = '<span class="badge" style="background:#FEE2E2; color:#991B1B; font-weight:700;">⚙️ System Admin</span>';
     } else if (staff.role === 'OPERATIONAL_MANAGER') {
       roleBadge = '<span class="badge" style="background:#EDE9FE; color:#5B21B6; font-weight:700;">🧭 Operational Manager</span>';
+    } else if (staff.role === 'EXPENSE_ADMIN') {
+      roleBadge = '<span class="badge" style="background:#ECFDF5; color:#065F46; font-weight:700;">💳 Expense Administrator</span>';
     } else if (staff.role === 'HR') {
       roleBadge = '<span class="badge" style="background:#E0F2FE; color:#0369A1; font-weight:700;">💼 HR Manager</span>';
     } else {
@@ -11221,6 +11267,7 @@ function formatStaffRoleLabel(roleCode) {
   const code = String(roleCode || '').toUpperCase().trim();
   if (code === 'ADMIN') return '⚙️ System Admin';
   if (code === 'OPERATIONAL_MANAGER') return '🧭 Operational Manager';
+  if (code === 'EXPENSE_ADMIN') return '💳 Expense Administrator';
   if (code === 'HR') return '💼 HR Manager';
   if (code === 'SUPERVISOR') return '👨‍💼 Field Supervisor';
   return code || '—';
@@ -16974,11 +17021,20 @@ async function loadSalaryAdvances() {
       if (elCount) elCount.innerText = String(kpis.total_advances_count || 0);
     }
 
-    renderSalaryAdvancesTable(allSalaryAdvancesCache);
+    const monthSel = document.getElementById('adv-filter-month');
+    if (monthSel) {
+      const prevVal = monthSel.value || 'ALL';
+      const months = Array.from(new Set(allSalaryAdvancesCache.map(a => a.applied_month_name).filter(Boolean)));
+      monthSel.innerHTML = '<option value="ALL">All Months</option>' +
+        months.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
+      if (months.includes(prevVal)) monthSel.value = prevVal;
+    }
+
+    filterSalaryAdvances();
   } catch (err) {
     console.error('loadSalaryAdvances error:', err);
     if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:24px; color:#EF4444;">Failed to load advances: ${escapeHtml(err.message)}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; padding:24px; color:#EF4444;">Failed to load advances: ${escapeHtml(err.message)}</td></tr>`;
     }
   }
 }
@@ -16988,7 +17044,7 @@ function renderSalaryAdvancesTable(advances) {
   if (!tbody) return;
 
   if (!advances || !advances.length) {
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; padding:24px; color:#64748B;">No salary advance records match your filter criteria.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align:center; padding:24px; color:#64748B;">No salary advance records match your filter criteria.</td></tr>';
     return;
   }
 
@@ -17002,6 +17058,7 @@ function renderSalaryAdvancesTable(advances) {
       ? '<span class="badge" style="background:#ECFDF5; color:#059669; font-weight:700;">✅ DEDUCTED</span>'
       : '<span class="badge" style="background:#FEF3C7; color:#D97706; font-weight:700;">⏳ PENDING DEDUCTION</span>';
 
+    const appliedMonthLabel = escapeHtml(adv.applied_month_name || '—');
     const safeRef = escapeHtml(adv.advance_reference);
     const deleteBtn = adv.status !== 'DEDUCTED'
       ? `<button class="btn btn-secondary" style="color:#DC2626; padding:3px 8px; font-size:11px;" onclick="deleteSalaryAdvance(${adv.id}, '${safeRef}')" title="Delete un-deducted advance">🗑️</button>`
@@ -17016,6 +17073,7 @@ function renderSalaryAdvancesTable(advances) {
           <br><small style="color:#64748B;">${escapeHtml(adv.recipient_number || '')}</small>
         </td>
         <td style="font-weight:800; color:#0F172A;">KES ${Number(adv.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
+        <td><span class="badge" style="background:#EFF6FF; color:#1E40AF; font-weight:700;">📅 ${appliedMonthLabel}</span></td>
         <td>${adv.disbursement_date}</td>
         <td>
           <b>${adv.payment_method}</b>
@@ -17034,18 +17092,21 @@ function renderSalaryAdvancesTable(advances) {
 function filterSalaryAdvances() {
   const typeFilter = (document.getElementById('adv-filter-type')?.value || 'ALL').toUpperCase();
   const statusFilter = (document.getElementById('adv-filter-status')?.value || 'ALL').toUpperCase();
+  const monthFilter = document.getElementById('adv-filter-month')?.value || 'ALL';
   const query = (document.getElementById('adv-filter-search')?.value || '').toLowerCase().trim();
 
   const filtered = allSalaryAdvancesCache.filter(adv => {
     if (typeFilter !== 'ALL' && adv.advance_type !== typeFilter) return false;
     if (statusFilter !== 'ALL' && adv.status !== statusFilter) return false;
+    if (monthFilter !== 'ALL' && (adv.applied_month_name || '') !== monthFilter) return false;
     if (query) {
       const matchName = (adv.recipient_name || '').toLowerCase().includes(query);
       const matchNum = (adv.recipient_number || '').toLowerCase().includes(query);
       const matchRef = (adv.advance_reference || '').toLowerCase().includes(query);
       const matchTrx = (adv.reference_number || '').toLowerCase().includes(query);
       const matchReason = (adv.reason || '').toLowerCase().includes(query);
-      if (!matchName && !matchNum && !matchRef && !matchTrx && !matchReason) return false;
+      const matchMonth = (adv.applied_month_name || '').toLowerCase().includes(query);
+      if (!matchName && !matchNum && !matchRef && !matchTrx && !matchReason && !matchMonth) return false;
     }
     return true;
   });
@@ -18992,6 +19053,19 @@ function closeUploadSalaryAdvancesModal() {
   if (modal) modal.style.display = 'none';
 }
 
+function updateUploadAdvanceMonthBanner() {
+  const selectElem = document.getElementById('upload-adv-payroll-period-id');
+  const indicator = document.getElementById('upload-adv-month-indicator');
+  if (!selectElem || !indicator) return;
+  const opt = selectElem.options[selectElem.selectedIndex];
+  if (selectElem.value && opt) {
+    const label = opt.text.replace(/\s*\([^)]*\).*$/, '').trim();
+    indicator.innerHTML = `📅 Applying advances to: <b>${escapeHtml(label)}</b> — duplicate uploads in this month are blocked.`;
+  } else {
+    indicator.innerHTML = '📅 Auto-detecting month from disbursement date — duplicates in the same month are blocked.';
+  }
+}
+
 async function populateUploadPeriodDropdown() {
   const selectElem = document.getElementById('upload-adv-payroll-period-id');
   if (!selectElem) return;
@@ -18999,14 +19073,29 @@ async function populateUploadPeriodDropdown() {
   try {
     const res = await apiFetch('/payroll/periods');
     const periods = await res.json();
+    const now = new Date();
+    const curYear = now.getFullYear();
+    const curMonth = now.getMonth() + 1;
+    let defaultPeriodId = '';
     let opts = '<option value="">Auto-detect by disbursement dates</option>';
     if (periods && periods.length) {
       periods.forEach(p => {
         const isLocked = (p.status === 'CONFIRMED' || p.status === 'CLOSED');
+        if (!isLocked && p.year === curYear && p.month === curMonth && !defaultPeriodId) {
+          defaultPeriodId = String(p.id);
+        }
         opts += `<option value="${p.id}" ${isLocked ? 'disabled' : ''}>${p.period_name} (${p.status})${isLocked ? ' - Locked' : ''}</option>`;
       });
+      if (!defaultPeriodId) {
+        const firstOpen = periods.find(p => p.status !== 'CONFIRMED' && p.status !== 'CLOSED');
+        if (firstOpen) defaultPeriodId = String(firstOpen.id);
+      }
     }
     selectElem.innerHTML = opts;
+    if (defaultPeriodId) {
+      selectElem.value = defaultPeriodId;
+    }
+    updateUploadAdvanceMonthBanner();
   } catch (err) {
     console.error('populateUploadPeriodDropdown error:', err);
   }
@@ -19117,27 +19206,41 @@ async function handleSalaryAdvancesExcelUpload(e) {
       let html = '';
 
       if (data.successful_records > 0) {
+        const deductedCount = Number(data.deducted_immediately_count || 0);
+        const deductedPeriods = Array.isArray(data.deducted_period_names) ? data.deducted_period_names.filter(Boolean) : [];
+        const appliedMonths = Array.isArray(data.applied_month_names) ? data.applied_month_names.filter(Boolean) : [];
+        const monthTag = appliedMonths.length
+          ? `Applied Month: <b>${escapeHtml(appliedMonths.join(', '))}</b><br>`
+          : '';
+        const statusSummary = deductedCount > 0
+          ? `Status: <b>DEDUCTED</b> • Immediately subtracted from payroll (${escapeHtml(deductedPeriods.join(', ') || appliedMonths.join(', ') || 'active period')}) for <b>${deductedCount}</b> guard record(s).`
+          : `Status: <b>APPROVED</b> • Scheduled for automatic deduction on the selected payroll period.`;
         html += `
           <div style="background:#ECFDF5; border:1px solid #A7F3D0; border-radius:10px; padding:16px; margin-bottom:14px;">
             <div style="font-size:14px; font-weight:800; color:#065F46; display:flex; align-items:center; gap:6px;">
               <span>✅</span> Successfully Recorded ${data.successful_records} Advances!
             </div>
             <div style="font-size:12px; color:#047857; margin-top:4px;">
+              ${monthTag}
               Total amount: <b>KES ${Number(data.total_amount_processed || 0).toLocaleString('en-KE', { minimumFractionDigits: 2 })}</b>.<br>
-              Status: <b>APPROVED</b> • These advances will be automatically deducted during monthly payroll calculation.
+              ${statusSummary}
             </div>
           </div>
         `;
       }
 
       if (data.errors && data.errors.length > 0) {
+        const dupCount = Number(data.duplicate_skipped_count || 0);
+        const dupNote = dupCount > 0
+          ? ` (${dupCount} already applied this month — skipped to prevent double deduction)`
+          : '';
         html += `
           <div style="background:#FEF2F2; border:1px solid #FECACA; border-radius:10px; padding:14px;">
             <div style="font-size:13px; font-weight:800; color:#991B1B; display:flex; align-items:center; gap:6px;">
-              <span>⚠️</span> ${data.failed_records} Rows Skipped / Require Review:
+              <span>⚠️</span> ${data.failed_records} Rows Skipped / Blocked${escapeHtml(dupNote)}:
             </div>
             <ul style="font-size:11px; color:#B91C1C; margin:8px 0 0 0; padding-left:18px; max-height:140px; overflow-y:auto; line-height:1.6;">
-              ${data.errors.map(err => `<li>${err}</li>`).join('')}
+              ${data.errors.map(err => `<li>${escapeHtml(err)}</li>`).join('')}
             </ul>
           </div>
         `;
@@ -19146,11 +19249,20 @@ async function handleSalaryAdvancesExcelUpload(e) {
       resultsBox.innerHTML = html;
     }
 
-    showToast(`Bulk upload finished! ${data.successful_records} advances recorded.`, 'success');
+    if (data.successful_records > 0) {
+      showToast(`Bulk upload finished! ${data.successful_records} advances applied.`, 'success');
+    } else if (data.duplicate_skipped_count > 0) {
+      showToast(`No new advances applied: ${data.duplicate_skipped_count} duplicate(s) already recorded for this month.`, 'warning');
+    } else {
+      showToast('No advance rows were imported. Review the skipped rows list.', 'warning');
+    }
 
-    // Refresh advances table & KPIs
+    // Refresh advances table, KPIs, and payroll review table immediately
     if (typeof loadSalaryAdvances === 'function') {
       loadSalaryAdvances();
+    }
+    if (typeof loadPayrollReview === 'function') {
+      loadPayrollReview(periodId || null);
     }
 
     if (btn) {
@@ -19169,6 +19281,7 @@ async function handleSalaryAdvancesExcelUpload(e) {
 
 // Window exports for bulk upload
 window.triggerAdvFilePicker = triggerAdvFilePicker;
+window.updateUploadAdvanceMonthBanner = updateUploadAdvanceMonthBanner;
 window.openUploadSalaryAdvancesModal = openUploadSalaryAdvancesModal;
 window.closeUploadSalaryAdvancesModal = closeUploadSalaryAdvancesModal;
 window.populateUploadPeriodDropdown = populateUploadPeriodDropdown;

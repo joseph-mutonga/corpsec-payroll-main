@@ -32,6 +32,7 @@ class SalaryAdvanceResponse(BaseModel):
     reason: Optional[str] = None
     notes: Optional[str] = None
     status: str
+    applied_month_name: Optional[str] = None
     approved_by_name: Optional[str] = None
     created_at: datetime
     deducted_at: Optional[datetime] = None
@@ -51,7 +52,11 @@ class BulkUploadAdvanceResult(BaseModel):
     total_rows: int
     successful_records: int
     failed_records: int
+    duplicate_skipped_count: int = 0
     total_amount_processed: float
+    deducted_immediately_count: int = 0
+    deducted_period_names: List[str] = []
+    applied_month_names: List[str] = []
     errors: List[str] = []
     created_references: List[str] = []
 

@@ -1075,7 +1075,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     admin_html = client.get("/").text
     admin_js = client.get("/static/js/app.js").text
     mgmt_sw = client.get("/portal-sw.js").text
-    assert "app.js?v=20261203_v1" in admin_html
+    assert "app.js?v=20261203_v4" in admin_html
     assert "failed-sync-panel" in admin_html
     assert "coverage-completeness-panel" in admin_html
     assert "coverage-comparison-summary" in admin_html
@@ -1088,7 +1088,7 @@ def test_offline_auto_sync_and_merge_frontend_hooks(client):
     assert "loadPilotSummary" in admin_js
     assert "&lt;95%" in admin_js
     assert "30-Min Shift Checkpoints" in admin_js
-    assert "corpsec-auto-update-v65" in mgmt_sw
+    assert "corpsec-auto-update-v68" in mgmt_sw
     assert "_syncMgmtAfterReconnect" in admin_js
 
 

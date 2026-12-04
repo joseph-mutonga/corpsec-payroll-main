@@ -63,6 +63,14 @@ def serialize_advance(db: Session, adv: SalaryAdvance) -> dict:
         if ap:
             approved_by_name = ap.full_name or ap.email
 
+    applied_month_name = None
+    if adv.payroll_period_id:
+        period_obj = db.query(PayrollPeriod).filter(PayrollPeriod.id == adv.payroll_period_id).first()
+        if period_obj:
+            applied_month_name = period_obj.period_name
+    if not applied_month_name and adv.disbursement_date:
+        applied_month_name = adv.disbursement_date.strftime("%B %Y")
+
     return {
         "id": adv.id,
         "advance_reference": adv.advance_reference,
@@ -79,6 +87,7 @@ def serialize_advance(db: Session, adv: SalaryAdvance) -> dict:
         "reason": adv.reason,
         "notes": adv.notes,
         "status": adv.status,
+        "applied_month_name": applied_month_name,
         "approved_by_name": approved_by_name,
         "created_at": adv.created_at,
         "deducted_at": adv.deducted_at
@@ -276,12 +285,35 @@ def parse_flexible_date(val: Any) -> date:
 
 
 def find_column_name(columns: List[str], candidates: List[str]) -> Optional[str]:
-    for col in columns:
-        cleaned = re.sub(r'[^a-z0-9]', '', str(col).lower())
-        for cand in candidates:
-            if cand == cleaned or cand in cleaned:
+    cleaned_cols = [(col, re.sub(r'[^a-z0-9]', '', str(col).lower())) for col in columns]
+    for cand in candidates:
+        for col, cleaned in cleaned_cols:
+            if cand == cleaned:
+                return col
+    for cand in candidates:
+        if len(cand) <= 2:
+            continue
+        for col, cleaned in cleaned_cols:
+            if cand in cleaned:
                 return col
     return None
+
+
+def _normalize_cell_identifier(raw_val) -> Optional[str]:
+    if raw_val is None or (isinstance(raw_val, float) and math.isnan(raw_val)):
+        return None
+    if isinstance(raw_val, (int,)) and not isinstance(raw_val, bool):
+        text = str(raw_val)
+    elif isinstance(raw_val, float):
+        text = str(int(raw_val)) if raw_val.is_integer() else str(raw_val)
+    else:
+        text = str(raw_val).strip()
+        if text.endswith('.0') and text[:-2].replace('-', '').isdigit():
+            text = text[:-2]
+    text = text.strip()
+    if not text or text.lower() in ["nan", "none", "null"]:
+        return None
+    return text
 
 
 @router.get("/template")
@@ -478,12 +510,12 @@ async def upload_salary_advances_excel(
 
     try:
         if ext in [".xlsx", ".xls"]:
-            df = pd.read_excel(io.BytesIO(content))
+            df = pd.read_excel(io.BytesIO(content), dtype=object)
         else:
             try:
-                df = pd.read_csv(io.BytesIO(content), encoding="utf-8")
+                df = pd.read_csv(io.BytesIO(content), encoding="utf-8", dtype=str)
             except UnicodeDecodeError:
-                df = pd.read_csv(io.BytesIO(content), encoding="latin1")
+                df = pd.read_csv(io.BytesIO(content), encoding="latin1", dtype=str)
     except Exception as err:
         raise HTTPException(status_code=400, detail=f"Failed to parse spreadsheet file: {str(err)}")
 
@@ -493,11 +525,11 @@ async def upload_salary_advances_excel(
 
     columns = [str(c).strip() for c in df.columns]
 
-    # Map columns flexibly
-    emp_num_col = find_column_name(columns, ['employeenumber', 'employeeno', 'empno', 'empid', 'guardno', 'staffno', 'guardid', 'guardnumber'])
-    nat_id_col = find_column_name(columns, ['nationalid', 'nationalidnumber', 'idnumber', 'natid', 'idno', 'nationalno', 'id'])
+    # Map columns flexibly (supports 2-column sheets such as ID_Number + Amount)
+    emp_num_col = find_column_name(columns, ['employeenumber', 'employeeno', 'empno', 'empid', 'guardno', 'staffno', 'guardid', 'guardnumber', 'empnumber'])
+    nat_id_col = find_column_name(columns, ['nationalid', 'nationalidnumber', 'idnumber', 'natid', 'idno', 'nationalno', 'nationalidno', 'id'])
     name_col = find_column_name(columns, ['fullname', 'name', 'employeename', 'guardname', 'staffname', 'workername', 'guard'])
-    amount_col = find_column_name(columns, ['advanceamount', 'amount', 'advance', 'amountkes', 'kes', 'value', 'salaryadvance'])
+    amount_col = find_column_name(columns, ['advanceamount', 'amount', 'advance', 'amountkes', 'kes', 'value', 'salaryadvance', 'amt'])
     date_col = find_column_name(columns, ['disbursementdate', 'disburseddate', 'date', 'advancedate', 'issuedate', 'transdate'])
     method_col = find_column_name(columns, ['paymentmethod', 'method', 'channel', 'mode', 'disbursementmethod'])
     ref_col = find_column_name(columns, ['referencenumber', 'refnumber', 'reference', 'refno', 'mpesacode', 'trxid', 'transactioncode', 'receipt'])
@@ -513,7 +545,7 @@ async def upload_salary_advances_excel(
     if not (emp_num_col or nat_id_col or name_col):
         raise HTTPException(
             status_code=400,
-            detail="Missing employee identifier column. The file must include 'Employee_Number', 'National_ID', or 'Full_Name'."
+            detail="Missing employee identifier column. The file must include 'National_ID' (or 'ID_Number'), 'Employee_Number', or 'Full_Name'."
         )
 
     # Validate target payroll period if provided
@@ -528,21 +560,19 @@ async def upload_salary_advances_excel(
 
     successful_records = 0
     failed_records = 0
+    duplicate_skipped_count = 0
     total_amount_processed = 0.0
     errors = []
     created_references = []
+    applied_month_names = []
+    affected_period_guards = {}
+    seen_upload_keys = set()
 
     for idx, (_, row) in enumerate(df.iterrows(), start=2):
         # Extract and sanitize identifiers
-        raw_emp_num = str(row[emp_num_col]).strip() if emp_num_col and pd.notna(row[emp_num_col]) else None
-        raw_nat_id = str(row[nat_id_col]).strip() if nat_id_col and pd.notna(row[nat_id_col]) else None
-        raw_name = str(row[name_col]).strip() if name_col and pd.notna(row[name_col]) else None
-
-        if raw_emp_num and raw_emp_num.endswith('.0'): raw_emp_num = raw_emp_num[:-2]
-        if raw_nat_id and raw_nat_id.endswith('.0'): raw_nat_id = raw_nat_id[:-2]
-        if raw_emp_num and raw_emp_num.lower() in ["nan", "none", "null"]: raw_emp_num = None
-        if raw_nat_id and raw_nat_id.lower() in ["nan", "none", "null"]: raw_nat_id = None
-        if raw_name and raw_name.lower() in ["nan", "none", "null"]: raw_name = None
+        raw_emp_num = _normalize_cell_identifier(row[emp_num_col]) if emp_num_col else None
+        raw_nat_id = _normalize_cell_identifier(row[nat_id_col]) if nat_id_col else None
+        raw_name = _normalize_cell_identifier(row[name_col]) if name_col else None
 
         if not (raw_emp_num or raw_nat_id or raw_name):
             continue  # Blank row
@@ -563,15 +593,13 @@ async def upload_salary_advances_excel(
             continue
 
         # Employee Matching Strategy:
-        # 1. Match Guard by Employee Number (e.g. CS-00452)
-        # 2. Match Guard by National ID
-        # 3. Match Guard by Full Name
-        # 4. Match Corporate Staff (User) by Email, Phone, or Full Name
+        # 1. Match Guard by Employee Number or National ID (with cross-fallback if user enters Guard No under ID column)
+        # 2. Match Guard by Full Name
+        # 3. Match Corporate Staff (User) by Email, Phone, or Full Name
         guard = None
         staff = None
         adv_type = "GUARD"
 
-        # Check explicit recipient type column if present
         if type_col and pd.notna(row[type_col]):
             hint_type = str(row[type_col]).strip().upper()
             if "STAFF" in hint_type:
@@ -579,11 +607,19 @@ async def upload_salary_advances_excel(
 
         if adv_type == "GUARD":
             if raw_emp_num:
-                guard = db.query(Guard).filter(func.lower(Guard.employee_number) == raw_emp_num.lower()).first()
+                guard = db.query(Guard).filter(func.lower(func.trim(Guard.employee_number)) == raw_emp_num.lower()).first()
             if not guard and raw_nat_id:
-                guard = db.query(Guard).filter(Guard.national_id == raw_nat_id).first()
+                guard = db.query(Guard).filter(func.trim(Guard.national_id) == raw_nat_id).first()
+                if not guard:
+                    norm_digits = re.sub(r'[^0-9A-Za-z]', '', raw_nat_id)
+                    if norm_digits and norm_digits != raw_nat_id:
+                        guard = db.query(Guard).filter(func.trim(Guard.national_id) == norm_digits).first()
+                if not guard:
+                    guard = db.query(Guard).filter(func.lower(func.trim(Guard.employee_number)) == raw_nat_id.lower()).first()
+            if not guard and raw_emp_num:
+                guard = db.query(Guard).filter(func.trim(Guard.national_id) == raw_emp_num).first()
             if not guard and raw_name:
-                guard = db.query(Guard).filter(func.lower(Guard.full_name) == raw_name.lower()).first()
+                guard = db.query(Guard).filter(func.lower(func.trim(Guard.full_name)) == raw_name.lower()).first()
 
         # If not found in guards, check corporate staff
         if not guard:
@@ -607,15 +643,82 @@ async def upload_salary_advances_excel(
         # Parse Disbursement Date
         disb_date = parse_date_val(row[date_col]) if date_col and pd.notna(row[date_col]) else date.today()
 
-        # Determine target payroll period
+        # Determine target payroll period and month label
         target_period_id = payroll_period_id
+        resolved_period = selected_period
         if not target_period_id:
             matching_p = db.query(PayrollPeriod).filter(
                 PayrollPeriod.year == disb_date.year,
                 PayrollPeriod.month == disb_date.month
             ).first()
+            if not matching_p and disb_date.year == date.today().year and disb_date.month == date.today().month:
+                from application.backend.app.api.v1.payroll import ensure_current_month_payroll_period
+                matching_p = ensure_current_month_payroll_period(db, current_user)
             if matching_p:
                 target_period_id = matching_p.id
+                resolved_period = matching_p
+
+        import calendar
+        if resolved_period:
+            target_year = resolved_period.year
+            target_month = resolved_period.month
+            month_label = resolved_period.period_name
+            month_start = resolved_period.start_date
+            month_end = resolved_period.end_date
+        else:
+            target_year = disb_date.year
+            target_month = disb_date.month
+            _, last_day = calendar.monthrange(target_year, target_month)
+            month_label = disb_date.strftime("%B %Y")
+            month_start = date(target_year, target_month, 1)
+            month_end = date(target_year, target_month, last_day)
+
+        recipient_db_id = guard.id if guard else staff.id
+        recipient_label = guard.full_name if guard else (staff.full_name or staff.email)
+        dup_key = (adv_type, recipient_db_id, target_year, target_month)
+        if dup_key in seen_upload_keys:
+            errors.append(
+                f"Row {idx}: Duplicate advance for {recipient_label} in {month_label} within this file. Skipped so it is not applied twice."
+            )
+            failed_records += 1
+            duplicate_skipped_count += 1
+            continue
+
+        # Check database for an already-recorded advance in the same payroll month
+        dup_query = db.query(SalaryAdvance).filter(
+            SalaryAdvance.advance_type == adv_type,
+            SalaryAdvance.status.in_(["APPROVED", "PENDING", "DEDUCTED"]),
+        )
+        if guard:
+            dup_query = dup_query.filter(SalaryAdvance.guard_id == guard.id)
+        else:
+            dup_query = dup_query.filter(SalaryAdvance.staff_id == staff.id)
+
+        date_window_filter = and_(
+            SalaryAdvance.disbursement_date >= month_start,
+            SalaryAdvance.disbursement_date <= month_end,
+        )
+        if target_period_id:
+            dup_query = dup_query.filter(
+                or_(SalaryAdvance.payroll_period_id == target_period_id, date_window_filter)
+            )
+        else:
+            dup_query = dup_query.filter(date_window_filter)
+
+        existing_adv = dup_query.first()
+        if existing_adv:
+            errors.append(
+                f"Row {idx}: Advance already applied for {recipient_label} in {month_label} "
+                f"({existing_adv.advance_reference}, KES {float(existing_adv.amount):,.2f} - {existing_adv.status}). "
+                f"Skipped so it is not applied twice."
+            )
+            failed_records += 1
+            duplicate_skipped_count += 1
+            continue
+
+        seen_upload_keys.add(dup_key)
+        if month_label not in applied_month_names:
+            applied_month_names.append(month_label)
 
         # Payment Method & Reference
         method = str(row[method_col]).strip().upper() if method_col and pd.notna(row[method_col]) else (default_payment_method or "M-PESA").upper()
@@ -626,9 +729,9 @@ async def upload_salary_advances_excel(
         if ref_number and ref_number.lower() in ["nan", "none", "null"]:
             ref_number = None
 
-        reason = str(row[reason_col]).strip() if reason_col and pd.notna(row[reason_col]) else "Bulk Excel mid-month advance"
+        reason = str(row[reason_col]).strip() if reason_col and pd.notna(row[reason_col]) else f"Bulk Excel advance ({month_label})"
         if reason.lower() in ["nan", "none", "null"]:
-            reason = "Bulk Excel mid-month advance"
+            reason = f"Bulk Excel advance ({month_label})"
 
         adv_ref = generate_advance_reference(db, disb_date)
 
@@ -643,7 +746,7 @@ async def upload_salary_advances_excel(
             payment_method=method,
             reference_number=ref_number,
             reason=reason,
-            notes=f"Bulk imported from {filename}",
+            notes=f"Applied Month: {month_label} | Bulk imported from {filename}",
             status="APPROVED",
             approved_by_user_id=current_user.id,
             created_at=datetime.now()
@@ -651,11 +754,25 @@ async def upload_salary_advances_excel(
         db.add(adv)
         db.flush()
 
+        if guard and target_period_id:
+            affected_period_guards.setdefault(target_period_id, set()).add(guard.id)
+
         successful_records += 1
         total_amount_processed += amount
         created_references.append(adv_ref)
 
+    deducted_immediately_count = 0
+    deducted_period_names = []
     if successful_records > 0:
+        if affected_period_guards:
+            from application.backend.app.api.v1.payroll import apply_guard_advances_to_existing_payroll
+            for p_id, g_ids in affected_period_guards.items():
+                ded_res = apply_guard_advances_to_existing_payroll(db, p_id, list(g_ids))
+                if ded_res["updated_records"] > 0:
+                    deducted_immediately_count += ded_res["updated_records"]
+                    if ded_res["period_name"] and ded_res["period_name"] not in deducted_period_names:
+                        deducted_period_names.append(ded_res["period_name"])
+
         audit = AuditLog(
             user_id=current_user.id,
             user_name=current_user.email,
@@ -663,7 +780,7 @@ async def upload_salary_advances_excel(
             action="BULK_UPLOAD_SALARY_ADVANCES",
             target_entity="SalaryAdvance",
             target_id=f"{successful_records} advances",
-            new_values=f"Bulk uploaded {successful_records} salary advances totaling KES {total_amount_processed:,.2f} from file '{filename}'",
+            new_values=f"Bulk uploaded {successful_records} salary advances totaling KES {total_amount_processed:,.2f} for {', '.join(applied_month_names) or 'selected period'} from '{filename}' (Immediately deducted: {deducted_immediately_count}, Duplicates skipped: {duplicate_skipped_count})",
             reason=f"Excel bulk upload ({filename})"
         )
         db.add(audit)
@@ -674,7 +791,11 @@ async def upload_salary_advances_excel(
         "total_rows": len(df),
         "successful_records": successful_records,
         "failed_records": failed_records,
+        "duplicate_skipped_count": duplicate_skipped_count,
         "total_amount_processed": round(total_amount_processed, 2),
+        "deducted_immediately_count": deducted_immediately_count,
+        "deducted_period_names": deducted_period_names,
+        "applied_month_names": applied_month_names,
         "errors": errors,
         "created_references": created_references
     }

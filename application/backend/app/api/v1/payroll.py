@@ -999,3 +999,94 @@ def export_payroll_statutory_template(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
+
+
+def apply_guard_advances_to_existing_payroll(
+    db: Session,
+    period_id: int,
+    guard_ids: Optional[List[int]] = None,
+) -> dict:
+    """
+    Immediately recalculate and apply approved guard salary advances onto existing
+    PayrollRecord rows for an open payroll period without requiring a manual Run Payroll click.
+    """
+    period = db.query(PayrollPeriod).filter(PayrollPeriod.id == period_id).first()
+    if not period or period.status in ["CONFIRMED", "CLOSED"]:
+        return {"updated_records": 0, "period_name": period.period_name if period else None}
+
+    rec_query = db.query(PayrollRecord).filter(PayrollRecord.payroll_period_id == period.id)
+    if guard_ids:
+        rec_query = rec_query.filter(PayrollRecord.guard_id.in_(guard_ids))
+    records = rec_query.all()
+    if not records:
+        return {"updated_records": 0, "period_name": period.period_name}
+
+    updated = 0
+    now_dt = datetime.now()
+    for rec in records:
+        cutoff = rec.calculation_cutoff_date or period.end_date
+        advances = db.query(SalaryAdvance).filter(
+            SalaryAdvance.advance_type == "GUARD",
+            SalaryAdvance.guard_id == rec.guard_id,
+            SalaryAdvance.status.in_(["APPROVED", "PENDING", "DEDUCTED"]),
+            or_(
+                SalaryAdvance.payroll_period_id == period.id,
+                and_(
+                    SalaryAdvance.payroll_period_id.is_(None),
+                    SalaryAdvance.disbursement_date >= period.start_date,
+                    SalaryAdvance.disbursement_date <= cutoff,
+                ),
+            ),
+        ).all()
+
+        total_adv = sum(float(a.amount or 0.0) for a in advances)
+        statutory_deds = (
+            float(rec.nssf_deduction or 0.0)
+            + float(rec.shif_deduction or 0.0)
+            + float(rec.housing_levy_deduction or 0.0)
+            + float(rec.paye_deduction or 0.0)
+        )
+        net_before_advance = max(
+            0.0,
+            float(rec.gross_pay or 0.0)
+            - (statutory_deds + float(rec.unpaid_leave_deduction or 0.0) + float(rec.off_day_deduction or 0.0)),
+        )
+        advance_ded = min(round(total_adv, 2), net_before_advance)
+
+        dmg_rows = db.query(AssetDamageDeduction).filter(
+            AssetDamageDeduction.guard_id == rec.guard_id,
+            AssetDamageDeduction.payroll_period_id == period.id,
+            AssetDamageDeduction.status == "DEDUCTED",
+        ).all()
+        total_dmg = sum(float(d.deduction_amount or 0.0) for d in dmg_rows) if dmg_rows else float(rec.damage_deduction or 0.0)
+        net_before_dmg = max(0.0, net_before_advance - advance_ded)
+        dmg_ded = min(round(total_dmg, 2), net_before_dmg)
+
+        other_ded = float(rec.other_deductions or 0.0)
+        total_ded = round(
+            statutory_deds
+            + float(rec.unpaid_leave_deduction or 0.0)
+            + float(rec.off_day_deduction or 0.0)
+            + advance_ded
+            + dmg_ded
+            + other_ded,
+            2,
+        )
+        net_pay = round(max(0.0, float(rec.gross_pay or 0.0) - total_ded), 2)
+
+        rec.salary_advance_deduction = advance_ded
+        rec.damage_deduction = dmg_ded
+        rec.total_deductions = total_ded
+        rec.net_pay = net_pay
+        rec.accrued_payable = net_pay
+
+        for adv in advances:
+            adv.status = "DEDUCTED"
+            adv.payroll_period_id = period.id
+            if not adv.deducted_at:
+                adv.deducted_at = now_dt
+
+        updated += 1
+
+    db.flush()
+    return {"updated_records": updated, "period_name": period.period_name}

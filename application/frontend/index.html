@@ -33,7 +33,7 @@
     html.is-admin-host #login-brand-subtitle { display: none !important; }
     html.is-admin-host #login-brand-subtitle-mgmt { display: block !important; }
   </style>
-  <script src="/static/js/app.js?v=20261203_v1" defer></script>
+  <script src="/static/js/app.js?v=20261203_v4" defer></script>
   <script src="/static/js/silent-updater.js?v=20261128_v2" defer></script>
   <script src="/static/js/call-center.js?v=20261128_v3" defer></script>
   <script src="/static/js/ai-assistant.js?v=20261128_v3" defer></script>
@@ -1032,6 +1032,13 @@
 
               <!-- Supervisor Quick Actions -->
               <div id="dash-quick-actions-supervisor" style="display:none; flex-direction:column; gap:10px;">
+                <button id="dash-quick-action-expenses" class="dash-action-btn" onclick="switchTab('expenses')" style="display:none;">
+                  <div class="dash-action-icon" style="background:#ECFDF5; color:#059669;">💳</div>
+                  <div>
+                    <div>Record Company Expenses &amp; Petty Cash</div>
+                    <div style="font-size:11px; color:#64748B; font-weight:400;">Log expenditures, receipts, recurring bills &amp; float payouts</div>
+                  </div>
+                </button>
                 <button class="dash-action-btn" onclick="switchTab('supervisors')">
                   <div class="dash-action-icon" style="background:#EFF6FF; color:#2563EB;">📋</div>
                   <div>
@@ -2904,6 +2911,14 @@
                 <option value="DEDUCTED">DEDUCTED (Payroll Applied)</option>
               </select>
             </div>
+            <div>
+              <label style="font-size:11px; font-weight:700; color:#64748B; display:block; margin-bottom:4px;">APPLIED
+                MONTH</label>
+              <select id="adv-filter-month" class="form-control"
+                style="font-size:12px; padding:6px 12px; min-width:150px;" onchange="filterSalaryAdvances()">
+                <option value="ALL">All Months</option>
+              </select>
+            </div>
           </div>
           <div style="position:relative; min-width:260px;">
             <label style="font-size:11px; font-weight:700; color:#64748B; display:block; margin-bottom:4px;">SEARCH
@@ -2922,6 +2937,7 @@
                 <th>Type</th>
                 <th>Recipient (Name &amp; ID)</th>
                 <th>Amount (KES)</th>
+                <th>Applied Month</th>
                 <th>Disbursed Date</th>
                 <th>Method &amp; Ref</th>
                 <th>Reason</th>
@@ -2931,7 +2947,7 @@
             </thead>
             <tbody id="salary-advances-table-body">
               <tr>
-                <td colspan="9" style="text-align:center; padding:24px; color:#64748B;">Loading salary advances...</td>
+                <td colspan="10" style="text-align:center; padding:24px; color:#64748B;">Loading salary advances...</td>
               </tr>
             </tbody>
           </table>
@@ -6078,6 +6094,8 @@
                 onclick="filterStaffList('HR')">HR Officers (<span id="staff-count-hr">0</span>)</button>
               <button id="staff-filter-opmgr" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;"
                 onclick="filterStaffList('OPERATIONAL_MANAGER')">Operational Managers (<span id="staff-count-opmgr">0</span>)</button>
+              <button id="staff-filter-expadmin" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;"
+                onclick="filterStaffList('EXPENSE_ADMIN')">Expense Admins (<span id="staff-count-expadmin">0</span>)</button>
               <button id="staff-filter-supervisor" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;"
                 onclick="filterStaffList('SUPERVISOR')">Supervisors (<span
                   id="staff-count-supervisor">0</span>)</button>
@@ -9100,15 +9118,6 @@
           </div>
 
           <!-- Calendar Days Grid -->
-          <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:12px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <span style="font-size:12px; font-weight:700; color:#1E293B;" id="offdays-month-title">November 2026 Calendar Grid</span>
-              <span style="font-size:11px; color:#64748B;">Click dates to toggle (Max 4)</span>
-            </div>
-            <!-- Days of Week Header -->
-            <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px; text-align:center; font-size:11px; font-weight:700; color:#64748B; margin-bottom:6px;">
-              <div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div><div>Sun</div>
-            </div>
             <!-- Calendar Grid Container -->
             <div id="set-offdays-calendar-grid" style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px;">
               <!-- Dynamically populated -->
@@ -9725,6 +9734,7 @@
               <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">Staff
                 Role *</label>
               <select id="staff-form-role" class="form-control" required>
+                <option value="EXPENSE_ADMIN">💳 Expense Administrator (Expenses &amp; Guard Supervision)</option>
                 <option value="OPERATIONAL_MANAGER">🧭 Operational Manager (Global Guard Operations)</option>
                 <option value="HR">💼 Human Resources (HR Manager)</option>
                 <option value="SUPERVISOR">👨‍💼 Field Operations Supervisor</option>
@@ -9741,6 +9751,7 @@
           <div
             style="background:#F8FAFC; border:1px solid #E2E8F0; padding:12px; border-radius:8px; font-size:12px; color:#475569;">
             💡 <strong>Role Capabilities:</strong><br>
+            • <strong>Expense Administrator:</strong> Records company expenses, petty cash &amp; recurring bills, and supervises assigned guards &amp; sites.<br>
             • <strong>Operational Manager:</strong> Senior global authority over all guards, documents, shifts, off-days, leave, attendance, deployments &amp; welfare — strictly no payroll or financial access.<br>
             • <strong>HR Manager:</strong> Access to company finances, payroll calculation, statutory returns,
             disbursements, documents, and guard profiles.<br>
@@ -9782,6 +9793,7 @@
             <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px; color:#334155;">New Staff Role *</label>
             <select id="edit-staff-role-select" class="form-control" required>
               <option value="SUPERVISOR">👨‍💼 Field Operations Supervisor</option>
+              <option value="EXPENSE_ADMIN">💳 Expense Administrator (Expenses &amp; Guard Supervision)</option>
               <option value="HR">💼 Human Resources (HR Manager)</option>
               <option value="OPERATIONAL_MANAGER">🧭 Operational Manager (Global Guard Operations)</option>
               <option value="ADMIN">⚙️ System Administrator</option>
@@ -13242,7 +13254,7 @@
             <span>💡</span> Need the Excel template format?
           </div>
           <div style="font-size:12px; color:#15803D; margin-top:2px;">
-            Download the official CorpSec template with pre-filled sample employees and column headers.
+            Only <b>ID Number</b> (<code>National_ID</code> or <code>Employee_Number</code>) and <b>Amount</b> (<code>Advance_Amount</code>) are required — uploaded amounts are subtracted from payroll immediately.
           </div>
         </div>
         <button type="button" class="btn btn-secondary" onclick="downloadSalaryAdvanceTemplate()"
@@ -13256,14 +13268,16 @@
         <!-- Period and Default Payment Method Row -->
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:18px;">
           <div>
-            <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:6px;">Target
-              Payroll Period for Deduction</label>
+            <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:6px;">Applied
+              Month / Payroll Period *</label>
             <select id="upload-adv-payroll-period-id" class="form-control"
+              onchange="updateUploadAdvanceMonthBanner()"
               style="width:100%; padding:10px; border-radius:8px; border:1px solid #CBD5E1; font-size:13px;">
               <option value="">Auto-detect by disbursement dates</option>
             </select>
-            <div style="font-size:11px; color:#64748B; margin-top:4px;">Period when advance will be deducted from net
-              pay.</div>
+            <div id="upload-adv-month-indicator" style="font-size:11px; font-weight:700; color:#1E40AF; background:#EFF6FF; border:1px solid #BFDBFE; border-radius:6px; padding:5px 8px; margin-top:6px;">
+              📅 Loading active payroll month...
+            </div>
           </div>
           <div>
             <label style="font-size:12px; font-weight:700; color:#334155; display:block; margin-bottom:6px;">Default

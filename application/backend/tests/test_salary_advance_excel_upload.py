@@ -209,3 +209,115 @@ def test_supervisor_cannot_access_advances_upload_or_template(client: TestClient
     u_res = client.post("/api/v1/salary-advances/upload-excel", headers=sup_headers, files=files)
     assert u_res.status_code == 403
 
+
+def test_two_column_id_and_amount_upload_immediately_deducts_payroll(client: TestClient, db: Session):
+    headers = get_admin_headers(client)
+
+    site = db.query(Site).first()
+    if not site:
+        site = Site(site_name="ID Deduct Site", location="Nairobi", basic_salary=18000.0)
+        db.add(site)
+        db.commit()
+
+    guard = db.query(Guard).filter(Guard.employee_number == "CS-00991").first()
+    if not guard:
+        guard = Guard(
+            employee_number="CS-00991",
+            full_name="Grace Wanjiku",
+            national_id="08765432",
+            phone="0799112233",
+            hire_date=date(2024, 1, 1),
+            primary_site_id=site.id,
+            basic_salary=18000.0,
+        )
+        db.add(guard)
+        db.commit()
+
+    period = db.query(PayrollPeriod).filter(PayrollPeriod.year == 2026, PayrollPeriod.month == 11).first()
+    if not period:
+        period = PayrollPeriod(
+            year=2026,
+            month=11,
+            period_name="November 2026",
+            start_date=date(2026, 11, 1),
+            end_date=date(2026, 11, 30),
+            status="CALCULATED",
+        )
+        db.add(period)
+        db.commit()
+
+    rec = db.query(PayrollRecord).filter(
+        PayrollRecord.payroll_period_id == period.id,
+        PayrollRecord.guard_id == guard.id,
+    ).first()
+    if not rec:
+        rec = PayrollRecord(
+            payroll_period_id=period.id,
+            guard_id=guard.id,
+            site_id=site.id,
+            days_worked=26,
+            basic_pay=18000.0,
+            gross_pay=18000.0,
+            nssf_deduction=1080.0,
+            shif_deduction=495.0,
+            housing_levy_deduction=270.0,
+            paye_deduction=0.0,
+            salary_advance_deduction=0.0,
+            total_deductions=1845.0,
+            net_pay=16155.0,
+            accrued_payable=16155.0,
+        )
+        db.add(rec)
+        db.commit()
+
+    # Upload minimal 2-column CSV using only National ID Number (with leading zero) and Amount
+    csv_two_col = "ID_Number,Amount\n08765432,2500\n"
+    files = {"file": ("id_amount.csv", csv_two_col.encode("utf-8"), "text/csv")}
+    data = {"payroll_period_id": str(period.id)}
+    upload_res = client.post("/api/v1/salary-advances/upload-excel", headers=headers, files=files, data=data)
+    assert upload_res.status_code == 200, upload_res.text
+    body = upload_res.json()
+
+    assert body["success"] is True
+    assert body["successful_records"] == 1
+    assert body["deducted_immediately_count"] == 1
+    assert "November 2026" in body["deducted_period_names"]
+    assert "November 2026" in body["applied_month_names"]
+
+    db.expire_all()
+    updated_rec = db.query(PayrollRecord).filter(PayrollRecord.id == rec.id).first()
+    assert updated_rec.salary_advance_deduction == 2500.0
+    assert updated_rec.total_deductions == 4345.0
+    assert updated_rec.net_pay == 13655.0
+    assert updated_rec.accrued_payable == 13655.0
+
+    adv = db.query(SalaryAdvance).filter(
+        SalaryAdvance.guard_id == guard.id,
+        SalaryAdvance.payroll_period_id == period.id,
+    ).order_by(SalaryAdvance.id.desc()).first()
+    assert adv is not None
+    assert adv.status == "DEDUCTED"
+    assert adv.deducted_at is not None
+
+    # Verify list endpoint returns applied_month_name
+    list_res = client.get(f"/api/v1/salary-advances?payroll_period_id={period.id}&guard_id={guard.id}", headers=headers)
+    assert list_res.status_code == 200
+    assert any(item["applied_month_name"] == "November 2026" for item in list_res.json())
+
+    # Re-uploading for the same guard in the same month must be skipped so it is not applied twice
+    dup_files = {"file": ("id_amount_dup.csv", csv_two_col.encode("utf-8"), "text/csv")}
+    dup_res = client.post("/api/v1/salary-advances/upload-excel", headers=headers, files=dup_files, data=data)
+    assert dup_res.status_code == 200, dup_res.text
+    dup_body = dup_res.json()
+    assert dup_body["success"] is False
+    assert dup_body["successful_records"] == 0
+    assert dup_body["duplicate_skipped_count"] == 1
+    assert len(dup_body["errors"]) == 1
+    assert "November 2026" in dup_body["errors"][0]
+    assert "already applied" in dup_body["errors"][0]
+
+    db.expire_all()
+    after_dup_rec = db.query(PayrollRecord).filter(PayrollRecord.id == rec.id).first()
+    assert after_dup_rec.salary_advance_deduction == 2500.0
+    assert after_dup_rec.net_pay == 13655.0
+

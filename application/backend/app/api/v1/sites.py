@@ -5,7 +5,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from application.backend.app.api.deps import (
-    get_db, require_admin, require_admin_or_hr, require_operations_access, get_current_user, is_financial_restricted_role
+    get_db, require_admin, require_admin_or_hr, require_operations_access, get_current_user, is_financial_restricted_role, is_supervisor_role
 )
 from application.backend.app.models.site import Site
 from application.backend.app.models.region import Region
@@ -113,7 +113,7 @@ def create_client_site(
     if payload.supervisor_id:
         sup_user = db.query(User).filter(
             User.id == payload.supervisor_id,
-            func.upper(User.role).in_([UserRole.SUPERVISOR.value, UserRole.HR.value])
+            func.upper(User.role).in_([UserRole.SUPERVISOR.value, UserRole.EXPENSE_ADMIN.value, UserRole.HR.value, UserRole.OPERATIONAL_MANAGER.value])
         ).first()
         if not sup_user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Supervisor / HR Manager #{payload.supervisor_id} not found")
@@ -230,12 +230,13 @@ def list_site_guards(
         UserRole.ADMIN.value,
         UserRole.HR.value,
         UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.EXPENSE_ADMIN.value,
         UserRole.SUPERVISOR.value,
     }
     if role_upper not in allowed_roles:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Authorized operations access required.")
 
-    if role_upper == UserRole.SUPERVISOR.value and site.supervisor_id != current_user.id:
+    if is_supervisor_role(role_upper) and site.supervisor_id != current_user.id:
         assigned_here = (
             db.query(Guard.id)
             .filter(Guard.primary_site_id == site_id, Guard.supervisor_id == current_user.id)
@@ -360,7 +361,7 @@ def update_site_rates(
     if "supervisor_id" in update_data and new_supervisor_id is not None:
         sup_user = db.query(User).filter(
             User.id == new_supervisor_id,
-            func.upper(User.role).in_([UserRole.SUPERVISOR.value, UserRole.HR.value])
+            func.upper(User.role).in_([UserRole.SUPERVISOR.value, UserRole.EXPENSE_ADMIN.value, UserRole.HR.value, UserRole.OPERATIONAL_MANAGER.value])
         ).first()
         if not sup_user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Supervisor / HR Manager #{new_supervisor_id} not found")

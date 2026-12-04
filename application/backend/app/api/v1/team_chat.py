@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, desc, func
 
-from application.backend.app.api.deps import get_db, authorize_management_staff
+from application.backend.app.api.deps import get_db, authorize_management_staff, is_supervisor_role
 from application.backend.app.models.user import User, UserRole
 from application.backend.app.models.site import Site
 from application.backend.app.models.guard import Guard
@@ -85,6 +85,8 @@ def getChatContacts(
         "HR",
         UserRole.OPERATIONAL_MANAGER.value,
         "Operational Manager",
+        UserRole.EXPENSE_ADMIN.value,
+        "Expense Administrator",
         UserRole.SUPERVISOR.value,
         "Supervisor",
         UserRole.STAFF.value,
@@ -181,6 +183,8 @@ def getChatContacts(
             "HR": "HR Manager",
             "OPERATIONAL_MANAGER": "Operational Manager",
             "Operational Manager": "Operational Manager",
+            "EXPENSE_ADMIN": "Expense Administrator",
+            "Expense Administrator": "Expense Administrator",
             "SUPERVISOR": "Field Supervisor",
             "Supervisor": "Field Supervisor",
             "STAFF": "Corporate Staff",
@@ -192,6 +196,7 @@ def getChatContacts(
             "admin": "🛡️",
             "HR": "💼",
             "OPERATIONAL_MANAGER": "🧭",
+            "EXPENSE_ADMIN": "💳",
             "SUPERVISOR": "👨‍💼",
             "Supervisor": "👨‍💼",
             "STAFF": "👤",
@@ -199,7 +204,7 @@ def getChatContacts(
         }.get(u.role, "👤")
 
         # Category mapping for organized sidebar sections
-        is_sup = str(u.role).upper() in ["SUPERVISOR", "SUPERVISORS"]
+        is_sup = is_supervisor_role(u.role) or str(u.role).upper() == "SUPERVISORS"
         is_admin_or_hr = str(u.role).upper() in ["ADMIN", "SYSTEM ADMIN", "HR", "STAFF", "OPERATIONAL_MANAGER", "OPERATIONAL MANAGER"]
         contact_category = "supervisors" if is_sup else ("admin_hr" if is_admin_or_hr else "staff")
 

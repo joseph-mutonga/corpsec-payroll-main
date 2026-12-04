@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 import secrets
 
 from application.backend.app.api.deps import (
-    get_db, require_admin, require_admin_or_supervisor, require_admin_or_hr, require_operations_access, get_current_user
+    get_db, require_admin, require_admin_or_supervisor, require_admin_or_hr, require_operations_access, get_current_user, is_supervisor_role
 )
 from application.backend.app.core.security import get_password_hash
 from application.backend.app.core.timezone import now_eat, today_eat
@@ -126,7 +126,12 @@ class SupervisorAttendanceStatusResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-ASSIGNABLE_MANAGER_ROLES = [UserRole.SUPERVISOR.value, UserRole.HR.value, UserRole.OPERATIONAL_MANAGER.value]
+ASSIGNABLE_MANAGER_ROLES = [
+    UserRole.SUPERVISOR.value,
+    UserRole.EXPENSE_ADMIN.value,
+    UserRole.HR.value,
+    UserRole.OPERATIONAL_MANAGER.value,
+]
 
 
 def _get_assignable_manager(db: Session, manager_id: int) -> Optional[User]:
@@ -505,7 +510,7 @@ def get_supervisor_guards_attendance(
     process_expired_shifts_with_grace(db, grace_minutes=10)
     query = db.query(Guard).filter(Guard.status == "ACTIVE")
 
-    target_sup_id = current_user.id if current_user.role == UserRole.SUPERVISOR.value else supervisor_id
+    target_sup_id = current_user.id if is_supervisor_role(current_user.role) else supervisor_id
     if target_sup_id:
         sup_site_ids = [s.id for s in db.query(Site.id).filter(Site.supervisor_id == target_sup_id).all()]
         filters = [Guard.supervisor_id == target_sup_id]
@@ -581,7 +586,7 @@ def supervisor_mark_attendance(
         if not guard:
             raise HTTPException(status_code=404, detail=f"Guard #{record.guard_id} not found.")
 
-        if current_user.role == UserRole.SUPERVISOR.value:
+        if is_supervisor_role(current_user.role):
             is_supervised = is_guard_under_supervisor(db, guard.id, current_user.id, guard.primary_site_id)
             if not is_supervised:
                 raise HTTPException(
@@ -684,7 +689,7 @@ def supervisor_guard_clock_in(
     if not guard:
         raise HTTPException(status_code=404, detail="Guard not found.")
 
-    if current_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         is_supervised = guard.supervisor_id == current_user.id or (guard.site and guard.site.supervisor_id == current_user.id)
         if not is_supervised:
             raise HTTPException(
@@ -789,7 +794,7 @@ def supervisor_guard_clock_out(
     if not guard:
         raise HTTPException(status_code=404, detail="Guard not found.")
 
-    if current_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         is_supervised = guard.supervisor_id == current_user.id or (guard.site and guard.site.supervisor_id == current_user.id)
         if not is_supervised:
             raise HTTPException(
@@ -878,7 +883,7 @@ def get_guard_off_days_schedule(
                 status_code=403,
                 detail="Guard Restriction: You are only authorized to view your own scheduled off-days."
             )
-    elif current_user.role == UserRole.SUPERVISOR.value:
+    elif is_supervisor_role(current_user.role):
         if not is_guard_under_supervisor(db, guard.id, current_user.id, guard.primary_site_id):
             raise HTTPException(
                 status_code=403,
@@ -937,7 +942,7 @@ def set_guard_off_days_schedule(
     if not guard:
         raise HTTPException(status_code=404, detail=f"Guard #{guard_id} not found.")
 
-    if current_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         if not is_guard_under_supervisor(db, guard.id, current_user.id, guard.primary_site_id):
             raise HTTPException(
                 status_code=403,
@@ -1095,7 +1100,7 @@ def delete_guard_off_days_schedule(
     if not guard:
         raise HTTPException(status_code=404, detail=f"Guard #{guard_id} not found.")
 
-    if current_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         if not is_guard_under_supervisor(db, guard.id, current_user.id, guard.primary_site_id):
             raise HTTPException(
                 status_code=403,

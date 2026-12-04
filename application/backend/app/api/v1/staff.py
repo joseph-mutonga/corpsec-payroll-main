@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, EmailStr
 from sqlalchemy.orm import Session
 
-from application.backend.app.api.deps import get_db, require_admin, get_current_user, require_admin_or_hr, require_admin_or_supervisor
+from application.backend.app.api.deps import get_db, require_admin, get_current_user, require_admin_or_hr, require_admin_or_supervisor, is_supervisor_role
 from application.backend.app.core.security import get_password_hash
 from application.backend.app.models.user import User, UserRole, UserStatus
 from application.backend.app.models.audit import AuditLog
@@ -81,6 +81,7 @@ def list_staff_members(
         UserRole.ADMIN.value,
         UserRole.HR.value,
         UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.EXPENSE_ADMIN.value,
         UserRole.SUPERVISOR.value,
     ]
     query = db.query(User).filter(User.role.in_(staff_roles))
@@ -111,6 +112,7 @@ def get_staff_member(
         UserRole.ADMIN.value,
         UserRole.HR.value,
         UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.EXPENSE_ADMIN.value,
         UserRole.SUPERVISOR.value,
     ]
     u = db.query(User).filter(User.id == user_id, User.role.in_(staff_roles)).first()
@@ -133,6 +135,7 @@ def create_staff_member(
         UserRole.ADMIN.value,
         UserRole.HR.value,
         UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.EXPENSE_ADMIN.value,
         UserRole.SUPERVISOR.value,
     ]
     target_role = payload.role.upper().strip()
@@ -246,6 +249,7 @@ def update_staff_role(
         UserRole.ADMIN.value,
         UserRole.HR.value,
         UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.EXPENSE_ADMIN.value,
         UserRole.SUPERVISOR.value,
     }
     staff_user = db.query(User).filter(User.id == user_id, User.role.in_(list(staff_roles))).first()
@@ -259,6 +263,11 @@ def update_staff_role(
         "OPERATIONAL_MANAGER": UserRole.OPERATIONAL_MANAGER.value,
         "OPERATIONAL MANAGER": UserRole.OPERATIONAL_MANAGER.value,
         "OP_MANAGER": UserRole.OPERATIONAL_MANAGER.value,
+        "EXPENSE_ADMIN": UserRole.EXPENSE_ADMIN.value,
+        "EXPENSE ADMIN": UserRole.EXPENSE_ADMIN.value,
+        "EXPENSES ADMIN": UserRole.EXPENSE_ADMIN.value,
+        "EXPENSE ADMINISTRATOR": UserRole.EXPENSE_ADMIN.value,
+        "EXPENSES ADMINISTRATOR": UserRole.EXPENSE_ADMIN.value,
         "SUPERVISOR": UserRole.SUPERVISOR.value,
         "FIELD SUPERVISOR": UserRole.SUPERVISOR.value,
         "FIELD OPERATIONS SUPERVISOR": UserRole.SUPERVISOR.value,
@@ -270,7 +279,7 @@ def update_staff_role(
     if target_role not in staff_roles:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid staff role '{payload.role}'. Must be one of: SUPERVISOR, HR, OPERATIONAL_MANAGER, ADMIN."
+            detail=f"Invalid staff role '{payload.role}'. Must be one of: SUPERVISOR, EXPENSE_ADMIN, HR, OPERATIONAL_MANAGER, ADMIN."
         )
 
     old_role = (staff_user.role or "").upper().strip()
@@ -409,6 +418,7 @@ def get_staff_monitoring_overview(
         UserRole.ADMIN.value,
         UserRole.HR.value,
         UserRole.OPERATIONAL_MANAGER.value,
+        UserRole.EXPENSE_ADMIN.value,
         UserRole.SUPERVISOR.value,
     ]
     users = db.query(User).filter(User.role.in_(staff_roles)).order_by(User.role, User.full_name).all()
@@ -734,7 +744,7 @@ def list_staff_documents(
     """List all verified PDF documents (CV, academic certificates) for a staff member."""
     role_val = (current_user.role or "").upper()
     is_admin_or_hr = role_val in [UserRole.ADMIN.value, UserRole.HR.value, "SYSTEM ADMIN", "SUPER ADMIN"]
-    is_supervisor = role_val == UserRole.SUPERVISOR.value
+    is_supervisor = is_supervisor_role(role_val)
     is_owner = current_user.id == user_id
 
     if not (is_admin_or_hr or is_supervisor or is_owner):
@@ -781,7 +791,7 @@ def download_staff_document(
     """Preview or download a verified staff PDF document."""
     role_val = (current_user.role or "").upper()
     is_admin_or_hr = role_val in [UserRole.ADMIN.value, UserRole.HR.value, "SYSTEM ADMIN", "SUPER ADMIN"]
-    is_supervisor = role_val == UserRole.SUPERVISOR.value
+    is_supervisor = is_supervisor_role(role_val)
     is_owner = current_user.id == user_id
 
     if not (is_admin_or_hr or is_supervisor or is_owner):

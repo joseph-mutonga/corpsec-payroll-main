@@ -11,7 +11,7 @@ from application.backend.app.models.site import Site
 from application.backend.app.models.leave import LeaveRequest
 from application.backend.app.models.attendance import Attendance
 from application.backend.app.models.audit import AuditLog
-from application.backend.app.api.deps import require_admin, require_admin_or_supervisor, require_admin_or_hr
+from application.backend.app.api.deps import require_admin, require_admin_or_supervisor, require_admin_or_hr, is_supervisor_role
 
 router = APIRouter()
 
@@ -54,7 +54,7 @@ def list_admin_leave_requests(
 ):
     """Fetch all guard leave requests for Admin management screen."""
     query = db.query(LeaveRequest)
-    if admin_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(admin_user.role):
         assigned_guard_ids = [g[0] for g in db.query(Guard.id).filter(Guard.supervisor_id == admin_user.id).all()]
         query = query.filter(LeaveRequest.guard_id.in_(assigned_guard_ids))
 
@@ -140,7 +140,7 @@ def update_leave_request_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Leave request not found.")
 
     guard = db.query(Guard).filter(Guard.id == req.guard_id).first()
-    if admin_user.role == UserRole.SUPERVISOR.value and guard and guard.supervisor_id != admin_user.id:
+    if is_supervisor_role(admin_user.role) and guard and guard.supervisor_id != admin_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: This leave request belongs to a guard not assigned to you."
@@ -332,7 +332,7 @@ def cancel_approved_leave_request(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Leave request not found.")
 
     guard = db.query(Guard).filter(Guard.id == req.guard_id).first()
-    if (admin_user.role or "").strip().upper() == UserRole.SUPERVISOR.value and guard and guard.supervisor_id != admin_user.id:
+    if is_supervisor_role(admin_user.role) and guard and guard.supervisor_id != admin_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: This leave request belongs to a guard not assigned to you.",

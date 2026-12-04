@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, 
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
-from application.backend.app.api.deps import get_db, require_admin, require_admin_or_supervisor, get_current_user
+from application.backend.app.api.deps import get_db, require_admin, require_admin_or_supervisor, get_current_user, is_supervisor_role
 from application.backend.app.models.user import User, UserRole
 from application.backend.app.models.site import Site
 from application.backend.app.models.supervisor_report import SupervisorReport
@@ -204,7 +204,7 @@ def list_supervisor_reports(
     """
     query = db.query(SupervisorReport)
 
-    if current_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         query = query.filter(SupervisorReport.supervisor_id == current_user.id)
     elif supervisor_id:
         query = query.filter(SupervisorReport.supervisor_id == supervisor_id)
@@ -242,7 +242,7 @@ def get_supervisor_report_details(
     if not rep:
         raise HTTPException(status_code=404, detail="Supervisor report not found.")
 
-    if current_user.role == UserRole.SUPERVISOR.value and rep.supervisor_id != current_user.id:
+    if is_supervisor_role(current_user.role) and rep.supervisor_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied: You can only view your own reports.")
 
     return _build_report_response(db, rep)
@@ -289,7 +289,7 @@ def download_supervisor_report_pdf(
     if not rep:
         raise HTTPException(status_code=404, detail="Supervisor report not found.")
 
-    if current_user.role == UserRole.SUPERVISOR.value and rep.supervisor_id != current_user.id:
+    if is_supervisor_role(current_user.role) and rep.supervisor_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied: You can only download your own reports.")
 
     if not os.path.exists(rep.file_path):
@@ -367,7 +367,7 @@ def delete_supervisor_report(
     if not rep:
         raise HTTPException(status_code=404, detail="Supervisor report not found.")
 
-    if current_user.role == UserRole.SUPERVISOR.value:
+    if is_supervisor_role(current_user.role):
         if rep.supervisor_id != current_user.id:
             raise HTTPException(status_code=403, detail="Access denied: You cannot delete another supervisor's report.")
         if rep.status != "SUBMITTED":
